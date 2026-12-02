@@ -1,0 +1,689 @@
+{
+  "topicId": "06-03",
+  "leaves": {
+    "06-03-01": {
+      "concept": {
+        "oneLine": "用同一个工具同时完成静态检查与代码排版，规则集中在一处。",
+        "points": [
+          "ruff check 负责静态检查，报告未使用导入、未定义名、导入排序、复杂度、可疑写法；ruff format 只负责排版，调整缩进、引号、折行。",
+          "它同时替代了 flake8 的检查、isort 的导入排序、black 的格式化，迁移时对齐 line-length 与 quote-style 这两个参数，输出差异就能压到最小。",
+          "规则按组管理，用 select 与 ignore 加规则前缀批量开关；新规则先在小范围试跑，避免一次引入数百条告警把流水线变成常红。",
+          "check 的自动修复分安全与非安全两档，默认只做不改语义的修复；格式化与修复是两条独立通路，要分别纳入门禁。",
+          "格式化存量代码必须与业务改动分开提交，或者把那次纯排版提交登记进 blame 忽略列表，否则代码考古会失去参照。"
+        ],
+        "terms": [
+          {"name": "ruff check", "def": "静态检查子命令，按启用的规则组报告问题，加 --fix 可自动改写部分问题。"},
+          {"name": "ruff format", "def": "格式化子命令，只改动空白与引号等排版元素，不改变程序语义。"},
+          {"name": "select 与 ignore", "def": "配置项，用规则组前缀批量启用或关闭一批规则，取代逐个列出错误码。"},
+          {"name": "noqa 注释", "def": "写在行尾或文件顶部的抑制标记，让指定规则在那一处不再报告。"}
+        ]
+      },
+      "principle": {
+        "body": "机制：ruff 把源文件解析成抽象语法树，然后让所有启用的规则在同一棵树上依次取节点判断，规则本身在编译期固化进二进制，不在运行时动态加载插件。因此一次解析、多规则复用，耗时随文件规模线性增长，而不是随规则数量成倍增长。format 走的是保留全部空白与注释的具体语法树，所以它重排缩进、引号、折行之后仍能把注释放回原位，不会像正则替换那样吃掉注释或误伤字符串内部。\n\n设计动因：flake8、isort、black 三件套各自解析一遍源码、各自读一份配置，还会在边界上互相覆盖——isort 决定多行导入怎么折行，black 按自己的规则再排一遍，两者来回打架，只能靠配置项反复妥协。合并成一个工具后，冲突退化成同一条流水线内部的先后次序：先跑 check --fix，再跑 format，只要两者的 line-length 一致，format 的产物就不会再触发格式类告警。\n\n约束与失效：format 的代价是 diff。对全仓库一次性格式化，git blame 会整体指向那次提交，后续业务改动的评审被上万行空白差异稀释，代码考古彻底失效。另一个边界是规则集并不等价：项目若依赖某个冷门 flake8 插件提供的自定义检查，迁移到 ruff 后这块检查会静默消失，流水线变绿只是因为它不再检查，而不是代码变好了。规则组前缀写错同样会失效，select 里写了不存在的组不会报错，只是什么都没启用。\n\n可验证结论：同一仓库分别跑 ruff check --statistics 与 flake8 --statistics，能逐条对比错误码的数量差异；把 line-length 从 88 改成 100 再跑 ruff format，可观察到折行位置改变而语义不变；用 ruff format --diff 先看改动规模，再决定是否把排版单独作为一次提交；对同一份代码连跑两次 format，第二次输出为空，说明格式化是幂等的。",
+        "source": null,
+        "pitfalls": [
+          "一次性对全仓库跑 format 并把改动混进业务提交，真正的逻辑变更被上万行空白差异淹没，评审只能草率放行。",
+          "check --fix 与 format 的执行顺序颠倒，修复后又被格式化改回原样，来回拉锯却没有一条稳定的流水线。",
+          "迁移时只对上 line-length 没对上 target-version，新版语法被当成错误或被降级重写，代码悄悄变了行为。",
+          "在 select 里写了并不存在的规则组前缀，工具不报错也不检查，团队误以为门禁已生效。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-03-01-o1",
+          "q": "关于 ruff check 与 ruff format 的分工，哪一项描述是准确的？",
+          "options": [
+            "check 会重写代码结构，format 只报告问题并不修改文件",
+            "check 报告并可按规则修复问题，format 只重排空白、引号与折行",
+            "两者完全等价，只是命令名不同，跑哪一个都得到相同结果",
+            "format 会删除未使用导入，check 只负责统一缩进风格"
+          ],
+          "answer": 1,
+          "explain": "A 把职责说反了，只改排版的一方恰恰是 format。C 把两条通路当成同一条，实际 check 消费抽象语法树判规则、format 消费具体语法树重排版，输出目标不同。D 描述的是 check 的未使用导入规则，format 从不删除代码。B 正确：一个判问题并能修，一个只动排版。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-03-01-o2",
+          "q": "ruff 在一次运行里能同时报出多条不同规则的问题，关键原因是什么？",
+          "options": [
+            "文件只解析一次，多条规则在同一棵语法树上依次取节点判断",
+            "每条规则单独拉起一个子进程扫描文件，最后合并各自的结果",
+            "把源码编译成字节码后复用解释器的执行结果来判断问题",
+            "规则结果预先写进本地缓存文件，命中缓存就不再读源码"
+          ],
+          "answer": 0,
+          "explain": "B 把并行当成主因，真正的瓶颈是重复解析而非 CPU 并行度。C 混淆了静态检查与运行字节码，这类工具根本不执行代码。D 把增量缓存当成机制本身，缓存只省掉重复工作，第一次仍要完整解析。A 正确：单次解析、多规则共享同一棵树，才让耗时随文件规模线性增长。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-03-01-o3",
+          "q": "团队第一次接入 ruff，直接对 src 全量跑 format，并把改动和三个业务修复一起提交，最可能的后果是什么？",
+          "options": [
+            "格式化会破坏代码语义，线上随即出现逻辑错误",
+            "运行 format 时被拒绝，因为必须先让 check 全部通过",
+            "上万行排版差异与真实逻辑改动混在一起，评审和 blame 双双失效",
+            "下次运行 format 会再次改写同一位置，持续产生新的差异"
+          ],
+          "answer": 2,
+          "explain": "A 高估了格式化，它只动空白与引号，不改变语义。B 把两条通路绑在一起，format 不依赖 check 是否通过。D 方向相反：格式化是幂等的，第二次跑不会产生新差异。C 才是真实代价，评审精力被无意义的排版差异吃掉。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-03-01-o4",
+          "q": "配置文件里写了 line-length = 88 与 select = ['E', 'F', 'I']，对一个仅有 import os 且 os 从未使用的模块执行 ruff check --fix，结果是什么？",
+          "options": [
+            "报语法错误，因为 select 里没有包含 W 规则组",
+            "文件被整体重新排版，import os 仍然保留在原位",
+            "命令直接失败，提示必须先运行 ruff format",
+            "删除 import os 这一行，其余代码保持不动"
+          ],
+          "answer": 3,
+          "explain": "A 把规则组当成语法开关，缺少某组只是不报该组问题。B 描述的是 format 的行为，check --fix 不做排版。C 混淆了子命令的依赖关系，check 可以独立运行。D 正确：未使用导入属于 F 组，在 select 范围内，--fix 会把它删掉。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-03-01-o5",
+          "q": "一个六万行、三年历史的老仓库要在两周内引入格式化门禁，最稳妥的推进方式是？",
+          "options": [
+            "立刻全量格式化并开启流水线强制校验，一次性把所有差异解决掉",
+            "先只对新增与改动文件启用 format 校验，存量排版另开一次纯排版提交并登记 blame 忽略",
+            "放弃 format 只保留 check，避免产生任何排版差异",
+            "把 line-length 调到 200，让绝大多数文件无需改动"
+          ],
+          "answer": 1,
+          "explain": "A 会把两周的评审预算全花在空白差异上，业务改动无人细看。C 把排版问题留给人工，长期漂移更大。D 用放宽参数掩盖问题，差异变小而不是变少。B 正确：把存量整治与增量守门拆开，进度与评审质量才能同时保住。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-03-01-s1",
+          "task": "写一个脚本，解析 ruff check --output-format json 的输出，按规则码聚合排序并统计热点文件；无参数时用内置样本运行，便于先验证脚本自身。",
+          "scaffold": "# 汇总 ruff 的 json 输出，按规则码聚合\nfrom __future__ import annotations\n\nimport json\nfrom collections import Counter\nfrom pathlib import Path\n\n\ndef summarize(diagnostics, top_n=5):\n    # 在这里补全：按 item['code'] 计数并取前 top_n\n    return []\n\n\ndef main(argv):\n    diagnostics = json.loads(Path(argv[1]).read_text(encoding='utf-8'))\n    for code, count in summarize(diagnostics):\n        print(code, count)\n    return 0\n",
+          "solution": "# 汇总 ruff check --output-format json 的结果，按规则码排序输出。\nfrom __future__ import annotations\n\nimport json\nimport sys\nfrom collections import Counter\nfrom pathlib import Path\n\nTOP_N = 5\n\nSAMPLE = [\n    {'code': 'F401', 'filename': 'src/a.py'},\n    {'code': 'F401', 'filename': 'src/b.py'},\n    {'code': 'I001', 'filename': 'src/b.py'},\n    {'code': 'E501', 'filename': 'src/c.py'},\n    {'code': 'F401', 'filename': 'src/c.py'},\n    {'code': 'B006', 'filename': 'src/d.py'},\n]\n\n\ndef load(path):\n    if path is None:\n        return SAMPLE\n    return json.loads(Path(path).read_text(encoding='utf-8'))\n\n\ndef summarize(diagnostics, top_n=TOP_N):\n    counts = Counter(item['code'] for item in diagnostics)\n    return counts.most_common(top_n)\n\n\ndef hot_files(diagnostics, top_n=3):\n    counts = Counter(item['filename'] for item in diagnostics)\n    return counts.most_common(top_n)\n\n\ndef main(argv):\n    path = argv[1] if len(argv) > 1 else None\n    diagnostics = load(path)\n    print('总问题数:', len(diagnostics))\n    for code, count in summarize(diagnostics):\n        print(f'{code:6s} {count}')\n    pairs = [f'{name}({n})' for name, n in hot_files(diagnostics)]\n    print('热点文件:', ', '.join(pairs))\n    if path is None:\n        return 0\n    return 1 if diagnostics else 0\n\n\nif __name__ == '__main__':\n    sys.exit(main(sys.argv))\n",
+          "checks": [
+            "能否在无参数时跑出内置样本的统计结果，确认聚合与排序逻辑正确",
+            "能否输出总问题数与按次数降序的规则码列表，而不是按字典插入顺序",
+            "能否给出问题最集中的三个文件，用于判断改动范围",
+            "传入真实 json 文件且存在问题时，脚本是否以退出码 1 结束以便门禁拦截"
+          ],
+          "hints": [
+            "先确认输入结构：ruff 的 json 输出是数组，每个元素有 code 与 filename 字段。",
+            "聚合用 collections.Counter，取前几名用 most_common，不要手写排序循环。",
+            "退出码才是门禁的信号，打印报告不等于拦住了问题。"
+          ]
+        }
+      ]
+    },
+    "06-03-02": {
+      "concept": {
+        "oneLine": "用注解做静态推断，在不执行代码的前提下找出类型不一致。",
+        "points": [
+          "mypy 读取注解与函数体，沿控制流推断每个名字的类型，检查参数、返回值、属性赋值是否互相兼容。",
+          "检查发生在运行之前，能覆盖测试没走到的分支；但它只判断类型关系是否自洽，不判断业务逻辑是否正确。",
+          "与运行时校验的区别：CPython 里注解只是求值后存进 __annotations__ 的对象，调用时不会被比对，静态工具才是那道闸门。",
+          "严格度可按模块渐进开关，用 disallow_untyped_defs、warn_return_any 等选项逐步收紧，存量代码才有落地的机会。",
+          "接入流水线要看退出码：只有退出码非零才会让构建失败，因此含混的忽略配置会让检查看似运行实则无约束。"
+        ],
+        "terms": [
+          {"name": "渐进类型", "def": "允许一部分代码有注解、一部分没有，未注解处按 Any 处理而不报错。"},
+          {"name": "Any 传染", "def": "Any 参与运算的结果仍是 Any，检查在这条链路上失去全部约束力。"},
+          {"name": "类型存根", "def": "只写签名不写实现的声明文件，用来给没有注解的第三方库补类型信息。"},
+          {"name": "严格模式", "def": "一次性启用未注解函数必填、返回 Any 告警等一整组严格选项的开关。"}
+        ]
+      },
+      "principle": {
+        "body": "机制：mypy 把每个模块解析成带注解的语法树，为每个名字建立类型环境，然后沿控制流做抽象解释——赋值把右侧推断出的类型绑到左侧，调用展开被调函数的签名做参数匹配，分支在汇合点求类型并集。它不执行代码，所以运行时走哪条分支不影响结论，两条都会被查。推断结果写进符号表供其它模块通过导入读取，导入一个没有注解的模块，拿到的就是 Any。\n\n设计动因：CPython 不在调用时比对注解，因为逐次校验会拖慢热路径，还会破坏鸭子类型允许的灵活性；把校验挪到开发期由工具完成，运行期就零成本。代价是工具必须容忍部分代码没有注解，于是有了渐进类型：未注解的参数隐式为 Any，不报错。这个取舍解释了一个现象——类型检查的强度取决于注解覆盖率，而不是工具本身。\n\n约束与失效：Any 会传染，一个函数返回 Any，调用方拿到的所有派生值都不再受检查，整条链路静默失效，而报告里一条错误都没有。严格模式在存量仓库上必然一次性爆出大量错误，团队在压力下往往批量加忽略注释，等于把闸门拆掉后保留外形。另一个边界是声明与值分离：把字符串传给名义上为字符串的参数当然不报，类型对而值错的情况它管不了。第三方库缺注解时配忽略缺失导入，会让该库相关代码的检查强度降一档。\n\n可验证结论：给函数标注返回整数却在末尾没有返回值，mypy 立刻报缺少返回语句；把参数注解从具体类型改成 Any，同样的错误码消失，可实测 Any 的抑制作用；用 reveal_type 能看到推断出的类型，据此定位 Any 是从哪一层引入的；把忽略缺失导入临时关掉，能看出哪些第三方库正在削弱检查。",
+        "source": null,
+        "pitfalls": [
+          "一上来全仓开严格模式，历史代码一次报出上千条错误，团队为过流水线批量加忽略注释，检查从此形同虚设。",
+          "用忽略缺失导入把第三方库一律放过，该库返回的 Any 会把下游所有检查悄悄溶解掉。",
+          "在容器取值、列表推导处留下隐式 Any，工具不报错，缺陷要到运行期才暴露成属性错误。",
+          "配置分散在多个文件而流水线只读其中一个，本地与流水线结论长期不一致，团队开始怀疑检查本身。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-03-02-o1",
+          "q": "Python 的函数注解在 CPython 运行时实际会被用来做什么？",
+          "options": [
+            "每次调用时比对实参类型，不匹配就抛出类型错误",
+            "作为表达式求值后存入函数的注解字典，运行期不做任何类型校验",
+            "编译成字节码层面的类型守卫，由解释器强制执行",
+            "只在函数定义时校验一次，之后的调用不再检查"
+          ],
+          "answer": 1,
+          "explain": "A 与 C 都把注解当成运行时的强制约束，实际调用时解释器不会比对类型。D 把校验时机挪到定义处，同样不存在这套机制。B 正确：注解表达式在定义时求值并存进注解字典，真正的类型比对要靠静态工具完成。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-03-02-o2",
+          "q": "静态检查工具判断一个条件分支里的类型冲突时，依据是什么？",
+          "options": [
+            "只分析运行时真正走过的那条分支，另一条被跳过",
+            "读取测试覆盖率数据，据此决定要检查哪些代码行",
+            "沿控制流做抽象解释，两条分支都推断后在汇合点求类型并集",
+            "把代码实际运行一遍，捕获运行期抛出的类型错误再报告"
+          ],
+          "answer": 2,
+          "explain": "A 把静态分析当成了动态执行跟踪。B 混淆了覆盖率与类型检查的输入来源，工具并不读覆盖率数据。D 描述的是跑测试而不是静态检查。C 正确：不执行代码，两条分支都会推断，汇合处取并集后再判兼容性。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-03-02-o3",
+          "q": "给所有第三方库都配上忽略缺失导入的开关，主要风险是什么？",
+          "options": [
+            "这些库返回的值被当成 Any，下游相关代码的类型检查静默失效",
+            "工具会拒绝启动，直接以非零退出码结束本次检查",
+            "这些库里的函数调用会被逐条当作语法错误报告出来",
+            "首次检查耗时显著上升，因为要下载缺失的类型存根包"
+          ],
+          "answer": 0,
+          "explain": "B 把宽松配置当成硬错误，它存在的目的恰恰是避免报错。C 混淆了缺失导入与语法错误，两者不在同一层。D 描述的是安装存根包的动作，与这个开关无关。A 才是代价：Any 传染让下游检查失去约束，而报告里一条错误都不会出现。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-03-02-o4",
+          "q": "下面这个函数在静态检查下会得到什么结论？\n\ndef total(xs: list[int]) -> int:\n    if xs:\n        return sum(xs)",
+          "options": [
+            "报 sum 未定义，因为内置函数没有被导入",
+            "检查通过，末尾隐式返回空值被视为与整数返回类型兼容",
+            "报列表类型与整数返回类型不兼容",
+            "报缺少返回语句，因为条件为假时没有返回值"
+          ],
+          "answer": 3,
+          "explain": "A 把内置函数当成未定义名，求和函数属于内置命名空间。B 反了：声明返回整数却在末尾隐式返回空值，恰恰会被判为缺返回。C 混淆了入参类型与返回类型。D 正确：分支未覆盖全部路径时报缺少返回语句，这是路径敏感分析最直接的证据。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-03-02-o5",
+          "q": "一个五万行的老项目要在三个月内把静态类型检查纳入流水线，最可行的推进方式是？",
+          "options": [
+            "立刻全仓开严格模式，集中冲刺一次性修完所有报错",
+            "只在开发者本机安装工具，不进流水线，避免阻塞合并",
+            "按模块分批接入并逐步收紧严格度，流水线先只对已接入模块强制",
+            "把所有参数注解改成 Any 先把报错消掉，之后再慢慢补"
+          ],
+          "answer": 2,
+          "explain": "A 就是报错上千条后劝退的典型路径，团队会用忽略注释批量压掉。B 只留本地检查，绕过一次就再没人跑。D 用 Any 抹平，等于把闸门拆掉只保留外形。C 正确：把接入范围当成可增长的量，先让流水线有约束力，再提高严格度。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-03-02-s1",
+          "task": "实现一个 validate_call 装饰器：用签名绑定与注解解析，在调用前校验基础类型（含 int、str、list[int]、字典与可选类型），不符时抛出带参数名的类型错误。",
+          "scaffold": "from typing import Any, Callable, get_type_hints\n\n\ndef validate_call(func: Callable[..., Any]) -> Callable[..., Any]:\n    hints = get_type_hints(func)\n    # 在这里补全：用签名绑定实参，逐个比对注解\n\n    def wrapper(*args: Any, **kwargs: Any) -> Any:\n        return func(*args, **kwargs)\n\n    return wrapper\n",
+          "solution": "# 用签名绑定 + 注解解析做运行期入参校验。\nfrom __future__ import annotations\n\nimport functools\nimport inspect\nfrom typing import Any, Callable, Union, get_args, get_origin, get_type_hints\n\n\ndef matches(value: Any, expected: Any) -> bool:\n    if expected is Any:\n        return True\n    origin = get_origin(expected)\n    if origin is Union:\n        return any(matches(value, arg) for arg in get_args(expected))\n    if origin is list:\n        args = get_args(expected) or (Any,)\n        return isinstance(value, list) and all(matches(v, args[0]) for v in value)\n    if origin is dict:\n        args = get_args(expected) or (Any, Any)\n        return isinstance(value, dict) and all(\n            matches(k, args[0]) and matches(v, args[1]) for k, v in value.items()\n        )\n    if isinstance(expected, type):\n        return isinstance(value, expected)\n    return True\n\n\ndef validate_call(func: Callable[..., Any]) -> Callable[..., Any]:\n    hints = get_type_hints(func)\n    signature = inspect.signature(func)\n\n    @functools.wraps(func)\n    def wrapper(*args: Any, **kwargs: Any) -> Any:\n        bound = signature.bind(*args, **kwargs)\n        for name, value in bound.arguments.items():\n            expected = hints.get(name)\n            if expected is None:\n                continue\n            if not matches(value, expected):\n                raise TypeError(\n                    f'{name} 期望 {expected}，实际传入 {type(value).__name__}'\n                )\n        return func(*args, **kwargs)\n\n    return wrapper\n\n\n@validate_call\ndef scale(xs: list[int], factor: Union[int, None] = None) -> list[int]:\n    step = 1 if factor is None else factor\n    return [x * step for x in xs]\n\n\nif __name__ == '__main__':\n    print(scale([1, 2, 3], 2))\n    print(scale([1, 2, 3]))\n    try:\n        scale(['a', 'b'])\n    except TypeError as exc:\n        print('拦截:', exc)\n",
+          "checks": [
+            "能否在传入字符串列表给整数列表参数时抛出类型错误并指出参数名",
+            "能否在可选参数未传入时不误报，因为签名绑定结果里根本没有这个键",
+            "能否对同时包含具体值与空值的可选类型放行整数，而不是一律拒绝",
+            "是否用 functools.wraps 保住原函数的名字与文档字符串"
+          ],
+          "hints": [
+            "注解在运行时只是对象，若用了延迟注解求值，需要先解析成真实类型再比较。",
+            "签名绑定只返回实际传入的参数，这让可选参数没传的情形天然被跳过。",
+            "拆开泛型要看两个函数：一个取容器种类，一个取内部类型参数。"
+          ]
+        }
+      ]
+    },
+    "06-03-03": {
+      "concept": {
+        "oneLine": "用带级别的日志通道替代标准输出直写，输出可分级、可路由、可关闭。",
+        "points": [
+          "print 只写标准输出，没有级别、时间戳与来源；logging 把级别、时间、模块名、进程号交给格式化器统一决定。",
+          "日志是树形结构，logger 按点号分层，子记录默认向上冒泡，父层的处理器决定最终去哪。",
+          "是否输出要过两道关：logger 自身的有效级别，以及处理器的级别，两者都放行才会写出去。",
+          "库代码只取 logger 记录事件，不添加处理器，把去向交给应用入口配置，否则会抢占宿主的日志设置。",
+          "关掉日志不等于零成本，参数拼接与对象表示在调用前就会发生，热点路径要用级别判断或惰性格式化。"
+        ],
+        "terms": [
+          {"name": "logger 层级", "def": "用点号分隔的名字构成的父子树，根 logger 在最上层，子记录默认向上传递。"},
+          {"name": "有效级别", "def": "自身未设置级别时沿父链向上取到的那个级别，决定记录是否被构造后放行。"},
+          {"name": "处理器", "def": "决定记录写到哪里的组件，自带级别做第二道过滤，再由格式化器生成文本。"},
+          {"name": "冒泡", "def": "子 logger 处理完记录后继续交给父 logger 的处理器，可关闭以切断传播。"}
+        ]
+      },
+      "principle": {
+        "body": "机制：日志模块启动时建立一棵以根为顶点的树，取名为 a.b 的 logger 会按需创建节点并把父指针接到 a，最终连到根。一次 info 调用先构造记录对象，把消息、级别、时间、模块、行号、线程塞进去；随后做第一道判断——若记录级别低于该 logger 的有效级别，立刻返回，连消息格式化都不做。通过后沿父链逐层走，每到一层就把它交给该层挂的全部处理器；处理器自己做第二道级别过滤，再调格式化器生成文本写出。冒泡开关为假时传播停在当前层。\n\n设计动因：print 把产生信息与决定去哪绑死在一起，库想在不改代码的前提下把日志接到文件或采集端就没有办法。日志模块把这两件事拆开：产生方只声明级别和内容，消费方在应用入口配置处理器、格式化器与级别。于是同一个库在命令行工具里打到标准错误，在服务里打成结构化记录进采集管道，库的源码一行不变。\n\n约束与失效：两道关都要过，只调处理器级别而 logger 有效级别仍是警告时，信息级记录在第一道就被丢掉，表现为配置了却不输出。重复添加处理器会让每条日志打印多遍，因为一次调用会遍历该层的所有处理器。全局配置函数只在根 logger 没有任何处理器时生效，进程里被别的库抢先调用过，你的配置就静默失效。多进程写同一个文件时，各进程各持句柄，写入会交错甚至互相覆盖。\n\n可验证结论：读取某个 logger 的有效级别能直接看到继承结果；对同一 logger 连续添加两次处理器，同一条日志会出现两遍；把冒泡设为假后父层处理器不再收到记录；在信息级被过滤时对消息参数做带副作用的拼接，能观察到副作用根本没有执行，这证明过滤发生在格式化之前。",
+        "source": null,
+        "pitfalls": [
+          "在库模块里调用全局配置函数，宿主应用的日志设置被这套参数固定住，整条链路的格式再也改不动。",
+          "每次初始化都添加处理器却不判重，处理器越挂越多，同一条日志打印两遍甚至更多遍。",
+          "只调处理器的级别就以为能放开调试输出，logger 有效级别卡在警告，记录在第一道过滤就被丢掉。",
+          "在热点循环里用字符串拼接日志参数，级别没开也照样付出格式化与对象表示的开销。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-03-03-o1",
+          "q": "日志模块里 logger 与处理器之间的分工，哪一项描述正确？",
+          "options": [
+            "每个 logger 必须自带处理器，否则调用记录时会直接报错",
+            "处理器只负责把记录格式化成文本，不参与级别过滤",
+            "logger 决定记录是否产生并放行，处理器决定记录去哪并做二次过滤",
+            "一个 logger 只能挂一个处理器，挂第二个会覆盖第一个"
+          ],
+          "answer": 2,
+          "explain": "A 错：没有处理器时记录会冒泡给父层，根通常有兜底处理器。B 把处理器简化成纯格式化器，它自身也有级别。D 与事实相反，同一 logger 可挂多个处理器，每条记录会依次经过它们。C 正确：两道职责分开，第一道在 logger，第二道在处理器。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-03-03-o2",
+          "q": "当 logger 的有效级别是警告时，调用信息级记录方法最先发生的是什么？",
+          "options": [
+            "在级别比较处直接返回，消息参数不会被拼接或格式化",
+            "消息先被拼成完整字符串，再交给处理器判断是否丢弃",
+            "抛出异常，提示调用级别与当前配置不匹配",
+            "记录被写入根的文件处理器，同时打印一条警告提示"
+          ],
+          "answer": 0,
+          "explain": "B 把顺序弄反了，级别比较在格式化之前，代价正是靠这个顺序省下来的。C 把级别过滤当成了错误。D 描述的是级别足够时的路径，而不是被过滤的情形。A 正确：先比级别再决定是否继续，这是惰性格式化的全部意义。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-03-03-o3",
+          "q": "某服务的日志里每条业务记录都出现两遍，最可能的原因是什么？",
+          "options": [
+            "日志级别被设成了调试级，重复输出属于该级别的正常行为",
+            "文件处理器与流处理器的格式化串配置不一致",
+            "多个进程同时写同一个日志文件，各自写了一遍",
+            "初始化代码被调用两次，同一 logger 上挂了两个处理器"
+          ],
+          "answer": 3,
+          "explain": "A 把级别当成重复来源，级别只影响是否输出，不产生副本。B 只让格式不同，一条记录仍只出现一次。C 会让内容交错或覆盖，而不是整齐的两条。D 正确：一次调用遍历该层全部处理器，处理器重复挂载就会重复输出。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-03-03-o4",
+          "q": "下面这段配置在最后一行会发生什么？\n\nlogger = logging.getLogger('svc')\nlogger.setLevel(logging.INFO)\nlogger.propagate = False\nhandler = logging.StreamHandler()\nhandler.setFormatter(logging.Formatter('%(message)s|%(order_id)s'))\nlogger.addHandler(handler)\nlogger.info('paid')",
+          "options": [
+            "输出 paid|None，缺失字段被自动补成空值",
+            "输出 paid|，缺失字段在格式化时渲染成空字符串",
+            "格式化阶段取不到该字段，输出被打断并在标准错误打印日志错误提示",
+            "把键错误抛回调用方，这一行中断整个程序"
+          ],
+          "answer": 2,
+          "explain": "A 和 B 都假设缺失字段会被补位，实际格式化器只做字典取值，取不到就抛键错误。D 高估了传播范围：日志模块会捕获处理器内部的异常并按错误提示输出，不会让业务代码中断。C 正确：绑定字段缺失时输出被打断，错误只落在标准错误上。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-03-03-o5",
+          "q": "要给一个被多个应用复用的内部库加日志，最合适的做法是什么？",
+          "options": [
+            "在库的模块顶层调用全局配置函数，一次性设好格式与级别",
+            "用 print 输出到标准输出，让调用方自己重定向到文件",
+            "用名字取本模块的 logger 只记录事件，不添加任何处理器",
+            "在库里创建独立的文件处理器，写到固定路径的日志文件"
+          ],
+          "answer": 2,
+          "explain": "A 会抢占宿主配置，多个库都调时只有第一个生效。B 回到打印的老路，级别和来源全部丢失。D 把落盘位置写死在库里，部署环境一变就写不进去。C 正确：库只声明产生了什么级别的什么事件，去向交给应用入口配置。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-03-03-s1",
+          "task": "实现一个幂等的日志初始化函数：连续调用多次只挂一个处理器，记录不再冒泡到根，并把输出写进可断言的内存流。",
+          "scaffold": "import io\nimport logging\n\n\ndef setup_logging(level=logging.INFO, stream=None):\n    logger = logging.getLogger('app')\n    # 在这里补全：判重、设置级别、切断冒泡、挂处理器\n    return logger\n",
+          "solution": "# 幂等的日志初始化：重复调用不会重复挂处理器。\nfrom __future__ import annotations\n\nimport io\nimport logging\n\nMARK = '_app_handler'\n\n\ndef setup_logging(level=logging.INFO, stream=None):\n    logger = logging.getLogger('app')\n    logger.setLevel(level)\n    logger.propagate = False\n    for handler in logger.handlers:\n        if getattr(handler, MARK, False):\n            handler.setLevel(level)\n            return logger\n    handler = logging.StreamHandler(stream if stream is not None else io.StringIO())\n    setattr(handler, MARK, True)\n    handler.setLevel(level)\n    handler.setFormatter(logging.Formatter('%(levelname)s %(name)s %(message)s'))\n    logger.addHandler(handler)\n    return logger\n\n\nif __name__ == '__main__':\n    buffer = io.StringIO()\n    first = setup_logging(logging.DEBUG, buffer)\n    second = setup_logging(logging.DEBUG, buffer)\n    first.debug('order=42')\n    second.info('order=%s', 43)\n    print('同一 logger:', first is second)\n    print('处理器数量:', len(first.handlers))\n    print('输出行数:', len(buffer.getvalue().splitlines()))\n    print(buffer.getvalue().strip())\n",
+          "checks": [
+            "能否连续调用两次初始化后，处理器数量仍然只有一个",
+            "能否让同一条记录只出现一次，而不是因为冒泡或重复挂载打印两遍",
+            "是否设置了切断冒泡，避免记录继续传给根上别人的处理器",
+            "格式化串里是否保留了级别与 logger 名，让输出能定位来源"
+          ],
+          "hints": [
+            "判重不要靠比较处理器类型，在实例上留一个自定义标记更可靠。",
+            "记录会沿父链冒泡，幂等之外还得切断到根的传播路径。",
+            "内存流可以直接当处理器的输出目标，便于在脚本里断言内容。"
+          ]
+        }
+      ]
+    },
+    "06-03-04": {
+      "concept": {
+        "oneLine": "把检查分成提交前与合并前两个关口，不合格的代码进不来。",
+        "points": [
+          "提交前钩子是本地的一层拦截，在 git 提交动作发生时执行脚本，退出码非零就中止提交。",
+          "本地检查可以被跳过参数绕过，且各人环境不同，所以唯一不可绕过的是合并前的流水线。",
+          "分工原则按耗时与可绕过性划：本地跑秒级、能自动修的检查，流水线跑全量的测试、类型检查与构建。",
+          "钩子的作用范围是这次改动涉及的文件，流水线通常是整个仓库，两者报错集合天然不一致。",
+          "门禁要有统一标准，若本地与流水线经常给出相反结论，开发者会习惯性认为它在误报。"
+        ],
+        "terms": [
+          {"name": "git 钩子", "def": "放在版本库内部钩子目录、在特定 git 事件触发的脚本，默认不随仓库分发。"},
+          {"name": "钩子管理器", "def": "把钩子配置写进仓库文件、安装时写转发脚本的框架，负责读取配置并并行执行。"},
+          {"name": "跳过参数", "def": "提交命令上的开关，直接跳过本地全部钩子，是本地门禁的唯一缺口。"},
+          {"name": "必需检查", "def": "分支保护里规定必须通过的任务，未通过不允许合并，构成不可绕过的裁决点。"}
+        ]
+      },
+      "principle": {
+        "body": "机制：git 在提交流程的固定节点查找版本库钩子目录下的提交前脚本，存在就执行，退出码非零则中止提交。那个目录不在版本控制里，所以原始形态的钩子无法随仓库分发；钩子管理器把配置放进仓库，安装时写一个转发脚本进钩子目录，由它按配置逐条拉起检查，并把这次暂存的文件路径作为参数传入。因此本地检查的作用域是这次改动涉及的文件。流水线上则是干净检出后按配置的全量命令跑，作用域是整个仓库。\n\n设计动因：把全部检查压到流水线，一次小错要等推送、排队、失败、再推一整轮；把全部检查压到本地则不可信，因为可绕过且环境不一致。拆成两段各取所长：本地只做确定性强、能自动修的事，让开发者在几秒内拿到结果；流水线做需要完整环境与全量数据的事，充当不可绕过的最终裁决。这个分工的依据是可绕过性与耗时，不是检查项的重要程度。\n\n约束与失效：跳过参数直接跳过本地全部钩子，只要有人用过一次而流水线没有对应检查，规则从那以后就只剩文档效力。钩子只检查暂存内容，工作区里没被加入暂存的修改看不到，于是出现本地通过、提交内容不过的错位。钩子并行执行时若两条检查改同一个文件会互相覆盖。本地与流水线用不同版本的检查工具，同一份代码会得出相反结论。\n\n可验证结论：用跳过参数提交一个格式错误文件，若流水线仍然拦截，说明门禁有效；对比全量模式与默认模式的输出差异，能看到两种作用域的差别；故意留一个未加入暂存的改动再提交，可稳定复现钩子看不到它的现象；把工具版本在两个环境里对齐后再跑，相反结论会消失。",
+        "source": null,
+        "pitfalls": [
+          "只配了本地钩子没有流水线对应检查，一次跳过之后格式开始漂移，几个月后没人敢跑全量格式化。",
+          "把完整测试套件挂在提交钩子上，每次提交等几分钟，开发者很快改用跳过参数或直接关掉钩子。",
+          "本地与流水线的检查工具版本不固定，升级后同一份代码两边结论相反，团队开始怀疑门禁本身。",
+          "把工作区改动当成已提交内容，误判提交会通过，实际推送上去的仍是旧版本。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-03-04-o1",
+          "q": "提交前钩子与合并前流水线在质量门禁里的分工，哪一项最准确？",
+          "options": [
+            "本地做快速、可自动修的检查，流水线做不可绕过、需要全量与完整环境的检查",
+            "两者作用完全等价，配一套就够，配两套属于重复投入",
+            "流水线负责格式检查，本地钩子负责测试，因为测试太慢不适合放本地",
+            "本地钩子是强制约束，流水线只是给人看的报告，不阻塞合并"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了两者可绕过性的根本差异，本地钩子能被跳过参数绕开。C 把慢的放本地、快的放远端，恰好与反馈成本相反。D 把流水线降级成参考信息，而它可以成为必须通过的检查。A 正确：可绕过性与耗时决定了两段如何分工。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-03-04-o2",
+          "q": "为什么钩子配置要写进仓库文件，而不是直接手写版本库内部的钩子脚本？",
+          "options": [
+            "因为 git 不允许修改版本库内部钩子目录里的文件",
+            "因为手写的钩子脚本没有执行权限，操作系统会拒绝运行",
+            "因为只有放在仓库里的文件才能读到环境变量",
+            "因为版本库内部目录不进版本控制，写在那里的脚本无法随仓库分发"
+          ],
+          "answer": 3,
+          "explain": "A 与事实相反，那个目录本来就可以写。B 把权限问题当成主因，脚本只要能执行就有效。C 与环境变量无关，两处都能读到。D 正确：内部目录不随克隆传递，配置必须进仓库才能被所有人的安装步骤读到，再由框架写转发脚本进去。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-03-04-o3",
+          "q": "团队只在本地配了提交前钩子，没有在流水线里跑同样的检查，半年后最可能出现的现象是什么？",
+          "options": [
+            "代码风格自动统一，因为每个人提交前都会执行钩子",
+            "有人用跳过参数绕过之后无人纠正，格式与检查标准逐渐漂移",
+            "git 会自动在服务端补跑钩子，因此问题不会出现",
+            "提交速度明显变慢，但代码质量不受任何影响"
+          ],
+          "answer": 1,
+          "explain": "A 假设所有人都守规矩，而本地钩子恰恰是可绕过的。C 错：钩子只在本机提交时执行，服务端不会补跑。D 只看到耗时代价，忽略了缺少唯一裁决点带来的漂移。B 才是真实后果：没有不可绕过的闸门，规则会随个人习惯衰减。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-03-04-o4",
+          "q": "已经暂存了一个格式化好的文件，随后又改了它并引入未使用导入，但没有再次加入暂存，此时执行提交会怎样？\n\ngit add src/a.py\ngit commit -m 'x'",
+          "options": [
+            "提交被拒绝，因为工作区里存在未使用导入",
+            "提交被拒绝，因为检查会扫描整个仓库的全部文件",
+            "提交成功，钩子看到的是暂存区里那份已格式化的内容",
+            "提交成功，且 git 会把工作区里的改动一并带上"
+          ],
+          "answer": 2,
+          "explain": "A 把工作区当成检查范围，钩子拿到的是暂存内容快照。B 混淆了本地钩子与流水线全量检查的作用域。D 与暂存语义相反，提交只包含已暂存的内容。C 正确：传入钩子的是暂存文件，未被加入暂存的改动不在其中。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-03-04-o5",
+          "q": "一个新项目要建立质量门禁，本地与流水线各自该放什么？",
+          "options": [
+            "本地放格式化与能自动修的检查，流水线放全量检查、类型检查、测试与构建",
+            "本地放全部检查与测试，流水线只负责把产物部署出去",
+            "本地什么都不放，全部推到流水线，保持开发机干净",
+            "本地放类型检查，流水线放格式检查，因为格式问题在远端更容易看清"
+          ],
+          "answer": 0,
+          "explain": "B 让本地承担全量测试，提交等待时间过长，钩子必然被绕过。C 把反馈环拉长到推送之后，一次小错要等一整轮。D 把两者对调，格式是秒级可自动修的事，正适合放本地。A 正确：按耗时与可绕过性分配，两段各自发挥优势。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-03-04-s1",
+          "task": "实现一个可作为提交前钩子使用的检查脚本：接收暂存文件路径，逐行检查行尾空白、文件末尾缺换行、行宽超限，输出可定位的报错并以退出码表示结果。",
+          "scaffold": "import sys\nfrom pathlib import Path\n\nMAX_WIDTH = 100\n\n\ndef check_file(path):\n    # 在这里补全：读取文本，检查末尾换行、行尾空白、行宽\n    return []\n\n\ndef main(argv):\n    problems = []\n    for raw in argv[1:]:\n        problems.extend(check_file(Path(raw)))\n    for item in problems:\n        print(item)\n    return 0\n\n\nif __name__ == '__main__':\n    sys.exit(main(sys.argv))\n",
+          "solution": "# 提交前钩子：检查行尾空白、末尾换行、行宽。\nfrom __future__ import annotations\n\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nMAX_WIDTH = 100\n\n\ndef check_file(path):\n    problems = []\n    try:\n        text = path.read_text(encoding='utf-8')\n    except (OSError, UnicodeDecodeError) as exc:\n        return [f'{path}: 无法读取（{exc.__class__.__name__}）']\n    if text and not text.endswith('\\n'):\n        problems.append(f'{path}: 文件末尾缺少换行符')\n    for row, line in enumerate(text.splitlines(), start=1):\n        if line != line.rstrip():\n            problems.append(f'{path}:{row}: 行尾存在空白')\n        if len(line) > MAX_WIDTH:\n            problems.append(f'{path}:{row}: 行宽 {len(line)} 超过 {MAX_WIDTH}')\n    return problems\n\n\ndef main(argv):\n    targets = [Path(raw) for raw in argv[1:]]\n    if not targets:\n        return demo()\n    problems = []\n    for target in targets:\n        if target.is_file():\n            problems.extend(check_file(target))\n    for item in problems:\n        print(item)\n    return 1 if problems else 0\n\n\ndef demo():\n    with tempfile.TemporaryDirectory() as tmp:\n        good = Path(tmp, 'good.py')\n        good.write_text('value = 1\\n', encoding='utf-8')\n        bad = Path(tmp, 'bad.py')\n        bad.write_text('value = 2  \\n' + 'name = ' + repr('x' * MAX_WIDTH) + '\\n',\n                       encoding='utf-8')\n        for target in (good, bad):\n            for item in check_file(target):\n                print(item)\n    return 0\n\n\nif __name__ == '__main__':\n    sys.exit(main(sys.argv))\n",
+          "checks": [
+            "能否对行尾空白给出行号，让开发者直接定位到具体位置",
+            "能否识别文件末尾缺少换行，且对空文件不产生误报",
+            "能否在无参数时跑出内部样例，先验证脚本自身逻辑",
+            "存在违规时是否以非零退出码结束，真正让提交被中止"
+          ],
+          "hints": [
+            "钩子的输入是暂存文件路径列表，不是整个仓库，先按参数逐个处理。",
+            "判空要放在末尾换行判断之前，空文件本来就没有换行符。",
+            "打印报错只是给人看的，退出码才是 git 判断是否中止提交的依据。"
+          ]
+        }
+      ]
+    },
+    "06-03-05": {
+      "concept": {
+        "oneLine": "把日志写成字段固定的可解析记录，让机器能按字段过滤与聚合。",
+        "points": [
+          "结构化日志的输出是可解析的记录，通常每行一个 JSON，字段包含时间、级别、logger 名、事件名与业务字段。",
+          "与字符串拼接的关键差别在消费方式：拼接把信息埋进句子只能全文搜索，结构化把订单号变成独立字段可精确过滤。",
+          "上下文用适配器或过滤器注入，不必在每个调用点重复写，注入的键在记录构造阶段就进入记录的属性字典。",
+          "跨调用串联靠追踪标识：入口生成、随请求传递、每条日志都带上，才能把同一请求的分散记录串起来。",
+          "字段名必须稳定且可约定，采集端按字段建索引，频繁改名等于让历史数据与新数据无法同维度聚合。"
+        ],
+        "terms": [
+          {"name": "结构化日志", "def": "输出为可解析记录而非自由文本的日志形式，字段固定便于索引与聚合。"},
+          {"name": "适配器", "def": "包一层 logger，在消息处理阶段把固定上下文并进额外字段，供格式化器取用。"},
+          {"name": "追踪标识", "def": "一次请求链路的唯一编号，贯穿该请求产生的全部日志，用于串联与回溯。"},
+          {"name": "额外字段", "def": "调用时通过额外参数传入的键值，会被合并进记录对象的属性字典。"}
+        ]
+      },
+      "principle": {
+        "body": "机制：一次日志调用最终构造一个记录对象，它的属性字典里已经有名字、级别、行号、创建时间等基础键。格式化器的职责只是把这份字典按模板渲染——文本格式化器取消息拼句子，JSON 格式化器挑选键序列化成一行。调用时传入的额外字段会在构造阶段被合并进记录字典，于是订单号成了独立属性而不是消息里的子串。适配器在消息处理阶段把固定上下文并进额外字段，调用方就不必在每个记录调用里重复写追踪标识。\n\n设计动因：自由文本的消费方式是全文检索，代价随日志量线性上升，且同一信息在不同模块里措辞各异，无法稳定聚合。结构化日志把给人读的句子和给机器查的字段分开：句子可以随时改，字段保持稳定。这条设计还隐含一个约束——字段名要当成接口来管，因为采集端通常按字段建索引，改名的代价是历史数据与新数据彻底割裂。\n\n约束与失效：JSON 序列化只认能编码的类型，把日期时间、定点数、自定义对象直接塞进额外字段，会让序列化失败或退化成正文字符串，之后想按时间排序就只能靠字符串比较。额外字段的键不能与记录对象的保留属性同名，同名会在合并阶段抛出键错误，这条日志直接丢失。追踪标识只在进程内传递，跨线程或跨进程的异步任务会断掉上下文，必须显式携带。字段语义漂移比字段缺失更麻烦：同名键在两条链路里表示不同含义，聚合结果会给出错误的结论。\n\n可验证结论：给一条日志加额外字段后，用 JSON 解析输出并直接按键取值，能证明字段确实独立存在；把追踪标识从额外字段里去掉，解析结果就少了这个键，说明它来自字段而非文本；用适配器注入后，调用点不写追踪标识也能出现在输出里；把日期时间对象塞进字段，能观察到序列化报错，这验证了编码边界。",
+        "source": null,
+        "pitfalls": [
+          "把上下文拼进消息文本，采集端无法按订单号精确过滤，只能全文检索且措辞一变就断。",
+          "额外字段里用了记录对象的保留属性名，触发键错误让这条日志彻底消失，业务侧毫无感知。",
+          "把日期时间或自定义对象直接放进字段，序列化失败，日志处理器报错而主流程继续跑。",
+          "异步任务派发后沿用父任务的追踪标识却没有显式传递，子任务日志与请求彻底断开。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-03-05-o1",
+          "q": "结构化日志与打印式字符串日志的根本差别在哪？",
+          "options": [
+            "结构化日志不会输出到标准输出，只能写入文件",
+            "结构化日志把信息放进可解析的固定字段，字符串日志把信息埋进自由文本",
+            "结构化日志支持的级别比字符串日志更多，因此描述更细致",
+            "结构化日志只在开发环境使用，生产环境仍用字符串日志"
+          ],
+          "answer": 1,
+          "explain": "A 把输出位置当成区别，结构化日志同样可以打到标准输出。C 混淆了级别数量与可查询性，级别并不因格式而变。D 与常见实践相反。B 正确：关键差异在消费方式，字段可被索引和聚合，自由文本只能全文检索。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-03-05-o2",
+          "q": "用日志适配器注入追踪标识，这个上下文是在哪一步进入记录的？",
+          "options": [
+            "在格式化器渲染时由模板自动补上缺失的字段",
+            "在处理器写出之前由处理器追加到输出行末尾",
+            "由采集端根据日志的时间顺序推断后拼接",
+            "在构造记录时通过额外字段合并进记录对象的属性字典"
+          ],
+          "answer": 3,
+          "explain": "A 把格式化器当成数据源，它只负责渲染已有字段。B 让处理器承担了内容生产，职责越界。C 把采集端当成推断者，它只解析收到的字段。D 正确：额外字段在记录构造阶段并入属性字典，格式化器才有东西可取。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-03-05-o3",
+          "q": "调用记录方法时把额外字段里的键写成记录对象已有的保留属性名，最可能的后果是什么？",
+          "options": [
+            "该条日志因键冲突报错而丢失，主流程继续执行",
+            "日志正常输出，冲突字段被自动重命名后保留",
+            "冲突字段被静默忽略，其它字段照常输出",
+            "日志输出两遍，一遍带该字段一遍不带"
+          ],
+          "answer": 0,
+          "explain": "B 假设存在自动改名机制，实际不会发生。C 把冲突当成静默忽略，而合并阶段会直接抛键错误。D 与处理器数量无关，重复输出另有原因。A 正确：保留属性名不可占用，冲突会让这条记录在构造时就被丢弃。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-03-05-o4",
+          "q": "下面的格式化串在最后一行会怎样？\n\nlogger = logging.getLogger('svc')\nlogger.setLevel(logging.INFO)\nlogger.propagate = False\nhandler = logging.StreamHandler()\nhandler.setFormatter(logging.Formatter('%(message)s|%(order_id)s'))\nlogger.addHandler(handler)\nlogger.info('paid')",
+          "options": [
+            "输出 paid|None，缺失字段被补成空值",
+            "输出 paid|，缺失字段渲染为空字符串",
+            "格式化阶段取不到该字段，输出被打断并在标准错误打印日志错误提示",
+            "键错误抛回调用方，这一行中断整个程序"
+          ],
+          "answer": 2,
+          "explain": "A 和 B 都假设缺失字段会被补位，格式化器只做字典取值。D 高估了传播范围，日志模块会捕获处理器内部异常按错误提示输出，不让业务中断。C 正确：字段缺失导致输出被打断，错误只落在标准错误流。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-03-05-o5",
+          "q": "线上服务需要按租户统计错误率，并能对单笔订单做追溯，日志方案怎么选？",
+          "options": [
+            "每条日志用字符串拼接带上租户与订单号，方便人直接阅读",
+            "只保留异常栈，业务字段用统一前缀写进标准错误",
+            "把字段写进日志文件名，按租户切分文件后逐个统计",
+            "单行 JSON 输出，固定事件名、追踪标识、租户与订单字段，由采集端按字段聚合"
+          ],
+          "answer": 3,
+          "explain": "A 把字段埋进文本，统计只能全文检索且措辞一变就断。B 只留下栈，缺少可聚合的业务维度。C 用文件切分代替字段，租户变多后文件数爆炸且跨租户查询做不了。D 正确：字段稳定才能建索引，聚合与单笔追溯落在同一份数据上。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-03-05-s1",
+          "task": "实现一个 JSON 格式化器与上下文适配器：每条日志输出为可解析的一行 JSON，自动带上追踪标识，并允许调用点补充业务字段。",
+          "scaffold": "import json\nimport logging\n\n\nclass JsonFormatter(logging.Formatter):\n    def format(self, record):\n        # 在这里补全：组装基础字段并合并上下文\n        return ''\n\n\nclass ContextAdapter(logging.LoggerAdapter):\n    def process(self, msg, kwargs):\n        # 在这里补全：把固定上下文并进记录的上下文字段\n        return msg, kwargs\n",
+          "solution": "# JSON 日志 + 上下文适配器，追踪标识自动贯穿。\nfrom __future__ import annotations\n\nimport io\nimport json\nimport logging\n\n\nclass JsonFormatter(logging.Formatter):\n    def format(self, record):\n        payload = {\n            'level': record.levelname,\n            'logger': record.name,\n            'event': record.getMessage(),\n        }\n        payload.update(getattr(record, 'ctx', {}))\n        return json.dumps(payload, ensure_ascii=False, sort_keys=True)\n\n\nclass ContextAdapter(logging.LoggerAdapter):\n    def process(self, msg, kwargs):\n        merged = dict(self.extra or {})\n        incoming = kwargs.get('extra') or {}\n        merged.update(incoming.get('ctx', {}))\n        kwargs['extra'] = {'ctx': merged}\n        return msg, kwargs\n\n\ndef build_logger(stream, trace_id):\n    logger = logging.getLogger('order')\n    logger.setLevel(logging.INFO)\n    logger.propagate = False\n    logger.handlers.clear()\n    handler = logging.StreamHandler(stream)\n    handler.setFormatter(JsonFormatter())\n    logger.addHandler(handler)\n    return ContextAdapter(logger, {'trace_id': trace_id})\n\n\nif __name__ == '__main__':\n    buffer = io.StringIO()\n    log = build_logger(buffer, 't-9f2c')\n    log.info('order_paid', extra={'ctx': {'order_id': 42}})\n    log.info('order_shipped', extra={'ctx': {'order_id': 42}})\n    for line in buffer.getvalue().splitlines():\n        data = json.loads(line)\n        print(data['event'], data['trace_id'], data['order_id'])\n",
+          "checks": [
+            "能否让每行输出都能被 json 直接解析，而不是拼接出来的伪 JSON",
+            "能否让两条日志都自动带上同一个追踪标识，调用点不必重复书写",
+            "能否让调用点补充的业务字段与固定上下文合并而不是互相覆盖",
+            "格式化失败时能否立刻暴露，而不是把异常吞掉写成半行文本"
+          ],
+          "hints": [
+            "上下文别直接铺在记录的顶层属性上，放进一个专用字典能避开保留键冲突。",
+            "适配器的消息处理阶段是合并调用点字段与固定上下文的唯一位置。",
+            "排序键能让同一事件每次输出字节一致，便于比对与测试。"
+          ]
+        }
+      ]
+    },
+    "06-03-06": {
+      "concept": {
+        "oneLine": "用可量化的目标与失败额度，把可靠性决策变成算术题。",
+        "points": [
+          "指标是可测量的服务质量数值，目标是给它定的下限，对外承诺与赔付条款是另一层，三者不能互相替代。",
+          "错误预算等于一减去目标值，是统计窗口内允许的失败总量，可按请求数折算也可按时长折算。",
+          "预算的真正用途是决策：余额充足时加快发布，耗尽时冻结功能变更、把精力转向可靠性。",
+          "分位数比均值有意义，平均延迟会把长尾用户的超时抹平，目标应落在用户可感知的分位上。",
+          "告警应基于预算消耗速度分级，而不是基于瞬时阈值，否则告警量与用户受影响程度脱钩。"
+        ],
+        "terms": [
+          {"name": "服务质量指标", "def": "用可观测数据算出的服务表现数值，例如成功请求占比或指定分位延迟。"},
+          {"name": "服务目标", "def": "给指标设定的下限与统计窗口，例如三十天内成功率不低于千分之九百九十九。"},
+          {"name": "错误预算", "def": "目标值之外允许的失败额度，由窗口总请求数乘以允许失败比例得到。"},
+          {"name": "燃烧率", "def": "预算被消耗的速度，一倍表示恰好在窗口末尾耗尽，倍数越高越紧急。"}
+        ]
+      },
+      "principle": {
+        "body": "机制：先在用户可感知的位置定义指标，例如请求返回非服务端错误的比例，用统计窗口聚合出数值；目标就是这个数值的下限。把窗口内总请求数乘以允许失败比例，得到预算的绝对额度——三十天一百万请求、目标千分之九百九十九，额度就是一千次失败，或折算成约四十三分钟完全不可用。系统持续上报失败计数，余额等于额度减去已消耗。燃烧率描述消耗速度：一倍表示刚好在窗口末尾耗尽，十四点四倍意味着两天内烧完一个月的额度，这才是该立刻叫人的信号。\n\n设计动因：瞬时阈值告警在低流量时被一次失败触发，在高流量时又要等很久才跨过阈值，与用户实际受了多大影响脱钩。改用预算做统一货币后，要不要发版变成查余额，要不要半夜起来变成看燃烧率，决策不再依赖个人的承受阈值。代价是必须先有可信的指标管道，指标定义错了，预算就是错的，而且错得很隐蔽。\n\n约束与失效：指标定义错位会让预算失去意义——只统计应用层的成功响应而漏掉网关错误与超时，成功率虚高，预算永远花不完，等于没有约束。窗口太短会被噪声主导，太长则反应迟钝。多个服务共享一个目标时，单点故障会被平均掉。把目标定成百分之百，预算为零，任何一次失败都构成违约，规则很快被无视。预算只回答还能错多少，不回答错在哪，因此它替代不了根因分析。\n\n可验证结论：给定窗口与目标，可用总请求数乘允许失败比例算出额度，与按可用时长折算的结果互相印证；把燃烧率阈值设为十四点四倍、观测窗口一小时，可算出该告警对应的可容忍失败次数；用同一份日志分别按三十天与七天窗口计算余额，差异能直接说明窗口选择对决策的影响。",
+        "source": null,
+        "pitfalls": [
+          "指标只统计应用返回码、不看网关错误与超时，成功率虚高，预算永远花不完，约束形同虚设。",
+          "把目标定成百分之百，预算为零，任何一次失败都触发冻结，团队最终选择整体忽略规则。",
+          "用平均延迟当指标，长尾用户的超时被均值掩盖，数字好看而体验很差。",
+          "预算耗尽后没有任何约定动作，数字只是被展示，发版节奏照旧。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-03-06-o1",
+          "q": "指标、目标与错误预算三者的关系，哪一项描述正确？",
+          "options": [
+            "目标是对外的赔付条款，对外承诺的服务等级是内部目标值",
+            "错误预算是独立于目标之外的另一套指标，与目标值无关",
+            "指标是可测量的数值，目标是给它定的下限，错误预算由一减目标得到",
+            "三者在实践中可以互换使用，只是叫法不同而已"
+          ],
+          "answer": 2,
+          "explain": "A 把内部目标与对外承诺对调，赔付条款属于对外承诺那一层。B 切断了预算与目标之间的算术关系。D 抹掉了三者的层次差别。C 正确：指标、目标、由目标推出的允许失败额度，是一条自上而下的链。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-03-06-o2",
+          "q": "统计窗口三十天、目标千分之九百九十九、期间共二十万次请求，错误预算是多少次失败？",
+          "options": [
+            "一千次失败",
+            "两百次失败",
+            "两万次失败",
+            "无法计算，因为预算只能按时间折算"
+          ],
+          "answer": 1,
+          "explain": "A 把千分之一当成百分之一来算，放大了十倍。C 多算了两个数量级。D 忽略了预算既能按请求数也能按时长折算。B 正确：二十万乘以千分之一等于两百次失败。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-03-06-o3",
+          "q": "把服务目标定成百分之百，团队最可能遭遇什么？",
+          "options": [
+            "系统可靠性显著提升，因为目标定得更严格",
+            "预算充足，可以放心加快发布节奏",
+            "告警会自动减少，因为阈值边界更明确了",
+            "错误预算为零，任何失败都算违规，规则很快被整体无视"
+          ],
+          "answer": 3,
+          "explain": "A 把目标数值当成结果，百分之百在真实系统里无法达成。B 与事实相反，预算恰好为零。C 把更严的阈值当成更少的告警，实际会更频繁触发。D 正确：零预算让每次失败都构成违约，规则失去可执行性后被放弃。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-03-06-o4",
+          "q": "下面这段计算会输出什么？\n\nTOTAL = 250_000\nSLO = 0.999\nFAILED = 180\nbudget = TOTAL * (1 - SLO)\nprint(int(budget), FAILED <= budget, round(FAILED / budget, 1))",
+          "options": [
+            "250 True 0.7",
+            "250 False 0.7",
+            "2500 True 0.1",
+            "25 True 7.2"
+          ],
+          "answer": 0,
+          "explain": "B 把余额判断算反，一百八十低于二百五十属于未耗尽。C 把千分之一当成百分之一，额度放大十倍。D 少算一个数量级且把比值算反。A 正确：额度二百五十、已用一百八十、消耗比例约零点七二，保留一位小数即零点七。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-03-06-o5",
+          "q": "团队每天收到几十条错误率告警，已经麻木，重新设计告警策略应优先做什么？",
+          "options": [
+            "把阈值从百分之五降到百分之一，让告警更早触发",
+            "改用错误预算的燃烧率与多窗口分级：快速燃烧立即通知，慢速燃烧进工单",
+            "把所有告警合并成一条每日汇总，减少打扰次数",
+            "关掉业务层告警，只保留主机处理器与内存告警"
+          ],
+          "answer": 1,
+          "explain": "A 只会让告警更多，脱敏来得更快。C 把紧急问题推迟到次日，故障窗口被拉长。D 用资源指标替代用户体验指标，用户已受影响时处理器可能完全正常。B 正确：按预算消耗速度分级，才让该不该现在叫人这件事有客观依据。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-03-06-s1",
+          "task": "实现一个错误预算评估函数：给定窗口总请求、目标值、观测期请求数与失败数，算出预算额度、按观测比例折算后的燃烧率，并输出分级动作。",
+          "scaffold": "def evaluate(observed_requests, failed, window_requests, slo):\n    allowance = window_requests * (1 - slo)\n    # 在这里补全：按观测请求占比折算额度，算燃烧率，定分级动作\n    return {}\n",
+          "solution": "# 错误预算评估：额度、燃烧率与分级动作。\nfrom __future__ import annotations\n\nimport json\n\nPAGE_RATE = 14.4\nTICKET_RATE = 6.0\n\n\ndef evaluate(observed_requests, failed, window_requests, slo):\n    if window_requests <= 0:\n        raise ValueError('窗口请求数必须为正')\n    allowance = window_requests * (1 - slo)\n    fraction = observed_requests / window_requests\n    expected = allowance * fraction\n    if expected <= 0:\n        burn = float('inf') if failed > 0 else 0.0\n    else:\n        burn = failed / expected\n    if burn >= PAGE_RATE:\n        action = 'page'\n    elif burn >= TICKET_RATE:\n        action = 'ticket'\n    else:\n        action = 'observe'\n    return {\n        'allowance': round(allowance, 2),\n        'burn_rate': round(burn, 2),\n        'remaining': round(allowance - failed, 2),\n        'action': action,\n    }\n\n\nif __name__ == '__main__':\n    window = 1_000_000\n    for failed in (20, 150):\n        result = evaluate(10_000, failed, window, 0.999)\n        print(json.dumps(result, ensure_ascii=False, sort_keys=True))\n",
+          "checks": [
+            "能否算出三十天千分之九百九十九、一百万请求时额度为一千次失败",
+            "能否先按观测请求占比折算额度再算燃烧率，而不是拿观测失败数直接除以整窗额度",
+            "能否按燃烧率阈值区分立即通知、建单与仅观察三档",
+            "额度为零时是否显式处理除零，而不是静默返回零或抛出未捕获的异常"
+          ],
+          "hints": [
+            "先把预算额度算成绝对次数，后面所有判断都基于这个数。",
+            "观测窗口通常远短于统计窗口，失败数要和按比例折算后的额度比。",
+            "燃烧率是观测失败数除以观测期应耗额度，不是除以整窗额度。"
+          ]
+        }
+      ]
+    }
+  }
+}

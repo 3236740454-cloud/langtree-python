@@ -1,0 +1,683 @@
+{
+  "topicId": "04-01",
+  "leaves": {
+    "04-01-01": {
+      "concept": {
+        "oneLine": "self 就是被构造出来的那个实例，__init__ 拿到它之后往里填初始状态",
+        "points": [
+          "C(...) 的真实顺序是先由 __new__ 分配并返回实例，再由 __init__ 在这个实例上写字段。",
+          "self 不是关键字而是第一个形参的约定名，obj.m() 会被解释器改写成 C.m(obj)。",
+          "__init__ 的返回值必须是 None，写 return self 会在构造时直接抛 TypeError。",
+          "要控制造出哪个对象就改 __new__；只想填字段就只写 __init__，两者职责不重叠。",
+          "__new__ 是隐式静态方法，第一个参数是类而不是实例，因此里面读不到任何已初始化的字段。"
+        ],
+        "terms": [
+          { "name": "构造调用", "def": "C(...) 这个动作整体，由 __new__ 分配与 __init__ 初始化两段拼成。" },
+          { "name": "self", "def": "实例方法的第一个形参，绑定本次调用要操作的那个对象，换成别的名字同样能跑。" },
+          { "name": "__new__", "def": "负责分配并返回实例的隐式静态方法，它的返回值决定 __init__ 在谁身上执行。" },
+          { "name": "隐式实例传递", "def": "通过实例访问方法时，解释器把该实例自动插到实参最前面。" }
+        ]
+      },
+      "principle": {
+        "body": "执行 C(1, 2) 时真正被调用的是类型对象上的 __call__，不是 __init__。它按三步走：先调 C.__new__(C, 1, 2) 拿到新对象；再判断这个对象是不是 C 的实例，是就调 C.__init__(新对象, 1, 2)；最后把对象返回给调用方。所以构造是「分配」加「初始化」两段拼起来的，__init__ 只负责后半段。\n\n__new__ 是隐式静态方法：定义时不必写 @staticmethod，解释器自动按静态方式处理，第一个参数是类本身。它的职责是从无到有产生对象，常规写法是转发给父类，例如 object.__new__(cls)。调用它时实例还不存在，任何「读 self 上的字段」的写法在这里都无从谈起。\n\nself 只是第一个形参的约定名。obj.m(3) 等价于 C.m(obj, 3)，因为函数放在类上是非数据描述符，通过实例访问时会把实例插到实参最前面。写成 C.m(obj, 3) 结果完全一致，这说明 self 没有任何语法特权，它只是一次普通的位置传参。\n\n为什么拆成两段？因为有些对象的最终形态在初始化之前就定了。继承 int、tuple、str 时，值在分配阶段定型，__init__ 里没有可写位置；缓存复用、返回别的类型、用替代构造器，也都必须在 __new__ 这一层决定。若把两件事合并，语言就得为这些场景各开一条特例通道。\n\n失效边界有三条，都能直接用代码验证。一，__init__ 返回非 None 抛 TypeError，消息里明确要求返回 None。二，__new__ 返回的对象不是本类实例时，__init__ 被直接跳过且不报错，这是最安静的一条。三，__init__ 里抛异常时对象已经分配完毕，只是没有引用逃逸，回收靠引用计数，不叫创建失败。",
+        "source": null,
+        "pitfalls": [
+          "在 __init__ 里写 return self 想支持链式构造，构造阶段直接抛 TypeError，因为该方法的返回值只能是 None。",
+          "重写 __init__ 想拦截实例创建（做缓存、改返回类型），拦截点找错了层，对象早已由 __new__ 造好。",
+          "自定义 __new__ 忘了 return，构造得到 None，__init__ 被静默跳过，报错点落在很远的下游。",
+          "__new__ 里把类名写死成父类再返回，子类实例化时拿到父类对象，__init__ 随之被跳过。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-01-01-o1",
+          "q": "关于 __init__ 与 __new__ 的分工，下列哪一项描述准确？",
+          "options": [
+            "两者都负责产生实例，区别只是调用时机一前一后",
+            "__new__ 产生并返回实例，__init__ 在该实例上填充初始状态",
+            "__init__ 产生实例，__new__ 只做参数校验",
+            "两者等价，写哪个都能完成构造，只是风格差异"
+          ],
+          "answer": 1,
+          "explain": "A 把两段当成可互换的同一件事，忽略了分配与初始化是不同阶段；C 把顺序彻底颠倒，__new__ 才是拿不到实例的那一方；D 抹掉了继承不可变类型时二者不可替代的差别。B 准确。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-01-01-o2",
+          "q": "执行 obj = C(5) 时，解释器内部的动作顺序是什么？",
+          "options": [
+            "先调 C.__init__，再由它内部调用 C.__new__ 分配对象",
+            "只调 C.__new__，__init__ 由垃圾回收阶段补跑",
+            "先调 C.__new__(C, 5) 得到对象，再调 C.__init__(对象, 5)，最后返回该对象",
+            "先检查 C 有没有 __init__，有就跳过 __new__ 直接调它"
+          ],
+          "answer": 2,
+          "explain": "A 把两段的先后写反了，__init__ 拿到的实例必然已经存在；B 编了一个不存在的补跑时机；D 与事实相反，__new__ 一定会被调用，被跳过的只可能是 __init__。C 才是真实顺序。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-01-01-o3",
+          "q": "写成 def __init__(self): ...; return self 想支持 C().setup() 这种链式调用，运行 C() 会怎样？",
+          "options": [
+            "静默忽略返回值，构造照常完成",
+            "返回 self，链式调用可以正常串联",
+            "抛 AttributeError，实例尚未完成初始化",
+            "抛 TypeError，因为 __init__ 必须返回 None"
+          ],
+          "answer": 3,
+          "explain": "A 以为返回值会被丢弃，解释器会显式校验并报错；B 把方法返回 self 当成构造阶段的合法技巧，两件事不同；C 报的不是属性错误，此时实例已存在且字段可写。D 才对。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-01-01-o4",
+          "q": "下面代码的输出是什么？\nclass Base:\n    def __new__(cls, *args, **kwargs):\n        print('new', cls.__name__)\n        return super().__new__(cls)\n\n    def __init__(self, value):\n        print('init', value)\n        self.value = value\n\n\nclass Child(Base):\n    pass\n\n\nobj = Child(7)\nprint(type(obj).__name__, obj.value)",
+          "options": [
+            "new Child、init 7、Child 7 三行",
+            "init 7、new Child、Child 7 三行",
+            "new Base、init 7、Base 7 三行",
+            "new Child、new Base、init 7、Child 7 四行"
+          ],
+          "answer": 0,
+          "explain": "B 把两个阶段的顺序颠倒；C 把 cls.__name__ 误当成父类名，__new__ 收到的 cls 就是 Child；D 以为父类那层还会打印一次，object.__new__ 没有这段输出。A 才是真实结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-01-01-o5",
+          "q": "要做「相同 key 只创建一次、之后复用同一实例」的类，应该改哪个位置？",
+          "options": [
+            "在 __init__ 里查缓存，命中就把 self 的字段改成缓存对象的值",
+            "在 __new__ 里查缓存，命中直接返回缓存实例，未命中才分配并登记",
+            "在 __init__ 结尾 return 缓存里的那个对象",
+            "用 property 包住所有字段，读取时查缓存"
+          ],
+          "answer": 1,
+          "explain": "A 只复制了字段，两个对象身份仍不同，is 比较马上暴露；C 的 return 会被解释器拒绝，__init__ 只能返回 None；D 用 property 只是转发读写，实例照样每次新建。B 是唯一能改变返回哪个对象的位置。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-01-01-s1",
+          "task": "实现带缓存的 Point 类：相同 (x, y) 只创建一个实例，复用交给 __new__，__init__ 只负责首次写入坐标；再用断言验证同一坐标两次构造返回同一对象，且第二次不会重新初始化。",
+          "scaffold": "class Point:\n    _cache: dict[tuple[int, int], 'Point'] = {}\n\n    def __new__(cls, x: int, y: int) -> 'Point':\n        # 在这里决定复用还是新建\n        pass\n\n    def __init__(self, x: int, y: int) -> None:\n        # 只负责写字段，还要防止复用后被重复初始化\n        pass\n\n\nif __name__ == '__main__':\n    a = Point(1, 2)\n    b = Point(1, 2)\n    print(a is b)",
+          "solution": "class Point:\n    '''坐标点：相同坐标复用同一实例，分配与初始化都可观察。'''\n\n    _cache: dict[tuple[int, int], 'Point'] = {}\n\n    def __new__(cls, x: int, y: int) -> 'Point':\n        key = (x, y)\n        existing = cls._cache.get(key)\n        if existing is not None:\n            print(f'reuse {key}')\n            return existing\n        print(f'alloc {key}')\n        instance = super().__new__(cls)\n        cls._cache[key] = instance\n        return instance\n\n    def __init__(self, x: int, y: int) -> None:\n        if getattr(self, '_ready', False):\n            return\n        self.x = x\n        self.y = y\n        self._ready = True\n        print(f'init {x}, {y}')\n\n    def __repr__(self) -> str:\n        return f'Point({self.x!r}, {self.y!r})'\n\n\ndef demo_skipped_init() -> None:\n    '''__new__ 返回非本类实例时，本类 __init__ 会被跳过。'''\n\n    class Odd:\n        pass\n\n    class Factory:\n        def __new__(cls) -> Odd:\n            return object.__new__(Odd)\n\n        def __init__(self) -> None:\n            raise AssertionError('本类 __init__ 不应被调用')\n\n    assert isinstance(Factory(), Odd)\n\n\ndef main() -> None:\n    a = Point(1, 2)\n    b = Point(1, 2)\n    assert a is b\n    assert (a.x, a.y) == (1, 2)\n    assert repr(a) == 'Point(1, 2)'\n\n    c = Point(3, 4)\n    assert c is not a and (c.x, c.y) == (3, 4)\n\n    size = len(Point._cache)\n    Point(1, 2)\n    assert len(Point._cache) == size\n\n    class Strict(Point):\n        def __init__(self, x: int, y: int) -> None:\n            super().__init__(x, y)\n            return self\n\n    try:\n        Strict(7, 8)\n    except TypeError as exc:\n        assert '__init__' in str(exc)\n    else:\n        raise AssertionError('__init__ 返回非 None 必须报 TypeError')\n\n    demo_skipped_init()\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 a is b 为真靠的是 __new__ 返回了缓存实例，而不是 __init__ 改了字段",
+            "第二次构造时日志里是否没有第二行 init，说明 __init__ 被挡掉了",
+            "能否解释 __new__ 返回非本类实例时 __init__ 被静默跳过的原因",
+            "Strict 里的 return self 是否如期抛 TypeError，而不是被忽略"
+          ],
+          "hints": [
+            "先想构造分几步：谁负责产生对象、谁负责往里写数据，两者的入参有什么不同",
+            "缓存放在 __new__ 里，命中时直接返回旧实例；不要试图在 __init__ 里改变返回哪个对象"
+          ]
+        }
+      ]
+    },
+    "04-01-02": {
+      "concept": {
+        "oneLine": "类体里赋的值归整个类共用，写进 self 的才归单个实例私有",
+        "points": [
+          "class 语句执行时，类体里的赋值逐条运行，产生的名字进入类对象命名空间，成为类属性。",
+          "self.name = ... 写进该实例的 __dict__，只影响这一个对象，并在读取时遮蔽同名类属性。",
+          "读属性沿「实例字典、类、父类」逐级查找，写属性几乎总落在实例这一层。",
+          "类属性指向 list 或 dict 时，全类共享同一个对象，任何实例原地修改都对所有实例可见。",
+          "通过类名赋值改的是类属性本身，已被实例字典遮蔽的那些实例不会跟着变。"
+        ],
+        "terms": [
+          { "name": "类属性", "def": "定义在类体里、属于类对象的属性，被该类全部实例通过查找链共享。" },
+          { "name": "实例属性", "def": "通过 self 赋值写进实例字典的属性，每个实例各存一份。" },
+          { "name": "遮蔽", "def": "实例字典里的同名项在读取时压过类属性，类上的那份并未被改动。" },
+          { "name": "可变共享", "def": "类属性指向容器时容器只有一份，所有实例拿到的是同一个引用。" }
+        ]
+      },
+      "principle": {
+        "body": "类体里的赋值在 class 语句执行时逐条求值，结果写进类对象的命名空间。此后每个实例读取这个名字都走同一条链：先看自己的 __dict__，没有就沿 __class__ 与 MRO 往上找，找到类上的那份就用它。所以 a.total 与 b.total 读的是同一个存储位置。\n\n写入的方向完全不同。self.total = 1 是属性赋值：解释器先看类型上有没有同名数据描述符，没有就写进实例 __dict__。这一步不触碰类，只是给这个实例新增一个遮蔽项。可以直接验证：赋值后 type(a).total 仍是旧值，a.total 是新值，b.total 也仍是旧值，而 'total' in a.__dict__ 变成真。\n\n危险集中在可变类属性。class Cart: items = [] 里那个列表在类体执行时只创建一次，所有实例拿到同一个引用。self.items.append(x) 不是赋值，而是取引用后原地修改，它一步都没写实例字典，于是改动对全类可见。多线程服务里这等于一个没有名字的全局变量，测试之间互相污染，只有重启进程才干净。\n\n为什么不自动为每个实例复制一份？因为类属性的语义就是全类共用的一份配置或计数，自动复制会让 Counter.total 这类合法用法失效，还要为不可复制的对象定义例外。语言选择共享是默认、隔离要显式，把防护责任交给写法：可变共享状态必须在 __init__ 或 __new__ 里新建。\n\n失效边界三条。第一，原地修改不触发遮蔽，共享容器被改却无人察觉。第二，通过类名赋值改的是类属性本身，已被遮蔽的实例仍读旧值。第三，子类赋同名类属性只新增自己那一份，父类与兄弟类不受影响。这三点都能用 id() 与 __dict__ 当场验证。",
+        "source": null,
+        "pitfalls": [
+          "在类体里写 items = [] 当默认容器，两个实例 append 进同一个列表，数据互相串且删不干净。",
+          "用类属性做计数器时写 self.total += 1，这条其实每次都从实例层重新开始，总数永远偏小。",
+          "通过类名改了类属性，以为所有已存在实例会同步更新，被实例字典遮蔽的那些仍是旧值。",
+          "在父类上改可变类属性，以为能重置所有子类状态，子类自己那一份完全没动。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-01-02-o1",
+          "q": "类属性与实例属性最本质的差别在于什么？",
+          "options": [
+            "类属性只能存不可变值，实例属性才能存容器",
+            "类属性属于类对象、全类共享，实例属性属于单个实例、各存一份",
+            "类属性在定义后不可修改，实例属性可以随时修改",
+            "类属性只能通过类名访问，实例属性只能通过 self 访问"
+          ],
+          "answer": 1,
+          "explain": "A 编了类型限制，类属性同样可以指向 list；C 把共享误当成不可变，类属性完全可改；D 说反了，两者都能从实例访问，只是写入落点不同。B 才是定义层面的差别。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-01-02-o2",
+          "q": "执行 self.count = 1 之后，为什么 type(self).count 仍然是旧值？",
+          "options": [
+            "因为赋值时解释器先在类上查同名项，找到就改类属性",
+            "因为实例属性只有在 __init__ 里赋值才会生效",
+            "因为写入落在实例 __dict__ 上，只是新增了遮蔽项，类对象未被修改",
+            "因为类属性是只读的，赋值被静默丢弃"
+          ],
+          "answer": 2,
+          "explain": "A 把写入方向说反了，普通赋值不会回写到类；B 编了一条只对 __init__ 生效的规则，任何方法里 self.x = ... 行为一致；D 以为赋值被丢弃，其实实例上确实出现了新值。C 才是真实机制。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-01-02-o3",
+          "q": "class Cart: items = [] 之后，a = Cart(); b = Cart(); a.items.append(1)，b.items 里有什么？",
+          "options": [
+            "空列表，两个实例的 items 互相独立",
+            "取决于是否在 __init__ 里重新赋值过 items",
+            "抛 AttributeError，类属性不能原地修改",
+            "[1]，因为两个实例共享同一个列表对象"
+          ],
+          "answer": 3,
+          "explain": "A 假设实例自动复制了类属性，实际只共享引用；B 描述的是若已遮蔽的情形，本例没有任何实例赋值；C 误判可改性，append 改的是对象不是名字。D 才是真实结果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-01-02-o4",
+          "q": "下面代码两行分别打印什么？\nclass Config:\n    debug = False\n    tags = ['base']\n\n\na = Config()\nb = Config()\na.debug = True\na.tags.append('a')\nprint(a.debug, b.debug, Config.debug)\nprint(a.tags, b.tags, a.tags is b.tags)",
+          "options": [
+            "True False False，然后 ['base', 'a'] ['base', 'a'] True",
+            "True True True，然后 ['base', 'a'] ['base', 'a'] True",
+            "True False False，然后 ['base', 'a'] ['base'] False",
+            "True False False，然后 ['base'] ['base', 'a'] False"
+          ],
+          "answer": 0,
+          "explain": "B 以为 a.debug 的赋值回写了类；C 与 D 都假设实例各有自己的列表，而 tags 全类只有一份，a.tags is b.tags 为真。A 三项全对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-01-02-o5",
+          "q": "每个实例都需要一个自己的待办列表，初始为空，下列写法哪个正确？",
+          "options": [
+            "在类体里写 todos = []，实例里直接 append",
+            "在 __init__ 里写 self.todos = []，每次构造新建一个列表",
+            "在类体里写 todos = []，每次访问前先 clear() 一遍",
+            "把列表写在模块全局，实例通过 self 引用同一个全局列表"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都让多个实例共享同一份可变状态，隔离性彻底丢失；C 先用 clear() 会清掉别人正在用的数据，问题更严重。B 在构造时新建，每个实例天然独立。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-01-02-s1",
+          "task": "实现 Inventory 与 Counter 两个类：Inventory 让每个实例持有独立 items 列表并能 add；Counter 用类属性统计创建过的实例总数，再用断言证明前者隔离、后者共享。",
+          "scaffold": "class Inventory:\n    items = []\n\n    def __init__(self, name: str) -> None:\n        self.name = name\n\n    def add(self, sku: str) -> None:\n        pass\n\n\nclass Counter:\n    total = 0\n\n    def __init__(self) -> None:\n        pass\n\n    @classmethod\n    def reset(cls) -> None:\n        pass\n\n\nif __name__ == '__main__':\n    a, b = Inventory('a'), Inventory('b')\n    a.add('x')\n    print(a.items, b.items)",
+          "solution": "class Inventory:\n    '''每实例独立仓库；类属性只放不可变默认值。'''\n\n    kind = 'inventory'\n\n    def __init__(self, name: str) -> None:\n        self.name = name\n        self.items: list[str] = []\n\n    def add(self, sku: str) -> None:\n        self.items.append(sku)\n\n    def __len__(self) -> int:\n        return len(self.items)\n\n\nclass Counter:\n    '''用类属性统计实例总数，写入必须显式落到类上。'''\n\n    total = 0\n\n    def __init__(self) -> None:\n        type(self).total += 1\n\n    @classmethod\n    def reset(cls) -> None:\n        cls.total = 0\n\n\ndef main() -> None:\n    a = Inventory('a')\n    b = Inventory('b')\n    a.add('sku-1')\n    a.add('sku-2')\n    b.add('sku-9')\n\n    assert a.items == ['sku-1', 'sku-2']\n    assert b.items == ['sku-9'], '两个实例必须彼此隔离'\n    assert a.items is not b.items\n    assert len(a) == 2\n\n    assert Inventory.kind == 'inventory'\n    assert 'kind' not in a.__dict__\n    a.kind = 'custom'\n    assert a.kind == 'custom'\n    assert Inventory.kind == 'inventory', '实例赋值不得改动类属性'\n    assert 'kind' not in b.__dict__\n\n    Counter.reset()\n    Counter()\n    Counter()\n    Counter()\n    assert Counter.total == 3\n    assert 'total' not in Counter().__dict__\n\n    Cart = type('Cart', (), {'items': []})\n    first, second = Cart(), Cart()\n    first.items.append('shared')\n    assert second.items == ['shared'], '可变类属性本来就是共享的'\n    assert first.items is second.items\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 a.items is b.items 为 False 证明两者拿到了不同列表",
+            "Counter.total 是否随构造递增，且实例字典里查不到 total",
+            "给 a.kind 赋值后 Inventory.kind 是否保持不变，说明写入落在实例层",
+            "能否解释为什么 a.items.append 不需要重新赋值就能改到列表"
+          ],
+          "hints": [
+            "先分清取引用后原地改与赋值两种动作，前者从不写实例字典",
+            "共享状态放在哪里，取决于它代表全类配置还是单个对象的数据"
+          ]
+        }
+      ]
+    },
+    "04-01-03": {
+      "concept": {
+        "oneLine": "把允许的属性名预先写成固定槽位，省掉每实例一个字典，也禁掉了动态加属性",
+        "points": [
+          "声明 __slots__ 后实例不再有 __dict__，属性值按槽位偏移存放，读写经由类上自动生成的描述符。",
+          "未列入 __slots__ 的属性名一律 AttributeError，连 __init__ 里临时加的中转字段也不行。",
+          "子类不声明 __slots__ 就自动拿回 __dict__，父类省下的开销被子类这一层抵消。",
+          "槽位名与类变量重名会在类创建阶段抛 ValueError，因为描述符要占用那个名字。",
+          "省的是每实例的字典结构开销，不是属性值本身；实例多、字段少时收益最明显。"
+        ],
+        "terms": [
+          { "name": "__slots__", "def": "类级声明，列出允许存在的实例属性名，值按槽位而非字典存放。" },
+          { "name": "实例字典", "def": "普通实例自带的映射，用来存任意属性名，本身有固定内存开销。" },
+          { "name": "槽位描述符", "def": "类上为每个槽位自动生成的描述符，按偏移读写实例内存中的引用。" },
+          { "name": "动态属性", "def": "未预先声明、运行期临时赋上去的属性名，槽位类不接受这种写法。" }
+        ]
+      },
+      "principle": {
+        "body": "普通实例的属性存在一个 dict 里。哪怕只放两个字段，这个 dict 也要占一份固定开销：哈希表结构、容量、以及为减少冲突预留的空位。__slots__ 把这份开销换成一串按偏移排列的指针：类创建时，解释器为每个槽位名在类上生成一个描述符，由它读写实例内存里对应偏移处的引用；实例本身是一块定长内存，没有 dict。\n\n为什么能省？因为 dict 是按名字查的结构，名字集合在运行期可能增长，必须留扩容余地；槽位集合在类创建时就定死，名字到偏移的映射被写进描述符，实例上不再需要任何名字表。所以实例数越多、字段越少，节省越明显。sys.getsizeof 只看对象本体，粗看差距不大；真正该对比的是有没有为每个实例分配那个 dict，直接检查 hasattr(obj, '__dict__') 比数字更可靠。\n\n代价是灵活性被收回。属性名在类定义时就固定，赋值一个未声明的名字抛 AttributeError，而不是静默新增。这条约束在实例量大、字段固定的场景（数据行、几何点、事件记录）是优点：字段名拼错立刻暴露，不会留下一个谁也读不到的属性。在需要给对象挂临时标记、或用 setattr 批量注入的框架里，这条约束会直接打断原有代码。\n\n边界有四条，都能用两行代码验证。一，__slots__ 只约束实例，类对象本身仍可自由加属性。二，子类不声明 __slots__ 时自动获得 __dict__，父类省下的又还回去一部分。三，槽位名与类变量或方法重名会在类创建时报 ValueError，因为描述符要占用那个名字。四，槽位类默认不支持弱引用，除非把 '__weakref__' 也列进 __slots__。\n\n算收益要按整体算：单个实例差的是那个 dict 的固定成本，乘上实例数量才是总账。",
+        "source": null,
+        "pitfalls": [
+          "给 __slots__ 类的实例动态挂一个缓存字段，直接 AttributeError，报错位置往往离真正原因很远。",
+          "子类只写 pass 不声明 __slots__，实例又有了 __dict__，父类省下的每实例开销被抵消。",
+          "把 __slots__ 里的名字与类变量写成同名，类创建阶段就抛 ValueError，模块导入直接失败。",
+          "对槽位类的实例建弱引用，没把 __weakref__ 列进 __slots__，weakref.ref 抛 TypeError。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-01-03-o1",
+          "q": "关于 __slots__ 的作用，下列哪一项描述准确？",
+          "options": [
+            "把属性值加密存储，防止外部直接读取",
+            "让类变成不可变类型，禁止任何属性赋值",
+            "用固定槽位替代实例字典，减少每实例内存并限制可加属性名",
+            "把所有实例属性提升为类属性，供全类共享"
+          ],
+          "answer": 2,
+          "explain": "A 编了加密语义，槽位只是换个存放位置；B 把限制名字误当成禁止赋值，声明的字段照常可写；D 恰好相反，槽位是每实例各一份而非共享。C 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-01-03-o2",
+          "q": "声明 __slots__ 后，实例读写属性为什么不再需要哈希查找？",
+          "options": [
+            "类创建时为每个槽位生成了描述符，名字到偏移的映射在类上一次性定好",
+            "解释器把槽位名编译成整数常量，赋值语句被改写成数组下标",
+            "属性值被移到类对象上，实例只剩下指向类属性的指针",
+            "哈希表被换成了容量更小的哈希表，所以访问更快"
+          ],
+          "answer": 0,
+          "explain": "B 把描述符机制误说成字节码改写，属性名仍是运行时查到的；C 混淆共享与私有，槽位值存在每个实例自己的内存里；D 只是把字典改小，解释不了找不到名字就报错这一现象。A 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-01-03-o3",
+          "q": "class P: __slots__ = ('x',)；p = P(); p.x = 1; p.y = 2，最后一句的结果是什么？",
+          "options": [
+            "正常写入，y 自动补进槽位",
+            "正常写入，但 y 只在本次运行内有效",
+            "抛 KeyError，提示槽位表里没有 y",
+            "抛 AttributeError，P 的实例没有 y 也没有 __dict__ 可写"
+          ],
+          "answer": 3,
+          "explain": "A 以为槽位会按需增长，实际集合在类创建时就固定；B 编了一个只在内存里生效的例外；C 报的不是 KeyError，属性缺失统一走 AttributeError。D 与实测一致。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-01-03-o4",
+          "q": "下面代码两行分别打印什么？\nclass Point:\n    __slots__ = ('x', 'y')\n\n\np = Point()\np.x = 1\nprint(hasattr(p, '__dict__'))\n\n\nclass Sub(Point):\n    pass\n\n\ns = Sub()\ns.z = 3\nprint(hasattr(s, '__dict__'), s.z)",
+          "options": [
+            "True，然后 True 3",
+            "False，然后 True 3",
+            "False，然后 False 并抛 AttributeError",
+            "True，然后 False 并抛 AttributeError"
+          ],
+          "answer": 1,
+          "explain": "A 忽略 __slots__ 正是为了去掉实例字典；C 以为限制会被子类继承，未声明 __slots__ 的子类会自动获得 __dict__；D 把两行结果都说反了。B 符合两条规则。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-01-03-o5",
+          "q": "要创建两百万个实例，字段固定为三个浮点数并按名字读取，最合适的做法是？",
+          "options": [
+            "保持普通类，靠 __dict__ 提供最大灵活性",
+            "用带 __slots__ 的类或具名元组，把字段固定下来",
+            "把三个浮点数塞进一个 dict，用键访问",
+            "加 __getattr__，属性名拼错时动态兜底生成"
+          ],
+          "answer": 1,
+          "explain": "A 让每个实例多背一个字典，两百万份开销不可忽略；C 把字典从实例搬进数据里，仍是每实例一份；D 用 __getattr__ 掩盖拼写错误，热路径上还多一层回调。B 用固定字段换最小实例体积。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-01-03-s1",
+          "task": "实现一个 __slots__ 版 Vec3：三个槽位存坐标，提供 add 与 length_sq，并验证实例没有 __dict__、写未声明属性抛 AttributeError、子类补声明 __slots__ 后仍无 __dict__。",
+          "scaffold": "class Vec3:\n    __slots__ = ('x', 'y', 'z')\n\n    def __init__(self, x: float, y: float, z: float) -> None:\n        pass\n\n    def add(self, other: 'Vec3') -> 'Vec3':\n        pass\n\n    def length_sq(self) -> float:\n        pass\n\n    def __repr__(self) -> str:\n        pass\n\n\nif __name__ == '__main__':\n    a = Vec3(1, 2, 3)\n    print(a)",
+          "solution": "class Vec3:\n    '''定长三维向量：字段固定，实例不带 __dict__。'''\n\n    __slots__ = ('x', 'y', 'z')\n\n    def __init__(self, x: float, y: float, z: float) -> None:\n        self.x = float(x)\n        self.y = float(y)\n        self.z = float(z)\n\n    def add(self, other: 'Vec3') -> 'Vec3':\n        return Vec3(self.x + other.x, self.y + other.y, self.z + other.z)\n\n    def length_sq(self) -> float:\n        return self.x ** 2 + self.y ** 2 + self.z ** 2\n\n    def __repr__(self) -> str:\n        return f'Vec3({self.x!r}, {self.y!r}, {self.z!r})'\n\n\nclass Vec3Tagged(Vec3):\n    '''子类显式声明 __slots__，才不会重新引入 __dict__。'''\n\n    __slots__ = ('tag',)\n\n    def __init__(self, x: float, y: float, z: float, tag: str) -> None:\n        super().__init__(x, y, z)\n        self.tag = tag\n\n\nclass Vec3Loose(Vec3):\n    '''不声明 __slots__ 的子类会自动拿回实例字典。'''\n\n\ndef main() -> None:\n    a = Vec3(1, 2, 3)\n    b = Vec3(0.5, 0.5, 0.5)\n    total = a.add(b)\n\n    assert (total.x, total.y, total.z) == (1.5, 2.5, 3.5)\n    assert a.length_sq() == 14.0\n    assert repr(a) == 'Vec3(1.0, 2.0, 3.0)'\n    assert not hasattr(a, '__dict__'), '声明 __slots__ 后实例不应带字典'\n\n    try:\n        a.w = 9\n    except AttributeError as exc:\n        assert 'w' in str(exc)\n    else:\n        raise AssertionError('未声明的属性必须报 AttributeError')\n\n    assert hasattr(Vec3, '__dict__'), '类对象本身仍然有字典'\n\n    tagged = Vec3Tagged(1, 1, 1, 'unit')\n    assert tagged.tag == 'unit'\n    assert not hasattr(tagged, '__dict__')\n\n    loose = Vec3Loose(0, 0, 0)\n    loose.extra = 'temp'\n    assert hasattr(loose, '__dict__'), '未声明 __slots__ 的子类会重新引入 __dict__'\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "Vec3 实例的 hasattr(__dict__) 是否为 False，而类对象本身仍为 True",
+            "给 a.w 赋值是否抛 AttributeError 而不是静默写入",
+            "Vec3Tagged 与 Vec3Loose 在 __dict__ 上的差异能否解释清楚",
+            "add 是否返回新实例而不是原地修改 self"
+          ],
+          "hints": [
+            "先用 hasattr(obj, '__dict__') 验证假设，不要靠 sys.getsizeof 的单个数字下判断",
+            "子类是否省内存，取决于它自己有没有声明 __slots__，继承不会自动传递"
+          ]
+        }
+      ]
+    },
+    "04-01-04": {
+      "concept": {
+        "oneLine": "让 obj.x 这种取值语法背后执行一段函数，从而在读写时插入校验、换算或副作用",
+        "points": [
+          "property 把 getter、setter、deleter 打包成类上的一个对象，同名访问全部转发到这些函数。",
+          "property 本身就是数据描述符，实现了 __get__ 与 __set__，因此能被属性协议调用。",
+          "自定义描述符只需实现协议的一部分，就能把同一段校验复用到多个属性上。",
+          "在 setter 里写 self.x = value 会再次进入同一个 setter，递归到栈耗尽。",
+          "property 是数据描述符，优先级高于实例字典，实例上直接赋值也绕不过它。"
+        ],
+        "terms": [
+          { "name": "property", "def": "内建的描述符类型，把属性读取与写入转发到装饰的函数上。" },
+          { "name": "数据描述符", "def": "定义了 __set__ 或 __delete__ 的描述符，查找时优先于实例字典。" },
+          { "name": "非数据描述符", "def": "只定义 __get__ 的描述符，会被实例字典里的同名项遮蔽。" },
+          { "name": "托管属性", "def": "存储与校验都交给描述符、类本身不直接暴露字段的属性写法。" }
+        ]
+      },
+      "principle": {
+        "body": "property 不是语法特性，而是一个实现了描述符协议的类型。类体里写 @property 修饰的 total 之后，total 这个名字在类上绑定的是 property 对象；实例访问 obj.total 时，属性协议发现类型上有数据描述符，就调它的 __get__，__get__ 再去调你写的那个函数。赋值走 __set__，删除走 __delete__。整个过程没有额外魔法，只是把属性访问重定向成函数调用。\n\n描述符协议的关键在谁先被查。obj.attr 的解析顺序是：先看 type(obj) 及其 MRO 上有没有同名项且该项是数据描述符，有就直接用它的 __get__，完全不看实例字典；否则查实例字典，命中即返回；再否则用类上非数据描述符的 __get__，最后才回退到类属性本身。property 带 __set__，属于数据描述符，永远压过实例字典，这就是实例赋值也绕不过校验的原因。\n\n为什么不让类自己处理？因为拦截属性访问的需求会在很多属性上重复：类型校验、范围裁剪、单位换算、懒加载、审计日志。用 property 写要逐个属性复制三个函数；用自定义描述符可以把校验收进 __set__ 一次写成，再在类体里声明若干实例。描述符是机制，property 是官方给这套机制配的方便外壳。\n\n代价与边界很具体。第一，属性访问从字典查找变成函数调用，热路径上密集读写会有可测开销，不是零成本抽象。第二，setter 里写 self.x = value 会再次进入 __set__，无限递归直到 RecursionError；正确写法是落到 self._x 这类底层字段。第三，只有 getter 的 property 赋值时抛 AttributeError，消息里明确说没有 setter。第四，把 property 对象塞进实例字典不会生效，协议只从类型上找描述符。",
+        "source": null,
+        "pitfalls": [
+          "在 setter 里写 self.x = value 想做同名赋值，访问无限递归，最终栈溢出抛 RecursionError。",
+          "把 property 对象赋给实例属性想局部覆盖，属性协议根本不看实例字典，覆盖完全无效。",
+          "getter 里读 self._x 而构造函数没先初始化，首次访问抛 AttributeError 而不是回默认值。",
+          "用 property 包住每秒读百万次的热点字段，函数调用开销变成可测的性能瓶颈。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-01-04-o1",
+          "q": "property 与自定义描述符的关系，下列哪一项描述正确？",
+          "options": [
+            "property 本身就是一种数据描述符，描述符是更底层的机制，自定义描述符可复用同一段逻辑",
+            "两者毫无关系，property 由解释器特殊处理，不经过属性协议",
+            "描述符是 property 的语法糖，能做的事一定比 property 少",
+            "property 只能读不能写，描述符才能同时支持读写"
+          ],
+          "answer": 0,
+          "explain": "B 说不经过属性协议，而 property 正是靠 __get__ 与 __set__ 生效；C 把层次说反，描述符是更底层的机制而不是语法糖；D 编了只读限制，加上 setter 就能写。A 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-01-04-o2",
+          "q": "类上定义了数据描述符，同时实例字典里也有同名项，obj.name 读到的是哪个？",
+          "options": [
+            "实例字典里的值，实例层总是优先",
+            "抛 AttributeError，同名会冲突",
+            "两份会合并成一个元组返回",
+            "描述符的结果，数据描述符优先于实例字典"
+          ],
+          "answer": 3,
+          "explain": "A 把顺序记成了实例优先，那只对非数据描述符成立；B 编了一个冲突错误，同名不会报错；C 的说法没有任何依据。D 才是解析顺序的正确一环。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-01-04-o3",
+          "q": "@property 定义的 x，其 setter 里写 self.x = value，运行赋值时会怎样？",
+          "options": [
+            "正常写入，setter 内部的赋值不会再次触发自己",
+            "无限递归调用 setter，最终抛 RecursionError",
+            "抛 AttributeError，property 默认只读",
+            "赋值被静默忽略，值保持不变"
+          ],
+          "answer": 1,
+          "explain": "A 以为 setter 内部有豁免，属性协议没有任何例外；C 只有没定义 setter 时才报只读；D 编了静默丢弃的机制。B 才对，self.x 走的仍是同一个描述符。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-01-04-o4",
+          "q": "下面代码两次打印分别是什么？\nclass Temp:\n    def __init__(self):\n        self._c = 0.0\n\n    @property\n    def celsius(self):\n        return self._c\n\n    @celsius.setter\n    def celsius(self, value):\n        if value < -273.15:\n            raise ValueError('低于绝对零度')\n        self._c = value\n\n    @property\n    def fahrenheit(self):\n        return self._c * 9 / 5 + 32\n\n\nt = Temp()\nt.celsius = 100\nprint(t.fahrenheit)\nt.celsius = -300\nprint('done')",
+          "options": [
+            "212.0，然后 done",
+            "100.0，然后 done",
+            "212.0，然后抛 ValueError，done 不打印",
+            "第一行就抛 AttributeError"
+          ],
+          "answer": 2,
+          "explain": "A 漏掉校验分支，-300 低于绝对零度必然报错；B 把摄氏原值当成华氏输出，换算没执行；D 误判只读，setter 已经定义。C 符合两次赋值的结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-01-04-o5",
+          "q": "三个字段都需要必须为非负数值这项校验，且规则必须完全一致，下列方案里最合适的是？",
+          "options": [
+            "给三个字段各写一对 getter 与 setter，把校验逻辑复制三遍",
+            "在 __init__ 里校验一次，之后允许随意赋值",
+            "把字段改成字典，读写时手工调校验函数",
+            "写一个非负数值描述符，三个字段都用它声明"
+          ],
+          "answer": 3,
+          "explain": "A 能工作但逻辑三份，改一处必漏两处；B 只挡构造期，后续赋值全部绕过；C 把属性语法换成字典键访问，调用方全要改。D 用一份描述符覆盖三个字段，规则只有一处。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-01-04-s1",
+          "task": "实现 NonNegative 描述符，把必须为非负数值的校验集中到 __set__；再写 Rectangle 用两个实例加一个只读的 area 属性，并用断言验证越界赋值与只读行为。",
+          "scaffold": "class NonNegative:\n    def __set_name__(self, owner, name):\n        pass\n\n    def __get__(self, instance, owner=None):\n        pass\n\n    def __set__(self, instance, value):\n        pass\n\n\nclass Rectangle:\n    width = NonNegative()\n    height = NonNegative()\n\n    @property\n    def area(self):\n        pass\n\n\nif __name__ == '__main__':\n    r = Rectangle(3, 4)\n    r.width = 5\n    print(r.area)",
+          "solution": "class NonNegative:\n    '''非负数值描述符：校验集中在这里，存储落在私有字段。'''\n\n    def __set_name__(self, owner, name: str) -> None:\n        self.public = name\n        self.private = f'_{name}'\n\n    def __get__(self, instance, owner=None):\n        if instance is None:\n            return self\n        return getattr(instance, self.private, 0.0)\n\n    def __set__(self, instance, value) -> None:\n        if isinstance(value, bool) or not isinstance(value, (int, float)):\n            raise TypeError('必须是数值')\n        if value < 0:\n            raise ValueError('不能为负数')\n        setattr(instance, self.private, float(value))\n\n\nclass Rectangle:\n    '''宽高都走描述符校验，面积是只读的派生属性。'''\n\n    width = NonNegative()\n    height = NonNegative()\n\n    def __init__(self, width: float = 0.0, height: float = 0.0) -> None:\n        self.width = width\n        self.height = height\n\n    @property\n    def area(self) -> float:\n        return self.width * self.height\n\n    @property\n    def perimeter(self) -> float:\n        return 2 * (self.width + self.height)\n\n\ndef main() -> None:\n    rect = Rectangle(3, 4)\n    assert rect.width == 3.0 and rect.height == 4.0\n    assert rect.area == 12.0\n    assert rect.perimeter == 14.0\n\n    rect.width = 5\n    assert rect.area == 20.0\n\n    try:\n        rect.width = -1\n    except ValueError as exc:\n        assert '负数' in str(exc)\n    else:\n        raise AssertionError('负数必须被拒绝')\n\n    assert rect.width == 5.0, '失败的赋值不得改动已有值'\n\n    try:\n        rect.height = 'tall'\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('非数值必须抛 TypeError')\n\n    try:\n        rect.area = 100\n    except AttributeError:\n        pass\n    else:\n        raise AssertionError('只有 getter 的 property 必须只读')\n\n    assert sorted(rect.__dict__) == ['_height', '_width']\n    assert Rectangle.width.__class__ is NonNegative\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "NonNegative 是否同时挡住负数与非数值两种输入，异常类型是否区分开",
+            "赋值失败后 rect.width 是否仍是上一次的合法值",
+            "rect.area = 100 是否抛 AttributeError 而不是静默新增属性",
+            "能否说出 __set_name__ 在什么时候被调用、为什么需要它"
+          ],
+          "hints": [
+            "先想清楚值真正存到哪里：描述符只做拦截，存储必须落在一个不会再次触发自己的名字上",
+            "用 __set_name__ 拿到属性名，就不用在每个字段上手工传字符串"
+          ]
+        }
+      ]
+    },
+    "04-01-05": {
+      "concept": {
+        "oneLine": "obj.x 不是只查实例字典，而是按一条固定优先级链判定谁说了算",
+        "points": [
+          "第一步在 type(obj) 及 MRO 上找同名项，若它是数据描述符就由它接管，实例字典不参与。",
+          "不是数据描述符才查实例 __dict__，命中即返回，这是普通字段能遮蔽类属性的机制来源。",
+          "实例字典没有、类上又有非数据描述符时调它的 __get__，最后才拿类属性对象本身。",
+          "__getattr__ 只在前面全部落空后触发，它兜底的是没找到，而不是每次访问。",
+          "赋值只看数据描述符：有就调 __set__，没有就直接写实例字典，读写规则并不对称。"
+        ],
+        "terms": [
+          { "name": "数据描述符", "def": "定义 __set__ 或 __delete__ 的描述符，读取时优先于实例字典。" },
+          { "name": "非数据描述符", "def": "只定义 __get__ 的描述符，会被实例字典遮蔽，函数是典型例子。" },
+          { "name": "属性解析链", "def": "类型与 MRO、实例字典、类属性按固定优先级组合出的查找路径。" },
+          { "name": "__getattr__", "def": "属性链全部落空后的兜底入口，正常命中时一次都不会被调用。" }
+        ]
+      },
+      "principle": {
+        "body": "obj.x 的求值由一段固定算法决定，不是先在实例里翻。第一步取 type(obj)，沿它的 MRO 找名为 x 的项；找到后判断它是不是数据描述符，也就是它的类型是否定义了 __set__ 或 __delete__。是的话直接调它的 __get__ 并返回，实例字典连看都不看。property 与自定义校验描述符都属于这一类，所以给实例赋同名值也覆盖不了它们。\n\n不是数据描述符，第二步查 obj.__dict__。命中就返回，这是普通字段能遮蔽类属性的原因。第三步，类型上有非数据描述符时调它的 __get__(obj, type(obj))。函数正是非数据描述符：方法能自动绑定 self 靠的就是这一步；也正因为它不是数据描述符，实例上同名属性可以把它盖住。最后才退回类属性对象本身。四步都落空，才轮到 __getattr__。\n\n赋值走另一条路：只看类型上有没有数据描述符。有，调 __set__；没有，直接写实例字典，不做任何存在性检查。删除同理。读写不对称是困惑的主要来源，读有四级回退，写几乎只有两个分支。\n\n这套顺序解决一个设计冲突：既要让实例自由挂字段，又要让类能强制拦截某些名字。若实例字典永远优先，property 的校验可被一行赋值绕过；若类永远优先，普通字段就无法遮蔽类上的默认值。把是否定义 __set__ 当分界线，两种需求各得其所，代价是使用者必须知道某个名字属于哪一类。\n\n验证四条：给带 property 的实例往 __dict__ 里塞同名值，读回仍是 getter 的结果；用 __dict__ 塞值能绕过非数据描述符却绕不过 property；函数被实例属性遮蔽后 obj.method() 调用的是那个属性；__getattr__ 对已命中的属性一次都不会被调用。",
+        "source": null,
+        "pitfalls": [
+          "以为给实例赋同名属性就能屏蔽 property 的校验，读回仍是 getter 的值，脏数据从未写进去。",
+          "把 __getattr__ 当成每次访问都走的钩子，写在里面的日志对已存在的属性全部丢失。",
+          "给 property 的实例手工往 __dict__ 塞同名值，读回不受影响，白改一场还多出一个死字段。",
+          "在子类上用同名普通属性覆盖父类的 property，父类那层校验被静默取消，边界从此失守。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-01-05-o1",
+          "q": "属性解析时，判断一个类属性是否优先于实例字典，依据是什么？",
+          "options": [
+            "它是不是用 @property 装饰出来的",
+            "它的类型是否定义了 __set__ 或 __delete__，即是否为数据描述符",
+            "它的名字是否以单下划线开头",
+            "它是否定义在离实例最近的那个类上"
+          ],
+          "answer": 1,
+          "explain": "A 把 property 当成唯一特例，自定义描述符同样生效；C 以下划线命名推断语义，解释器不做这种区分；D 混淆了 MRO 顺序与描述符优先级，两者解决不同问题。B 才是分界线。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-01-05-o2",
+          "q": "为什么普通实例字段能遮蔽类上定义的方法，却不能遮蔽 property？",
+          "options": [
+            "方法在类上被标记为可覆盖，property 被标记为不可覆盖",
+            "方法与 property 存放位置不同，一个在实例里一个在类上",
+            "函数是非数据描述符、会被实例字典遮蔽，property 是数据描述符、优先于实例字典",
+            "遮蔽只在方法从未被调用过时才成立"
+          ],
+          "answer": 2,
+          "explain": "A 编了语言里不存在的标记；B 把两者都放在类上这个事实说错；D 造了一个与调用历史有关的规则。C 用是否定义 __set__ 解释了两者的差异。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-01-05-o3",
+          "q": "一个类用 property 校验 x，外部执行 obj.x = -5 且 obj.__dict__ 里本来没有 x，会发生什么？",
+          "options": [
+            "setter 被调用，校验失败则抛异常，实例字典不会出现 x",
+            "直接写入实例字典，绕过 setter，之后读到 -5",
+            "抛 AttributeError，property 不允许实例赋值",
+            "写入实例字典同时调用 setter，两者都发生"
+          ],
+          "answer": 0,
+          "explain": "B 把 property 当成普通属性，忽略了数据描述符优先；C 有 setter 时赋值完全合法，只有 getter 才报只读；D 描述了一个不存在的双写行为。A 才是真实路径。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-01-05-o4",
+          "q": "下面代码两行分别打印什么？\nclass WithSetter:\n    plain = 'class-plain'\n\n    def __init__(self):\n        self._x = 0\n\n    @property\n    def x(self):\n        return self._x\n\n    @x.setter\n    def x(self, value):\n        self._x = value\n\n\nw = WithSetter()\nw.plain = 'instance-plain'\nw.__dict__['x'] = 99\nprint(w.plain, w.x)\nprint('x' in w.__dict__, w.__dict__['x'])",
+          "options": [
+            "instance-plain 99，然后 True 99",
+            "class-plain 99，然后 True 99",
+            "instance-plain 0，然后 True 99",
+            "class-plain 0，然后 False 99"
+          ],
+          "answer": 2,
+          "explain": "A 让实例字典压过 property，忽略了数据描述符优先；B 连普通字段的遮蔽也否掉了；D 说字典里没有 x，而赋值确实写进去了。C 两处都对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-01-05-o5",
+          "q": "需要在子类里彻底关掉父类某个 property 的校验，同时保留一个普通可读写的字段，最稳妥的做法是？",
+          "options": [
+            "在子类实例上直接赋值同名属性，用实例字典压过 property",
+            "在子类里重新定义同名 property 或普通属性，明确声明新的语义",
+            "在父类 property 的 setter 里加一个判断类名的分支",
+            "运行时用 delattr 把父类的 property 对象删掉"
+          ],
+          "answer": 1,
+          "explain": "A 在数据描述符面前无效，实例字典根本不参与；C 让父类知道子类细节，耦合方向反了；D 用运行时删除改类结构，其它子类连带受损。B 把差异写在类型定义里，作用域正确。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-01-05-s1",
+          "task": "构造一个演示属性解析顺序的类：同时放数据描述符字段、普通类属性、非数据描述符与 __getattr__ 兜底，用断言逐级验证谁的优先级更高。",
+          "scaffold": "class Tracked:\n    def __set_name__(self, owner, name):\n        pass\n\n    def __get__(self, instance, owner=None):\n        pass\n\n    def __set__(self, instance, value):\n        pass\n\n\nclass Demo:\n    tracked = Tracked()\n    plain = 'class-plain'\n\n    def method(self):\n        return 'method'\n\n    def __getattr__(self, name):\n        return 'fallback'\n\n\nif __name__ == '__main__':\n    d = Demo()\n    print(d.plain, d.tracked, d.missing)",
+          "solution": "class Tracked:\n    '''数据描述符：值存在私有字段里，读取时绕开 __getattr__ 兜底。'''\n\n    def __set_name__(self, owner, name: str) -> None:\n        self.public = name\n        self.store = f'_tracked_{name}'\n\n    def __get__(self, instance, owner=None):\n        if instance is None:\n            return self\n        try:\n            return object.__getattribute__(instance, self.store)\n        except AttributeError:\n            return 'unset'\n\n    def __set__(self, instance, value) -> None:\n        setattr(instance, self.store, value)\n\n\nclass PlainDescriptor:\n    '''只定义 __get__，属于非数据描述符，会被实例字典遮蔽。'''\n\n    def __get__(self, instance, owner=None):\n        if instance is None:\n            return self\n        return 'non-data'\n\n\nclass Demo:\n    tracked = Tracked()\n    plain = 'class-plain'\n    shadowable = PlainDescriptor()\n\n    def method(self) -> str:\n        return 'method'\n\n    def __getattr__(self, name: str) -> str:\n        return 'fallback'\n\n\ndef main() -> None:\n    demo = Demo()\n\n    assert demo.tracked == 'unset'\n    demo.tracked = 1\n    assert demo.tracked == 1\n    demo.__dict__['tracked'] = 99\n    assert demo.tracked == 1, '数据描述符优先于实例字典'\n    assert demo.__dict__['tracked'] == 99\n\n    assert demo.plain == 'class-plain'\n    demo.plain = 'instance-plain'\n    assert demo.plain == 'instance-plain', '实例字典优先于类属性'\n\n    assert demo.shadowable == 'non-data'\n    demo.shadowable = 'shadowed'\n    assert demo.shadowable == 'shadowed', '非数据描述符会被实例字典遮蔽'\n    assert 'shadowable' in demo.__dict__\n\n    assert demo.method() == 'method'\n    demo.method = lambda: 'patched'\n    assert demo.method() == 'patched', '实例属性可盖住非数据描述符方法'\n\n    assert demo.missing == 'fallback', '__getattr__ 只在全部落空后触发'\n    assert Demo.tracked.__class__ is Tracked\n    assert callable(Demo.__dict__['method'])\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "demo.tracked 在往实例字典塞了 99 之后是否仍读到 1",
+            "demo.plain 与 demo.shadowable 是否都成功被实例赋值遮蔽",
+            "demo.missing 是否返回 fallback 而不是抛 AttributeError",
+            "能否说清 __getattr__ 为什么对已命中属性一次都不触发"
+          ],
+          "hints": [
+            "把每个字段归到有 __set__、只有 __get__、什么都没有这三类，优先级自然浮现",
+            "想验证某一步，就直接往 obj.__dict__ 里塞值看读取是否变化，这比读文档更快"
+          ]
+        }
+      ]
+    },
+    "04-01-06": {
+      "concept": {
+        "oneLine": "不可变类型的值在分配那一刻就定型，想定制只能在 __new__ 里算好再交出去",
+        "points": [
+          "int、str、tuple 的值由 __new__ 创建时确定，对象内部没有可写字段供 __init__ 改动。",
+          "继承这类类型要重写 __new__，用 super().__new__(cls, ...) 造出值已正确的基础对象。",
+          "__init__ 仍会被调用，但它的作用只剩设置子类自己新增的普通属性。",
+          "想让子类复用已有实例或返回别的类型，只有 __new__ 的返回值算数。",
+          "替代构造器通常写成 classmethod，但它最终仍要回到 __new__，绕不过值定型这一步。"
+        ],
+        "terms": [
+          { "name": "不可变类型", "def": "值创建后无法就地修改的类型，改值等价于产生新对象。" },
+          { "name": "值定型", "def": "对象的核心数据在分配阶段写入，此后没有可写位置。" },
+          { "name": "替代构造器", "def": "用 classmethod 从别的输入形态造实例，内部仍要走到 __new__。" },
+          { "name": "隐式静态方法", "def": "__new__ 由解释器按静态方式调用，第一个参数是类而不是实例。" }
+        ]
+      },
+      "principle": {
+        "body": "int、str、tuple 的值不在 __init__ 里写入。以 int 为例，数字在分配对象时就编进结构，int('42') 的解析发生在 __new__ 阶段。既然对象内部没有可写字段，__init__ 在这些子类上就改不了继承来的值：它会被正常调用，但拿不到能改核心数据的位置。\n\n扩展不可变类型只有一条路：在 __new__ 里先算好值，再交给父类分配。写法是 def __new__(cls, text): return super().__new__(cls, int(text))。super().__new__ 收到 cls 与值，返回一个真正的子类实例且值已定型。之后 __init__ 若还想 self.value = ...，结果只是挂上一个与内部数值无关的新字段：int(obj) 仍是旧值，两个来源开始互相矛盾。\n\n为什么不让 __init__ 也能改？因为不可变类型的优化都建立在值不变上：小整数被缓存复用、tuple 可安全共享、字符串可被驻留。若允许构造后写值，哈希与相等性的前提就崩了，可哈希要求哈希值在整个生命周期稳定。所以语言把定型提前到分配阶段，物理上不给构造后改写的入口。\n\n边界很硬。一，__new__ 里读不到任何字段，因为调用它时实例还不存在。二，重写 __new__ 后仍要调父类实现，忘了 return 会得到 None，__init__ 被静默跳过。三，__new__ 返回的对象不是本类实例时，__init__ 直接跳过且不报错。四，做缓存复用时，__init__ 每次构造都会被调用，必须自己判断这次是新对象还是复用的旧对象，否则旧状态被重新初始化覆盖。\n\n验证方式很直接：给 int 子类的 __init__ 里写 self.fake = 值 * 1000，再看 int(obj) 与 obj.fake 是否一致；用 type(obj) 检查 __new__ 返回的是子类还是父类。",
+        "source": null,
+        "pitfalls": [
+          "在 int 子类的 __init__ 里写 self.value = 新值，以为改了数值，实际 int(obj) 仍是定型时的旧值。",
+          "重写 __new__ 忘了 return，构造得到 None，__init__ 被静默跳过，报错点落在很远的下游。",
+          "__new__ 返回非本类实例时 __init__ 会被跳过且不报错，靠 __init__ 做的校验完全不执行。",
+          "在缓存复用的 __new__ 里让 __init__ 无条件重写字段，复用对象的既有状态每次都被覆盖。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-01-06-o1",
+          "q": "扩展 int、str、tuple 这类不可变类型时，为什么必须重写 __new__？",
+          "options": [
+            "因为不可变类型不允许被继承，只能通过 __new__ 伪造",
+            "因为 __init__ 是私有方法，子类无法定义",
+            "因为它们的值在分配阶段就定型，构造后没有可写字段供 __init__ 修改",
+            "因为 __new__ 比 __init__ 执行更晚，能覆盖最终结果"
+          ],
+          "answer": 2,
+          "explain": "A 编了禁止继承的规则，这些类型都可以被继承；B 把 __init__ 说成私有方法，它只是普通的可重写方法；D 把顺序说反，__new__ 在前而不是在后。C 才是真正原因。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-01-06-o2",
+          "q": "在不可变类型的子类里，__init__ 究竟还能做什么？",
+          "options": [
+            "只能设置子类自己新增的普通属性，无法改动继承来的核心值",
+            "可以重新赋核心值，只是写法必须用 object.__setattr__",
+            "完全不会被调用，定义它没有任何效果",
+            "可以修改核心值，但只在第一次构造时生效"
+          ],
+          "answer": 0,
+          "explain": "B 用 object.__setattr__ 也绕不过没有可写槽位这一点；C 说完全不会被调用，与实际不符；D 编了只第一次生效的例外。A 才是它的真实职责。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-01-06-o3",
+          "q": "class Meters(int) 的 __init__ 里写 self.fake = value * 1000，之后 int(m) 得到什么？",
+          "options": [
+            "原值的 1000 倍，因为 __init__ 把新值写回了对象",
+            "抛 AttributeError，int 子类不能挂属性",
+            "抛 TypeError，提示不能覆盖 int 的内部值",
+            "原值，__init__ 只新增了一个无关字段，内部数值早已定型"
+          ],
+          "answer": 3,
+          "explain": "A 把挂字段误当成改数值，两个来源互不相干；B 与实测不符，int 子类的实例可以挂普通属性；C 不会报错，赋值本身合法。D 才对。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-01-06-o4",
+          "q": "下面代码两行分别打印什么？\nclass Pairs(tuple):\n    def __new__(cls, iterable, label=''):\n        instance = super().__new__(cls, iterable)\n        instance.label = label\n        return instance\n\n    def total(self):\n        return sum(self)\n\n\np = Pairs((1, 2, 3), 'x')\nprint(tuple(p), p.label, p.total())\nprint(isinstance(p, tuple), len(p))",
+          "options": [
+            "第一行 (1, 2, 3) 空串 6，第二行 True 3",
+            "第一行 (1, 2, 3) x 6，第二行 True 3",
+            "第一行 (1, 2, 3) x 6，第二行 False 3",
+            "第一行抛 AttributeError，tuple 子类不能挂属性"
+          ],
+          "answer": 1,
+          "explain": "A 以为 label 没能传进去，实际 __new__ 收到并写入了；C 把 isinstance 判错，子类实例仍然是 tuple；D 与实测不符，tuple 子类可以挂属性。B 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-01-06-o5",
+          "q": "要给 int 写一个子类，构造时接受带单位的字符串并自动去空格，同时保留一个 note 字段，最合适的做法是？",
+          "options": [
+            "重写 __init__，在里面把字符串转成整数并赋值给 self",
+            "重写 __new__，先算好整数再传给 super().__new__，note 放在 __init__ 里设",
+            "用普通类包一个 int 属性，完全不继承 int",
+            "重写 __getattr__，每次访问时把字符串现算成整数"
+          ],
+          "answer": 1,
+          "explain": "A 在 __init__ 里用 self 赋值也改不了已定型的数值，int(obj) 仍是原值；C 能绕开问题但丢掉 int 的算术与比较能力，调用方到处要拆包；D 每次访问都重算，且对象本身不是整数。B 把定型放分配阶段。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-01-06-s1",
+          "task": "实现 Meters 与 Pairs 两个不可变类型的子类：Meters 从带单位的字符串解析出数值，Pairs 在元组内容之外保存一个 label；两者都在 __new__ 里定型，并用断言验证 int(obj) 与 tuple(obj) 的真实取值。",
+          "scaffold": "class Meters(int):\n    def __new__(cls, text: str) -> 'Meters':\n        # 先解析文本，再交给父类定型\n        pass\n\n    def __init__(self, text: str) -> None:\n        # 只能挂子类新增的普通属性\n        pass\n\n\nclass Pairs(tuple):\n    def __new__(cls, iterable, label: str = '') -> 'Pairs':\n        pass\n\n\nif __name__ == '__main__':\n    m = Meters(' 42 m ')\n    print(int(m), m.raw)",
+          "solution": "class Meters(int):\n    '''带单位的长度：数值在 __new__ 定型，原始文本另存为普通属性。'''\n\n    def __new__(cls, text: str) -> 'Meters':\n        cleaned = text.strip().lower().removesuffix('m').strip()\n        return super().__new__(cls, int(cleaned))\n\n    def __init__(self, text: str) -> None:\n        self.raw = text\n\n    def __repr__(self) -> str:\n        return f'Meters({int(self)})'\n\n\nclass Pairs(tuple):\n    '''带标签的二元组：内容由父类定型，标签是子类新增字段。'''\n\n    def __new__(cls, iterable, label: str = '') -> 'Pairs':\n        instance = super().__new__(cls, iterable)\n        instance.label = label\n        return instance\n\n    def total(self) -> int:\n        return sum(self)\n\n    def __repr__(self) -> str:\n        return f'Pairs({tuple(self)!r}, label={self.label!r})'\n\n\ndef main() -> None:\n    m = Meters(' 42 m ')\n    assert int(m) == 42\n    assert m.raw == ' 42 m '\n    assert isinstance(m, int)\n    assert m + 8 == 50, '继承来的算术能力必须保留'\n\n    n = Meters('7')\n    assert int(n) == 7 and n.raw == '7'\n\n    pairs = Pairs((1, 2, 3), 'row')\n    assert tuple(pairs) == (1, 2, 3)\n    assert pairs.label == 'row'\n    assert pairs.total() == 6\n    assert isinstance(pairs, tuple)\n    assert len(pairs) == 3\n\n    assert repr(m) == 'Meters(42)'\n    assert repr(pairs).startswith('Pairs((1, 2, 3)')\n\n    class Broken(int):\n        def __new__(cls, value):\n            super().__new__(cls, value)\n\n    assert Broken(3) is None, '__new__ 返回 None 时构造静默得到 None'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "Meters 的 int(m) 是否等于解析出的数值，而不是原始字符串长度",
+            "m.raw 能读到原文，同时 int(m) 与 m + 8 的算术结果正确",
+            "Pairs 的 tuple(pairs) 与 pairs.label 是否同时成立",
+            "能否解释 Broken 返回 None 后构造为何不报错而是静默得到 None"
+          ],
+          "hints": [
+            "把值计算放在交给父类之前，父类拿到什么值，对象就定型成什么值",
+            "子类新增的字段交给 __init__ 设置，但要意识到缓存复用时它会被再次调用"
+          ]
+        }
+      ]
+    }
+  }
+}

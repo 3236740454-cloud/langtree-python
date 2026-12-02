@@ -1,0 +1,675 @@
+{
+  "topicId": "01-01",
+  "leaves": {
+    "01-01-01": {
+      "concept": {
+        "oneLine": "源码先编成与架构无关的字节码，再由虚拟机逐条解释，缓存只是编译结果的复用",
+        "points": [
+          "执行链路是源码、语法树、code object、字节码、虚拟机循环，任何一步失败都不会进入下一步。",
+          "code object 携带常量、名字表与求值栈深度，是可被序列化复用的编译产物，不含任何机器指令。",
+          ".pyc 只在 import 时写进 __pycache__，用 python 直接运行的主脚本不会产生缓存文件。",
+          "字节码是 CPython 的实现细节，指令集随版本变化，换解释器版本必须重新编译。"
+        ],
+        "terms": [
+          { "name": "字节码", "def": "CPython 虚拟机执行的低级指令序列，与 CPU 架构无关。" },
+          { "name": "code object", "def": "编译产物，装着字节码、常量元组、名字表与求值栈深度。" },
+          { "name": "求值栈", "def": "虚拟机内部维护的 PyObject 指针栈，指令从它上面取操作数。" },
+          { "name": "__pycache__", "def": "存放 .pyc 的目录，文件名带解释器版本标签以避免误加载。" }
+        ]
+      },
+      "principle": {
+        "body": "执行 python app.py 时，CPython 读取源码字节流，先做词法分析与语法分析得到抽象语法树，再构建符号表并生成代码，为模块、函数、类分别产出 code object。code object 里装的是字节码、常量元组、名字表与求值栈深度，本身不含任何机器指令。\n\n执行发生在虚拟机主循环：解释器逐条取字节码，按操作码分派到对应的 C 实现，操作数栈随之压入与弹出。一次 x + 1 要经过取指令、解引用两个 PyObject、判断类型、调用数值加法、为新对象分配内存，因此比一条机器加法慢两个数量级。\n\n动因是分层解耦：先编译一次，语法错误在导入阶段就暴露；字节码与架构无关，同一份产物可在 x86 与 ARM 上共用。代价是放弃了为具体硬件做寄存器分配与指令选择的机会，这正是纯 Python 计算密集代码追不上 C 的原因。\n\n.pyc 只是缓存。导入时解释器比对源文件的修改时间与大小（哈希模式下比对源码哈希）判断缓存是否失效，命中就直接反序列化 code object 跳过编译。缓存文件名带解释器版本标签，因为指令集随版本变化，跨版本复用会读出错乱指令。用 python app.py 直接运行的主脚本走 __main__ 路径，不写 .pyc，它没有可被复用的导入身份。\n\n约束在于字节码不是稳定接口：3.11 起引入的自适应特化会在运行中改写热点指令，dis 的结果可能与源码直觉不一致，反编译也还原不出注释与排版。可验证结论有三个：删掉 __pycache__ 后程序行为不变，只多出首次导入的编译耗时；python -m py_compile 只产出缓存而不执行代码；.pyc 换到另一台机器仍需匹配版本的 CPython。",
+        "source": null,
+        "pitfalls": [
+          "把 .pyc 当成机器码直接分发，目标机缺少匹配版本的 CPython 时仍然无法加载，而且反编译还原不出注释。",
+          "以为删掉 __pycache__ 会改变程序行为，实际只影响首次导入的编译耗时，语义完全一致。",
+          "用旧版本编译出的 .pyc 覆盖到新环境，解释器按标签拒绝加载并回退编译，增量部署的收益归零。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-01-01-o1",
+          "q": "关于 CPython 执行 .py 文件时得到的编译产物，下列描述哪一项准确？",
+          "options": [
+            "编译产物是可被操作系统直接加载的机器码文件",
+            "编译产物是带字节码与常量表的 code object，由虚拟机解释执行",
+            "编译产物是语法树，虚拟机遍历语法树求值",
+            "编译产物是中间表示，运行时再编译成机器码并缓存"
+          ],
+          "answer": 1,
+          "explain": "A 把 .pyc 当成可执行二进制，它没有 ELF 或 PE 头部，操作系统无法直接加载；C 停在语法树阶段，CPython 会先把语法树降成字节码再执行；D 描述的是带即时编译的运行时的行为。B 准确对应 code object 的构成。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-01-01-o2",
+          "q": "CPython 在主循环里执行一条加法字节码时，实际发生了哪些事？",
+          "options": [
+            "直接调用 CPU 的加法指令，操作数栈由硬件维护",
+            "取指令、分派到对应的 C 实现、解引用 PyObject 并新建结果对象",
+            "先把整段字节码翻译成机器码，再一次性执行",
+            "交给操作系统的动态链接器按符号解析后执行"
+          ],
+          "answer": 1,
+          "explain": "A 混淆了虚拟机栈与硬件栈，CPython 的求值栈是 PyObject 指针数组；C 描述的是即时编译或提前编译流程，本解释器逐条分派；D 把普通字节码执行与动态链接混为一谈。B 描述的是取指、分派加对象操作的完整链路。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-01-01-o3",
+          "q": "同事把一个 .pyc 文件发给同事，说这样不必提供源码也能部署，这个做法的问题在哪？",
+          "options": [
+            "加载时仍要求匹配的解释器版本与字节码格式，且无法还原注释与排版",
+            ".pyc 里保存的是源码副本，等于把源码一起发了出去",
+            ".pyc 缺少常量表，运行时会重新编译源码补全",
+            "只要目标机装了任意版本的 Python，.pyc 都能被加载执行"
+          ],
+          "answer": 0,
+          "explain": "B 把缓存文件当成了源码容器，.pyc 存的是序列化后的 code object；C 方向相反，常量表就写在 code object 里；D 忽略了版本标签机制，跨版本缓存会被拒绝。A 指出了版本绑定这一真实约束。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-01-01-o4",
+          "q": "执行下面这段代码，输出是什么？\nimport dis\ndef f(x):\n    return x + 1\nprint(dis.dis(f) is None, f.__code__.co_consts)",
+          "options": [
+            "打印 False 与 (None, 1)，说明 dis 返回了函数对象本身",
+            "打印 None 与 (1,)，说明常量表只保留被引用的常量",
+            "打印 True 与 (None, 1)，说明 dis 无返回值且常量表含 None 占位",
+            "抛 AttributeError，因为函数对象没有 __code__ 属性"
+          ],
+          "answer": 2,
+          "explain": "A 把返回值判断反了，dis.dis 不返回函数；B 漏掉了文档字符串占位，co_consts 首位是 None；D 记错了属性名，函数对象确实带 __code__。C 两项都对：dis.dis 返回 None 并打印反汇编，co_consts 为 (None, 1)。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-01-01-o5",
+          "q": "交付一个纯 Python 内部工具，希望启动快且不暴露源码，部署机器的手动操作越少越好，最合适的做法是？",
+          "options": [
+            "只分发 .py 源码，让目标机用同版本解释器直接运行",
+            "只分发预编译的 .pyc 并删除源码目录",
+            "用 zipapp 把源码打成单文件，靠解释器执行",
+            "用打包工具把解释器与代码冻结成独立可执行文件"
+          ],
+          "answer": 3,
+          "explain": "A 满足同版本前提但直接暴露源码；B 的缓存文件与解释器版本强绑定，升级即失效且不是加密；C 只是打包方式，源码仍可从压缩包里解出。D 冻结解释器后不依赖目标机的 Python 版本，也隐藏了源码。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-01-01-s1",
+          "task": "写脚本 dump_exec_model.py：把一段源码编译成模块级 code object，数出模块与函数的字节码指令数，再用 marshal 往返写入缓存文件并比较字节码是否一致。",
+          "scaffold": "'''观察编译产物：编译、反汇编、常量表。'''\n\nimport dis\nimport marshal\nimport types\nfrom pathlib import Path\n\nSOURCE = '''\ndef add_one(x):\n    return x + 1\n'''\n\n\ndef compile_module(source):\n    '''返回 exec 模式下编译出的模块级 code object。'''\n    # 在这里补全编译调用\n    raise NotImplementedError\n\n\ndef find_function_code(module_code):\n    '''从 co_consts 里找出函数的 code object。'''\n    # 在这里补全查找逻辑\n    raise NotImplementedError\n\n\ndef main():\n    module_code = compile_module(SOURCE)\n    func_code = find_function_code(module_code)\n    print('函数常量表:', func_code.co_consts)\n    dis.dis(func_code)\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "'''把源码编译成 code object，观察字节码，再用 marshal 做一次缓存往返。'''\n\nimport dis\nimport marshal\nimport types\nfrom pathlib import Path\n\nSOURCE = '''\ndef add_one(x):\n    return x + 1\n'''\n\n\ndef compile_module(source: str) -> types.CodeType:\n    return compile(source, '<demo>', 'exec')\n\n\ndef find_function_code(module_code: types.CodeType) -> types.CodeType:\n    for const in module_code.co_consts:\n        if isinstance(const, types.CodeType):\n            return const\n    raise LookupError('模块里没有函数定义')\n\n\ndef count_instructions(code: types.CodeType) -> int:\n    return sum(1 for _ in dis.get_instructions(code))\n\n\ndef roundtrip(module_code: types.CodeType, path: Path) -> bool:\n    path.write_bytes(marshal.dumps(module_code))\n    restored = marshal.loads(path.read_bytes())\n    return restored.co_code == module_code.co_code\n\n\ndef main() -> None:\n    module_code = compile_module(SOURCE)\n    func_code = find_function_code(module_code)\n    print('模块字节码指令数:', count_instructions(module_code))\n    print('函数字节码指令数:', count_instructions(func_code))\n    print('函数常量表:', func_code.co_consts)\n    print('求值栈深度:', func_code.co_stacksize)\n    dis.dis(func_code)\n\n    cache_path = Path('demo.cpython.pyc')\n    try:\n        print('marshal 往返后字节码一致:', roundtrip(module_code, cache_path))\n    finally:\n        cache_path.unlink(missing_ok=True)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说出模块级 code object 与函数 code object 在 co_consts 里的包含关系",
+            "能否用 dis.get_instructions 数出指令条数，并解释 RESUME 这类指令的作用",
+            "能否用 marshal 往返后比较 co_code，确认缓存不改变字节码内容",
+            "能否说明主脚本直接运行时不产生 .pyc 的原因"
+          ],
+          "hints": [
+            "先看 compile 的第三个参数，mode 取 exec 才对应整个模块。",
+            "函数体不会出现在模块层的指令里，它以嵌套 code object 的形式存在于 co_consts。",
+            "marshal 只负责序列化 code object 本身，路径与版本校验由导入系统负责。"
+          ]
+        }
+      ]
+    },
+    "01-01-02": {
+      "concept": {
+        "oneLine": "每个环境一套独立的解释器入口与 site-packages，靠路径而非开关实现隔离",
+        "points": [
+          "venv 是一个目录：pyvenv.cfg 记录基础解释器位置，bin 或 Scripts 放解释器入口，另有一份 site-packages。",
+          "激活脚本只改 PATH 与命令提示符，隔离效果来自解释器自身位置，与是否激活无关。",
+          "全局 pip install 写进系统 site-packages，多个项目的版本需求在那里互相覆盖。",
+          "环境目录不进版本库，只提交依赖声明与锁文件，换机器时按声明重建。"
+        ],
+        "terms": [
+          { "name": "pyvenv.cfg", "def": "环境根目录的标记文件，记录 home 指向的基础解释器与版本。" },
+          { "name": "site-packages", "def": "第三方包的安装目录，每个环境各有一份，是隔离的实际载体。" },
+          { "name": "sys.base_prefix", "def": "基础解释器的安装前缀，与 sys.prefix 比较即可判断是否在环境内。" }
+        ]
+      },
+      "principle": {
+        "body": "venv 的本质是一个目录加一个标记文件。创建时，标准库把基础解释器可执行文件（Windows 是副本，类 Unix 系统是符号链接）放进环境的 bin 或 Scripts 目录，并在环境根目录写下 pyvenv.cfg，记录 home 指向的基础安装位置与版本。此后每次启动，解释器读取自己旁边的 pyvenv.cfg，把 sys.prefix 设为环境根目录、sys.base_prefix 设为 home 指向的安装。\n\nsite 模块据此构造 sys.path：只把 sys.prefix 下的 site-packages 加入搜索路径，跳过基础安装的那一份。这就是隔离的全部机制，判定依据是解释器自己的位置，与任何外部开关无关。激活脚本做的是另一件事：把环境的 bin 目录前置到 PATH、设置 VIRTUAL_ENV 变量、改命令提示符。它的价值是可读性，直接调用环境内的解释器绝对路径得到完全相同的 sys.path。\n\n这样设计是为了让隔离落在解释器自身上。若没有这层隔离，两个项目要求同一库的不同主版本时无解，而系统 Python 往往被操作系统工具依赖，随意升级会破坏系统组件，部分发行版因此给系统环境写了外部管理标记，直接 pip install 会被拒绝。\n\n隔离边界只在 Python 包这一层。venv 不隔离共享库、编译工具链与下载缓存，多个环境仍共用同一份基础解释器二进制，基础解释器被升级或删除，环境随即失效。它也不处理传递依赖的版本选择，那是解析器的职责，把隔离当成依赖管理会漏掉冲突问题。\n\n验证方式直接可测：在环境内执行一行打印 sys.prefix 与 sys.base_prefix 的代码，会看到两个不同路径；pip -V 显示的路径落在环境内；把 pyvenv.cfg 里的 include-system-site-packages 改成 true，基础安装的包会重新出现在 sys.path 里。",
+        "source": null,
+        "pitfalls": [
+          "在激活了环境的终端里用 sudo 跑 pip，权限提升会切到 root 的环境，包装进系统目录，项目运行时仍报找不到模块。",
+          "把整个 .venv 提交进仓库，几十兆二进制进版本库，换机器后内部的解释器链接全部失效。",
+          "多个项目共用一个环境，A 项目升级公共库后 B 项目下次启动就因 API 变更崩溃。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-01-02-o1",
+          "q": "关于虚拟环境与激活脚本的关系，下列说法哪一项正确？",
+          "options": [
+            "不执行激活脚本，环境内的解释器就无法使用自己的 site-packages",
+            "激活脚本的作用是改 PATH 与提示符，直接调用环境内的解释器效果相同",
+            "激活会把当前 shell 里的 Python 包复制进环境，形成隔离",
+            "激活会修改全局 pip 的默认安装目录，退出后依然有效"
+          ],
+          "answer": 1,
+          "explain": "A 把命令行的可见提示当成了机制本身，解释器按自身路径推导站点目录；C 混淆了复制与路径隔离，环境不复制任何包；D 错误地认为环境变量被持久化，激活只影响当前 shell。B 正确描述了 activate 的实际作用。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-01-02-o2",
+          "q": "CPython 启动时靠什么判断自己处在一个虚拟环境里？",
+          "options": [
+            "检查环境变量 VIRTUAL_ENV 是否存在",
+            "检查当前工作目录下有没有 pyvenv.cfg",
+            "读取可执行文件旁的 pyvenv.cfg，据此设置 sys.prefix 与 sys.base_prefix",
+            "比对站点目录里的包数量与系统目录的差异"
+          ],
+          "answer": 2,
+          "explain": "A 把 shell 的辅助变量当成判定依据，未激活时它不存在但解释器仍在环境内；B 找错了位置，标记文件在解释器所在目录；D 把结果当原因，包的数量不参与判定。C 描述的是 site 模块的实际逻辑。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-01-02-o3",
+          "q": "在已激活环境的终端里执行了 sudo pip install requests，随后项目运行时报 ModuleNotFoundError，最可能的原因是？",
+          "options": [
+            "环境里的 pip 版本过低，无法解析 requests 的依赖",
+            "sudo 切到 root 的环境，包被装进系统 site-packages 而非当前环境",
+            "requests 需要编译，缺少 C 编译器导致安装静默失败",
+            "激活脚本把 pip 指向了下载缓存，安装没有落盘"
+          ],
+          "answer": 1,
+          "explain": "A 把装到别处误判成解析问题，解析失败会给出冲突链；C 现代 requests 提供 wheel，缺编译器会明确报错；D 编造了 pip 指向缓存的行为。B 指出了权限提升导致的环境切换，是最常见成因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-01-02-o4",
+          "q": "在虚拟环境内执行 python -c \"import sys; print(sys.prefix != sys.base_prefix, sys.path[0])\"，输出最可能是？",
+          "options": [
+            "False 与环境的 site-packages 路径",
+            "False 与当前工作目录",
+            "True 与环境内解释器的绝对路径",
+            "True 与空字符串"
+          ],
+          "answer": 3,
+          "explain": "A 把前缀判断反了，环境内 sys.prefix 与 base_prefix 不同；B 同样判断错误，且把站点目录当成了 path 首项；C 混淆了 sys.executable 与 sys.path[0]。D 两项都符合：-c 模式把 path 首项设为空串表示当前目录。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-01-02-o5",
+          "q": "一个仓库要同时支持 Python 3.10 与 3.12，依赖含需要编译的 C 扩展，团队要求开发者与 CI 装到完全一致的包，最合适的组合是？",
+          "options": [
+            "每个项目一个环境，依赖用带精确版本与哈希的锁文件固定",
+            "所有项目共用一个全局环境，靠 pip install -U 保持最新",
+            "只用一个环境装全部项目的依赖，减少重复下载",
+            "依赖版本写在 README 里，安装时手工指定"
+          ],
+          "answer": 0,
+          "explain": "B 会让不同项目的版本需求互相覆盖，且无法复现；C 与 B 同类，共享环境必然出现版本争用；D 依赖人的记忆，等同于没有约束。A 用环境隔离站点目录、用锁文件固定版本与哈希，两端一致。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-01-02-s1",
+          "task": "写脚本 inspect_env.py：判断当前解释器是否运行在虚拟环境里，打印 sys.prefix、sys.base_prefix 与主要站点目录，并给出是否与基础安装共享 site-packages 的结论。",
+          "scaffold": "'''判断当前解释器是否在虚拟环境中，并定位站点目录。'''\n\nimport sys\nimport sysconfig\n\n\ndef in_venv():\n    '''返回布尔值：当前解释器是否处在虚拟环境中。'''\n    # 在这里比较两个前缀\n    raise NotImplementedError\n\n\ndef primary_site_dir():\n    '''返回当前解释器使用的主要 site-packages 目录。'''\n    # 在这里读取 sysconfig 的路径表\n    raise NotImplementedError\n\n\ndef main():\n    print('sys.prefix     :', sys.prefix)\n    print('是否在虚拟环境 :', in_venv())\n    print('站点目录       :', primary_site_dir())\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "'''判断当前解释器是否在虚拟环境中，并定位真实使用的站点目录。'''\n\nimport sys\nimport sysconfig\n\n\ndef in_venv() -> bool:\n    return sys.prefix != getattr(sys, 'base_prefix', sys.prefix)\n\n\ndef primary_site_dir() -> str:\n    paths = sysconfig.get_paths()\n    return paths.get('purelib') or paths.get('platlib') or ''\n\n\ndef shares_site_with_base() -> bool:\n    site_dir = primary_site_dir()\n    base = getattr(sys, 'base_prefix', '')\n    return bool(base) and site_dir.startswith(base)\n\n\ndef main() -> None:\n    site_dir = primary_site_dir()\n    base_prefix = getattr(sys, 'base_prefix', '<缺失>')\n    print(f'解释器可执行文件 : {sys.executable}')\n    print(f'sys.prefix       : {sys.prefix}')\n    print(f'sys.base_prefix  : {base_prefix}')\n    print(f'是否在虚拟环境   : {in_venv()}')\n    print(f'主要站点目录     : {site_dir}')\n    print(f'与 base 共享站点 : {shares_site_with_base()}')\n    if in_venv():\n        print('结论             : 该解释器使用独立的 site-packages')\n    else:\n        print('结论             : 该解释器与系统共享 site-packages')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用两个前缀的关系解释「是否在环境内」的判定，而不是检查环境变量",
+            "能否指出站点目录落在哪个前缀下，并据此判断隔离是否成立",
+            "能否在不激活环境的情况下，用解释器绝对路径复现同样的输出",
+            "能否说明 pyvenv.cfg 里的 include-system-site-packages 改成 true 后会发生什么"
+          ],
+          "hints": [
+            "venv 会把 sys.prefix 指向环境根目录，而 sys.base_prefix 仍指向原始安装。",
+            "sysconfig.get_paths() 返回的字典里，purelib 是纯 Python 包的安装目录。",
+            "判断共享时看站点目录是否落在 base_prefix 之下，而不是看包的数量。"
+          ]
+        }
+      ]
+    },
+    "01-01-03": {
+      "concept": {
+        "oneLine": "让导入系统按模块名接管入口，包上下文因此成立，相对导入才有父包可解析",
+        "points": [
+          "python -m pkg.mod 经由导入系统定位模块，把它以 __main__ 身份执行，__package__ 被设为 pkg。",
+          "直接运行 python pkg/mod.py 时 __package__ 为空，相对导入在编译期就失败。",
+          "-m 模式下 sys.path[0] 是当前工作目录，直接运行时是脚本所在目录，这决定了模块能否被找到。",
+          "python -m pkg 会执行 pkg/__main__.py，这是包对外暴露命令行的约定入口。"
+        ],
+        "terms": [
+          { "name": "__main__ 模块", "def": "以主程序身份执行的模块，其 __name__ 被设为字符串 __main__。" },
+          { "name": "__package__", "def": "模块所属包名，相对导入据此计算父包；作为脚本直接运行时为空。" },
+          { "name": "sys.path[0]", "def": "解释器最先搜索的目录，-m 模式下是当前工作目录。" },
+          { "name": "__main__.py", "def": "包目录下的可选入口文件，执行 python -m 包名 时被运行。" }
+        ]
+      },
+      "principle": {
+        "body": "python -m pkg.mod 走的是导入系统，而不是文件执行路径。启动后，运行器按模块名找到对应的 spec，创建模块对象并注册到 sys.modules 的 __main__ 位置，把 __name__ 设为 __main__、__package__ 设为父包名 pkg，然后执行 code object。因为整个过程经过包机制，pkg/__init__.py 会在模块体执行前先被导入，__package__ 有值，相对导入在编译期转换出的绝对名才有父包可解析。\n\n直接执行 python pkg/mod.py 时，解释器把 pkg/mod.py 所在目录放进 sys.path[0]，把文件当作独立脚本编译执行，__package__ 为空，__name__ 仍是 __main__。相对导入在编译阶段就要求有父包上下文，此时直接抛出 ImportError: attempted relative import with no known parent package，模块体一行都跑不到。\n\n两者在 sys.path[0] 上也不同：-m 模式下它是当前工作目录，直接运行时它是脚本所在目录。这个差异意味着 -m 必须在能找到包的目录里执行，而直接运行则把脚本目录变成导入根，这正是本地能跑、装完就崩的常见来源。\n\n设计动因是给包内模块一个官方入口。包内代码需要包上下文才能用相对导入，也需要能 import 同包其它模块；没有 -m 时只能靠 sys.path.insert 或把项目根手工塞进环境变量，这类写法在打包安装后失效。-m 还把 python -m venv、python -m json.tool、python -m pytest 统一成同一种调用形态，工具不必额外提供命令行脚本。\n\n边界在副作用：-m 会先导入父包，pkg/__init__.py 里的注册、读配置、建连接都会先执行，测试时容易连到真实资源。可验证结论有两组：python -m pkg.mod 打印出的 __package__ 是 pkg，python pkg/mod.py 打印为空或直接抛 ImportError；建好 pkg/__main__.py 后，python -m pkg 会执行它。",
+        "source": null,
+        "pitfalls": [
+          "在包内模块顶部写相对导入，然后用 python pkg/mod.py 运行，直接报 ImportError: attempted relative import with no known parent package。",
+          "用 -m 跑测试或脚本时忽略父包 __init__.py 会先执行，结果连上了真实数据库或改了全局状态。",
+          "在错误的目录下执行 -m，当前目录不是搜索起点，模块根本找不到，报 No module named。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-01-03-o1",
+          "q": "python -m pkg.mod 与 python pkg/mod.py 的关键差别是什么？",
+          "options": [
+            "前者先把当前目录放进 sys.path[0] 并把模块作为 __main__ 执行，包上下文完整",
+            "前者会生成字节码缓存，后者不产生任何编译产物",
+            "前者只能运行包，不能运行单文件模块",
+            "前者执行更快，因为跳过了语法分析阶段"
+          ],
+          "answer": 0,
+          "explain": "B 把缓存产物当成两种方式的分界，两者都要编译；C 说反了范围，-m 同样能跑单文件模块；D 编造了跳过解析的优化，-m 仍要编译。A 点出了 sys.path[0] 与 __package__ 这两个实质差异。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-01-03-o2",
+          "q": "以 -m 方式运行时，模块里的相对导入 from . import util 为什么能成立？",
+          "options": [
+            "解释器把当前目录当作包根，自动把所有子目录登记为包",
+            "运行器把 __package__ 设成父包名，相对导入据此解析出绝对模块名",
+            "相对导入在 -m 下被改写成基于文件路径的导入",
+            "只要目标文件存在，相对导入在任何运行方式下都成立"
+          ],
+          "answer": 1,
+          "explain": "A 混淆了路径与包身份，目录不会被自动登记为包；C 编造了路径改写机制，相对导入在编译期就转成绝对名；D 与事实相反，直接跑文件会报无父包。B 正确：__package__ 提供解析所需的包上下文。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-01-03-o3",
+          "q": "在 pkg/mod.py 顶部写 from . import util，执行 python pkg/mod.py 报 no known parent package，原因是？",
+          "options": [
+            "缺少 __init__.py，包没有被正确标记",
+            "util 模块里有语法错误，导入时被提前中断",
+            "作为脚本直接运行时 __package__ 为空，相对导入没有父包可解析",
+            "相对导入只允许出现在包的 __init__.py 中"
+          ],
+          "answer": 2,
+          "explain": "A 把包标记当成原因，即使有 __init__.py 也同样报错；B 的报错文本不同，语法错误会指明行号；D 与实际语法规则不符。C 指出了 __package__ 缺失这一直接成因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-01-03-o4",
+          "q": "pkg/__init__.py 里写 print('init')，pkg/mod.py 里写 print(__name__, __package__)，执行 python -m pkg.mod 的输出是？",
+          "options": [
+            "先打印 init，再打印 __main__ pkg",
+            "先打印 __main__ pkg，再打印 init",
+            "只打印 __main__ pkg，__init__ 不会被执行",
+            "先打印 init，再打印 pkg.mod pkg"
+          ],
+          "answer": 0,
+          "explain": "B 把顺序颠倒了，父包必须在目标模块执行前完成导入；C 漏掉了 -m 触发父包导入这一步；D 弄错了 __name__，以主程序身份运行时它被改成 __main__。A 两项都对：先导入父包，再执行模块。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-01-03-o5",
+          "q": "包的入口逻辑写在 pkg/cli.py 的 main() 里，团队希望用户执行 python -m pkg 就能启动，应当怎么做？",
+          "options": [
+            "在 pkg/cli.py 里加 if __name__ == '__main__' 分支",
+            "在项目根新建 pkg.py 作为启动脚本",
+            "让用户执行 python pkg/cli.py，并接受相对导入报错",
+            "新增 pkg/__main__.py，在其中导入并调用 cli.main()"
+          ],
+          "answer": 3,
+          "explain": "A 的守卫只在直接运行该文件时触发，python -m pkg 不会执行 cli.py；B 会与包同名冲突，导入时遮蔽包；C 会因缺少包上下文而在相对导入处失败。D 才是 -m 运行包的约定入口。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-01-03-s1",
+          "task": "写脚本 build_and_probe.py：用标准库生成一个最小包（含 __init__.py、util.py、__main__.py），再分别以 python -m 和直接运行文件两种方式执行，打印并对比 __name__、__package__ 与 sys.path[0]。",
+          "scaffold": "'''生成一个最小包，对比 -m 与直接运行的差异。'''\n\nimport os\nimport subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nMAIN_SOURCE = '''\nimport sys\n\nfrom . import util\n\nprint('__package__ :', __package__)\nprint('util.VALUE  :', util.VALUE)\n'''\n\n\ndef build_package(root):\n    '''在 root 下创建 demo_pkg，返回包目录。'''\n    # 在这里写三个文件\n    raise NotImplementedError\n\n\ndef run(args, cwd):\n    '''用当前解释器执行 args，返回退出码与输出。'''\n    # 在这里调用 subprocess\n    raise NotImplementedError\n\n\ndef main():\n    with tempfile.TemporaryDirectory() as tmp:\n        root = Path(tmp)\n        pkg = build_package(root)\n        print(run(['-m', 'demo_pkg'], root))\n        print(run([str(pkg / '__main__.py')], root))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "'''生成一个最小包，用 -m 与直接运行两种方式对比包上下文。'''\n\nimport os\nimport subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nINIT_SOURCE = '# 演示用最小包\\n'\nUTIL_SOURCE = 'VALUE = 42\\n'\nMAIN_SOURCE = '''\\\nimport sys\n\nfrom . import util\n\n\ndef main() -> None:\n    print('__name__    :', __name__)\n    print('__package__ :', __package__)\n    print('sys.path[0] :', repr(sys.path[0]))\n    print('util.VALUE  :', util.VALUE)\n\n\nmain()\n'''\n\n\ndef build_package(root: Path) -> Path:\n    pkg = root / 'demo_pkg'\n    pkg.mkdir()\n    (pkg / '__init__.py').write_text(INIT_SOURCE, encoding='utf-8')\n    (pkg / 'util.py').write_text(UTIL_SOURCE, encoding='utf-8')\n    (pkg / '__main__.py').write_text(MAIN_SOURCE, encoding='utf-8')\n    return pkg\n\n\ndef run(args: list[str], cwd: Path) -> tuple[int, str]:\n    env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'}\n    result = subprocess.run(\n        [sys.executable, *args],\n        cwd=cwd,\n        capture_output=True,\n        encoding='utf-8',\n        errors='replace',\n        env=env,\n    )\n    return result.returncode, (result.stdout + result.stderr).strip()\n\n\ndef main() -> None:\n    with tempfile.TemporaryDirectory() as tmp:\n        root = Path(tmp)\n        pkg = build_package(root)\n\n        code_m, out_m = run(['-m', 'demo_pkg'], root)\n        print('=== python -m demo_pkg ===')\n        print(f'退出码 {code_m}')\n        print(out_m)\n\n        code_f, out_f = run([str(pkg / '__main__.py')], root)\n        print('=== python demo_pkg/__main__.py ===')\n        print(f'退出码 {code_f}')\n        print(out_f.splitlines()[-1] if out_f else '')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否对比两种方式下 __package__ 的值，并解释它为何决定相对导入是否成立",
+            "能否说出 -m 模式下 sys.path[0] 是当前目录，而直接运行时是脚本所在目录",
+            "能否解释父包 __init__.py 在 -m 场景下会先执行，并指出这带来的副作用风险",
+            "能否说明为什么直接运行包内文件时 __name__ 仍是 __main__ 却依然导入失败"
+          ],
+          "hints": [
+            "subprocess 调用时把 cwd 设为临时根目录，-m 才能找到 demo_pkg。",
+            "子进程的输出编码要显式约定，否则跨平台读回中文可能解码失败。",
+            "直接运行文件时模块体的第一行相对导入就会失败，所以输出只剩最后一行错误信息。"
+          ]
+        }
+      ]
+    },
+    "01-01-04": {
+      "concept": {
+        "oneLine": "一份 TOML 同时声明构建方式与包元数据，由独立后端完成实际的构建动作",
+        "points": [
+          "[build-system] 的 requires 与 build-backend 决定用哪个后端、装什么才能构建。",
+          "[project] 按 PEP 621 声明 name、version、dependencies 与 requires-python 等元数据。",
+          "元数据与构建逻辑分离后，工具可以在不执行代码的前提下读取依赖信息。",
+          "version 只能来自静态值或 dynamic 二选一，两处都写属于配置错误。"
+        ],
+        "terms": [
+          { "name": "build backend", "def": "实现 PEP 517 钩子的包，负责把源码树变成 wheel 或 sdist。" },
+          { "name": "PEP 621", "def": "规定 [project] 表中标准元数据字段应当怎么写。" },
+          { "name": "wheel", "def": "预构建的分发包，安装时只解压，不执行构建脚本。" },
+          { "name": "sdist", "def": "源码分发包，目标机安装时要再走一次构建。" }
+        ]
+      },
+      "principle": {
+        "body": "pyproject.toml 解决两件事：构建过程怎么被调用，以及包本身是什么。前者写在 [build-system]，用 requires 列出构建依赖、用 build-backend 指向实现 PEP 517 钩子的模块；后者写在 [project]，用 PEP 621 规定的字段声明 name、version、dependencies、requires-python 与可选依赖分组。\n\npip 拿到项目目录后先读 [build-system]。有 requires 时，它建一个临时隔离环境，把 requires 里的依赖装进去，再在该环境里导入 build-backend 指定的模块，调用 build_wheel 钩子。后端负责把源码树变成符合 wheel 命名规范的产物，前端完全不关心后端是 setuptools、hatchling 还是 poetry-core。缺少 [build-system] 时前端会走 legacy 回退路径，具体行为随 pip 版本浮动。\n\n动因是旧方案把元数据与构建逻辑都塞进 setup.py，安装即执行任意代码，仓库索引无法静态审查；而且 import setuptools 之前得先有 setuptools，形成先后依赖。把 requires 显式写进配置，等于把构建前置条件固化；把元数据抽成声明式表，则让依赖分析、镜像与审计工具能在不执行代码的前提下读到版本与依赖。\n\n约束是字段唯一性：version 要么给静态值，要么写进 dynamic 由后端提供，两者同时出现属于配置错误。requires-python 与分类器里的版本声明可能互相矛盾，安装时只有 requires-python 参与候选过滤。产物分两种：wheel 是安装单元，安装时只解压；sdist 携带源码，目标机安装时还要再构建一次，构建环境不同就可能装出不同结果。\n\n验证方式很直接：pip wheel . --no-deps 只产出 wheel 不改动当前环境；pip install -e . 之后用 importlib.metadata.version 读到的版本应等于 pyproject 里写的值；把 dependencies 改一行再装，依赖会被重新解析并落盘。",
+        "source": null,
+        "pitfalls": [
+          "pyproject 与 setup.py 同时写 version 与 install_requires，构建以 pyproject 为准，setup.py 里那份成了永不生效的假真相。",
+          "只在 [build-system].requires 写 setuptools 却没写 build-backend，不同 pip 版本回退策略不同，本地与 CI 的构建行为分叉。",
+          "把 version 同时写成静态值和 dynamic 条目，构建直接失败，报错指向元数据不一致。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-01-04-o1",
+          "q": "pyproject.toml 里 [build-system] 与 [project] 两张表分别承担什么职责？",
+          "options": [
+            "前者声明构建所需依赖与后端，后者声明包的元数据与运行依赖",
+            "前者声明运行依赖，后者声明构建工具版本",
+            "两者等价，写一张即可，另一张是为了兼容旧工具",
+            "前者只在发布到索引时读，后者只在本地安装时读"
+          ],
+          "answer": 0,
+          "explain": "B 把两者职责对调，运行依赖属于 [project]；C 抹掉了区分，缺 [build-system] 会走回退路径；D 编造了场景差异，安装与发布都会读这两张表。A 准确：一张管怎么构建，一张管是什么。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-01-04-o2",
+          "q": "pip 安装一个带 [build-system] 的项目时，构建依赖是怎么被满足的？",
+          "options": [
+            "直接使用当前环境的包，缺失就让用户手动安装",
+            "创建隔离环境，先装 requires 里列的依赖，再在其中调用 build-backend",
+            "把 requires 里的依赖装进目标 site-packages，安装完成后保留",
+            "由 pip 自己内置全部构建工具，忽略 requires 声明"
+          ],
+          "answer": 1,
+          "explain": "A 是旧行为，也是缺依赖报错的来源；C 混淆了构建期与运行期依赖，构建依赖不该留在目标环境；D 与事实相反，pip 不会内置所有后端。B 描述的是 PEP 517 的隔离构建流程。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-01-04-o3",
+          "q": "pyproject.toml 写 version = '1.2.0'，setup.py 里又写 version='1.1.0'，装到的版本号会是？",
+          "options": [
+            "两份都进元数据，可能出现两个版本号",
+            "取两者中较大的那个，避免版本回退",
+            "pyproject 的 1.2.0 生效，setup.py 那份不再参与构建",
+            "构建直接失败，因为版本冲突无法确定"
+          ],
+          "answer": 2,
+          "explain": "A 想当然地认为两份都会被读取，实际只有一份进 wheel；B 编造了取大值规则；D 过于绝对，构建不会因此失败。C 正确：元数据以 pyproject 为准，setup.py 里那份成为不生效的假真相。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-01-04-o4",
+          "q": "pyproject.toml 的 [project] 里同时写了 version = '2.0.0' 和 dynamic = ['version']，构建时会发生什么？",
+          "options": [
+            "正常构建，dynamic 只是给工具看的提示",
+            "构建成功，动态版本会覆盖静态版本",
+            "构建成功，但版本号退回到 0.0.0",
+            "构建失败，version 静态值与 dynamic 声明互斥"
+          ],
+          "answer": 3,
+          "explain": "A 低估了校验，元数据一致性由前端与后端共同检查；B 与互斥规则相反，不能既静态又动态；C 编造了默认版本号行为。D 正确：PEP 621 规定字段只能二选一，同时出现属于配置错误。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-01-04-o5",
+          "q": "一个内部库要同时产出 sdist 与 wheel，且不希望安装时执行任意代码，构建配置应当怎么组织？",
+          "options": [
+            "只用 setup.py，把元数据写在 setup() 调用里",
+            "用 setup.cfg 承载元数据，不写 pyproject",
+            "在 pyproject 里声明元数据与 build-backend，用声明式后端构建",
+            "手工打包 zip 并改名成 .whl 分发"
+          ],
+          "answer": 2,
+          "explain": "A 会让安装期执行代码，正是要避免的做法；B 缺少构建协议声明，pip 仍会回退到 legacy 路径；D 的 wheel 缺少 dist-info 元数据，pip 会拒绝。C 用声明式元数据配合 PEP 517 后端，符合目标。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-01-04-s1",
+          "task": "写脚本 inspect_pyproject.py：用 tomllib 解析两份 pyproject.toml 文本，检查 [build-system] 与 [project] 的必备字段，识别 version 与 dynamic 互斥这类配置错误，输出结构化报告。",
+          "scaffold": "'''解析 pyproject.toml 并检查字段自洽性。'''\n\nimport tomllib\n\nGOOD = '''\n[build-system]\nrequires = ['setuptools>=68']\nbuild-backend = 'setuptools.build_meta'\n\n[project]\nname = 'demo-pkg'\nversion = '1.2.0'\n'''\n\n\ndef load(text):\n    '''把 TOML 文本解析成字典。'''\n    # 在这里调用标准库\n    raise NotImplementedError\n\n\ndef check(doc):\n    '''返回问题列表，空列表表示通过。'''\n    # 在这里逐项校验\n    raise NotImplementedError\n\n\ndef main():\n    print(check(load(GOOD)))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "'''解析 pyproject.toml，检查构建系统与项目元数据是否自洽。'''\n\nimport tomllib\n\nGOOD = '''\n[build-system]\nrequires = ['setuptools>=68', 'wheel']\nbuild-backend = 'setuptools.build_meta'\n\n[project]\nname = 'demo-pkg'\nversion = '1.2.0'\nrequires-python = '>=3.10'\ndependencies = ['requests>=2.31,<3']\n'''\n\nCONFLICT = '''\n[build-system]\nrequires = ['setuptools>=68']\n\n[project]\nname = 'demo-pkg'\nversion = '1.2.0'\ndynamic = ['version']\n'''\n\n\ndef load(text: str) -> dict:\n    return tomllib.loads(text)\n\n\ndef check(doc: dict) -> list[str]:\n    problems: list[str] = []\n    build = doc.get('build-system')\n    if not isinstance(build, dict):\n        problems.append('[build-system] 缺失，前端会回退到 legacy 构建路径')\n    else:\n        if not build.get('requires'):\n            problems.append('[build-system].requires 为空，构建依赖没有声明')\n        if not build.get('build-backend'):\n            problems.append('[build-system].build-backend 缺失，前端无法确定调用谁')\n\n    project = doc.get('project')\n    if not isinstance(project, dict):\n        problems.append('[project] 缺失，元数据无处声明')\n        return problems\n    if not project.get('name'):\n        problems.append('[project].name 缺失，是必填字段')\n    dynamic = project.get('dynamic') or []\n    if 'version' in dynamic and 'version' in project:\n        problems.append('version 既有静态值又列入 dynamic，二者互斥')\n    elif 'version' not in project and 'version' not in dynamic:\n        problems.append('version 既没有静态值也没有列入 dynamic')\n    if 'requires-python' not in project:\n        problems.append('[project].requires-python 缺失，装到不支持的版本上不会拦')\n    deps = project.get('dependencies')\n    if deps is not None and not isinstance(deps, list):\n        problems.append('dependencies 必须是字符串数组')\n    return problems\n\n\ndef report(title: str, text: str) -> None:\n    print(f'=== {title} ===')\n    problems = check(load(text))\n    if not problems:\n        print('未发现问题')\n    for item in problems:\n        print(' -', item)\n    print()\n\n\ndef main() -> None:\n    report('样本 A（字段齐全）', GOOD)\n    report('样本 B（version 与 dynamic 冲突）', CONFLICT)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否解释为什么 [build-system] 缺失会让构建行为随工具版本变化",
+            "能否指出 version 与 dynamic 互斥的规则来源，并说清违反后的后果",
+            "能否让检查函数对两份样本分别给出空列表与非空列表",
+            "能否说明 requires-python 与分类器声明冲突时，安装阶段实际采信哪一个"
+          ],
+          "hints": [
+            "tomllib 在 3.11 起进入标准库，用 loads 直接解析字符串。",
+            "dynamic 是列表，判断某字段是否动态要看它是否在里面。",
+            "检查顺序影响报告可读性：先判 [build-system]，再判 [project] 的必填项。"
+          ]
+        }
+      ]
+    },
+    "01-01-05": {
+      "concept": {
+        "oneLine": "把全部版本约束当约束满足问题，用回溯找可行解，无解就让安装整体失败",
+        "points": [
+          "解析器把直接依赖与传递依赖的版本区间合并成一个约束集合，逐个尝试候选版本。",
+          "候选按版本降序枚举，并过滤掉被撤回的版本与不满足 requires-python 的版本。",
+          "某个包的所有候选都与已选约束冲突时，回溯到最近的选择点换下一个候选。",
+          "无解就直接报 ResolutionImpossible 并给出冲突链，不会擅自挑一个接近的组合。"
+        ],
+        "terms": [
+          { "name": "依赖解析", "def": "为所有待装包挑一组同时满足全部版本约束的版本。" },
+          { "name": "版本说明符", "def": "如 >=1.2,<2.0 的区间写法，逗号表示条件同时成立。" },
+          { "name": "回溯", "def": "某个候选导致后续无解时，退回上一层换下一个候选再试。" },
+          { "name": "冲突链", "def": "报错里从直接依赖一路展开到两个相互矛盾约束的来源。" }
+        ]
+      },
+      "principle": {
+        "body": "pip 现在的解析器把安装看成一个约束满足问题。它先收集所有待装包，从索引取候选版本列表，按版本降序并过滤掉被撤回的、以及不满足 requires-python 的项；选定一个版本后，把该版本的依赖约束加入待满足集合，继续往下选；若某个包的所有候选都与已选约束冲突，就回溯到最近的选择点换一个候选重来。整个过程是深度优先加约束传播，不保证全局最优，只保证找到一组自洽的解。\n\n代价是组合爆炸。候选多、约束松时回溯次数会显著上升，命令行长时间停在解析阶段是常见现象。缓解手段有两条：已安装且满足约束的版本优先复用，以及按固定偏好顺序枚举候选，让常见情形快速收敛。\n\n动因是让无解在安装期暴露。旧实现按顺序装、遇到冲突就覆盖或忽略，结果是环境里同时存在互斥的版本需求，直到运行到某条代码路径才崩。显式失败把问题前移，代价是解析时间上升，并要求使用者学会读冲突链：报错会从直接依赖展开到两个矛盾的约束来源，说明是谁要求了什么版本，读不懂就只能反复重装。\n\n约束在于可行解不等于想要的解。约束写得松、只给下界时，解析器每次都挑当时最新的可行组合，上游发新版，同一条命令在不同日期装出不同环境。所以声明与锁定必须分开：声明写可接受范围，锁文件固定实际版本与哈希。解析器也只保证声明自洽，不保证 C 扩展的 ABI 兼容，不解决同一包被不同可选依赖组拉入时的需求冲突，遇到只能失败。\n\n可验证的结论：pip install --dry-run 能在不落盘的情况下打印将要安装的版本；pip check 会列出已装包中不满足声明的项；在已装 2.x 的环境里执行带 urllib3<2 约束的安装，能看到卸载旧版再装回退版本的过程。",
+        "source": null,
+        "pitfalls": [
+          "requirements.txt 全用 >= 不设上限，半年后重装拿到新的主版本，API 变更让服务在启动时就崩。",
+          "在已经装满全局包的环境里装新包，已安装版本会参与约束，明明存在可行组合却报无解。",
+          "只读报错最后一行 ResolutionImpossible，不看冲突链，反复重装也定位不到是谁锁死了版本。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-01-05-o1",
+          "q": "pip 的依赖解析与按顺序逐个安装相比，本质区别在哪？",
+          "options": [
+            "解析器会并发下载所有候选版本，再挑下载最快的一个",
+            "解析器把全部约束当成一个求解问题，用回溯找一组同时满足的版本",
+            "解析器只检查直接依赖，传递依赖一律装最新版",
+            "解析器在冲突时自动选择版本号最高的包，忽略低版本约束"
+          ],
+          "answer": 1,
+          "explain": "A 把下载调度当成了求解策略；C 与实际相反，传递依赖同样进约束集；D 描述的是旧版粗暴覆盖的行为。B 说清了约束集合与回溯求解这两个核心。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-01-05-o2",
+          "q": "无解时 pip 抛错终止，而不是挑一个接近的组合装上，这样设计的理由是什么？",
+          "options": [
+            "无解意味着装完必有声明被违反，静默降级会把问题推迟到运行期",
+            "因为索引里缺少元数据，无法计算接近程度",
+            "因为 pip 必须在安装前完成全部下载，冲突会导致下载失败",
+            "因为旧版本 pip 也是这么做的，属于历史遗留"
+          ],
+          "answer": 0,
+          "explain": "B 把元数据缺失当成原因，真实索引通常带完整依赖信息；C 混淆了下载与求解的顺序；D 用历史惯性解释设计意图，说不通。A 指出了显式失败的工程价值：让问题在安装期暴露。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-01-05-o3",
+          "q": "requirements.txt 只写 requests>=2.0，半年后在新机器重装，代码因 API 变更崩溃，根本原因是？",
+          "options": [
+            "pip 缓存过期，装到了损坏的 wheel",
+            "约束只给了下界，解析器每次都挑当时最新的可行版本",
+            "requests 的主版本号不参与解析，pip 只比较次版本",
+            "新机器的 Python 版本更高，导致所有包被强制升级"
+          ],
+          "answer": 1,
+          "explain": "A 把确定性问题归因于缓存，缓存不会改变版本选择；C 编造了版本号比较规则；D 说反了，Python 版本只做候选过滤，不会强制升级。B 指出无上界约束导致结果随时间漂移。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-01-05-o4",
+          "q": "环境里已装 urllib3 2.2.0，此时执行 pip install 'urllib3<2' 会发生什么？",
+          "options": [
+            "直接报错，因为已安装版本不满足约束",
+            "跳过安装并提示约束已被忽略",
+            "卸载 2.2.0，安装最新的 1.x 版本并打印版本变更",
+            "同时保留两个版本，按导入顺序选用"
+          ],
+          "answer": 2,
+          "explain": "A 与 pip 的行为相反，它会主动调整已装包；B 把已装即满足的规则套错了方向；D 编造了多版本共存机制，站点目录里同名包只能存在一个。C 正确：解析器把已装版本纳入约束后重新安装。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-01-05-o5",
+          "q": "一个长期维护的服务，依赖数量中等，团队要求每次部署装到的包完全一致，最合适的做法是？",
+          "options": [
+            "只维护 requirements.txt，全部写 >= 下界",
+            "只维护一份冻结输出，手工保持更新",
+            "不写依赖文件，靠部署镜像里已有的包",
+            "声明直接依赖并生成带精确版本与哈希的锁文件，安装时按锁复现"
+          ],
+          "answer": 3,
+          "explain": "A 让传递依赖随上游漂移，无法复现；B 把直接与传递依赖混在一张表里，无法分辨该升级谁；C 等于放弃声明，换机器即失效。D 把声明与锁定分开，兼顾可维护与可复现。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-01-05-s1",
+          "task": "写脚本 resolve_demo.py：用一个内存索引模拟包仓库，解析 requirements 文本，标出缺少上界的声明，再用深度优先加回溯求出一组可行版本，并统计尝试次数。",
+          "scaffold": "'''在内存索引上做依赖解析。'''\n\nOPS = ('>=', '<=', '==', '>', '<')\n\nINDEX = {\n    'app': {\n        '1.0.0': [('lib', '>=1.0'), ('cli', '>=0.5')],\n        '0.9.0': [('lib', '>=0.8'), ('cli', '>=0.4')],\n    },\n    'lib': {'2.0.0': [('core', '>=2.0')], '1.1.0': [('core', '>=1.0')], '1.0.0': [('core', '>=1.0')]},\n    'cli': {'0.9.0': [('core', '<2.0')], '0.5.0': [('core', '<2.0')]},\n    'core': {'2.0.0': [], '1.2.0': [], '1.0.0': []},\n}\n\nREQUIREMENTS = 'app>=0.9\\ncore>=1.0\\n'\n\n\ndef matches(version, spec):\n    '''判断版本是否满足逗号分隔的说明符。'''\n    # 在这里实现比较\n    raise NotImplementedError\n\n\ndef candidates(name, specs):\n    '''按版本降序返回满足全部约束的候选。'''\n    # 在这里过滤并排序\n    raise NotImplementedError\n\n\ndef resolve(pending, chosen):\n    '''返回可行解字典，无解返回 None。'''\n    # 在这里写回溯\n    raise NotImplementedError\n\n\ndef main():\n    print(resolve({'app': ['>=0.9'], 'core': ['>=1.0']}, {}))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "'''在内存索引上用回溯做依赖解析，并检查声明是否留下版本漂移的缺口。'''\n\nfrom __future__ import annotations\n\nOPS = ('>=', '<=', '==', '>', '<')\n\nINDEX: dict[str, dict[str, list[tuple[str, str]]]] = {\n    'app': {\n        '1.0.0': [('lib', '>=1.0'), ('cli', '>=0.5')],\n        '0.9.0': [('lib', '>=0.8'), ('cli', '>=0.4')],\n    },\n    'lib': {\n        '2.0.0': [('core', '>=2.0')],\n        '1.1.0': [('core', '>=1.0')],\n        '1.0.0': [('core', '>=1.0')],\n        '0.8.0': [('core', '>=0.9')],\n    },\n    'cli': {\n        '0.9.0': [('core', '<2.0')],\n        '0.5.0': [('core', '<2.0')],\n        '0.4.0': [('core', '<1.5')],\n    },\n    'core': {'2.0.0': [], '1.2.0': [], '1.0.0': [], '0.9.0': []},\n}\n\nREQUIREMENTS = '''\n# 直接依赖，只写了下界\napp>=0.9\ncore>=1.0\n'''\n\n\ndef parse_version(text: str) -> tuple[int, ...]:\n    parts = text.split('.')\n    return tuple(int(''.join(ch for ch in part if ch.isdigit()) or 0) for part in parts)\n\n\ndef matches(version: str, spec: str) -> bool:\n    current = parse_version(version)\n    for clause in spec.split(','):\n        clause = clause.strip()\n        for op in OPS:\n            if clause.startswith(op):\n                target = parse_version(clause[len(op):])\n                if op == '==' and current != target:\n                    return False\n                if op == '>=' and current < target:\n                    return False\n                if op == '<=' and current > target:\n                    return False\n                if op == '>' and current <= target:\n                    return False\n                if op == '<' and current >= target:\n                    return False\n                break\n    return True\n\n\ndef parse_requirements(text: str) -> dict[str, str]:\n    specs: dict[str, str] = {}\n    for raw in text.splitlines():\n        line = raw.strip()\n        if not line or line.startswith('#'):\n            continue\n        for op in OPS:\n            if op in line:\n                name, _, rest = line.partition(op)\n                specs[name.strip()] = op + rest.strip()\n                break\n        else:\n            specs[line] = ''\n    return specs\n\n\ndef lacks_upper_bound(spec: str) -> bool:\n    return '<' not in spec and '==' not in spec\n\n\nclass Resolver:\n    def __init__(self, index: dict[str, dict[str, list[tuple[str, str]]]]) -> None:\n        self.index = index\n        self.attempts = 0\n\n    def candidates(self, name: str, specs: list[str]) -> list[str]:\n        versions = self.index.get(name, {})\n        usable = [v for v in versions if all(matches(v, s) for s in specs)]\n        return sorted(usable, key=parse_version, reverse=True)\n\n    def resolve(\n        self,\n        pending: dict[str, list[str]],\n        chosen: dict[str, str],\n    ) -> dict[str, str] | None:\n        pending = {n: list(s) for n, s in pending.items() if n not in chosen}\n        if not pending:\n            return dict(chosen)\n\n        name = min(pending, key=lambda n: len(self.candidates(n, pending[n])))\n        for version in self.candidates(name, pending[name]):\n            self.attempts += 1\n            next_pending = {n: list(s) for n, s in pending.items() if n != name}\n            for dep_name, dep_spec in self.index[name][version]:\n                next_pending.setdefault(dep_name, []).append(dep_spec)\n            next_chosen = dict(chosen)\n            next_chosen[name] = version\n            broken = [\n                n\n                for n, v in next_chosen.items()\n                if n in next_pending and not all(matches(v, s) for s in next_pending[n])\n            ]\n            if broken:\n                continue\n            solved = self.resolve(next_pending, next_chosen)\n            if solved is not None:\n                return solved\n        return None\n\n    def solve(self, direct: dict[str, str]) -> dict[str, str] | None:\n        self.attempts = 0\n        return self.resolve({n: [s] for n, s in direct.items()}, {})\n\n\ndef main() -> None:\n    direct = parse_requirements(REQUIREMENTS)\n    print('解析出的直接依赖:')\n    for name, spec in direct.items():\n        shown = spec or '任意版本'\n        gap = '（缺上界，会随上游漂移）' if lacks_upper_bound(spec) else ''\n        print(f'  {name} {shown}{gap}')\n\n    resolver = Resolver(INDEX)\n    solution = resolver.solve(direct)\n    print('')\n    print('求解结果:')\n    if solution is None:\n        print('  无可行解，解析器会以 ResolutionImpossible 结束')\n    else:\n        for name in sorted(solution):\n            print(f'  {name}=={solution[name]}')\n    print('')\n    print(f'共尝试候选 {resolver.attempts} 次（含回溯）')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说明为什么先选候选最少的包可以减少无谓回溯",
+            "能否指出 lib 2.0.0 被跳过的原因，并解释这次跳过属于哪一步约束传播",
+            "能否把 matches 的逗号分隔逻辑扩展到三条件区间而结果不变",
+            "能否说清可复现安装为什么需要锁文件，而单靠声明无法做到"
+          ],
+          "hints": [
+            "先把版本切成整数元组再比较，字符串比较会把 1.10.0 判成小于 1.9.0。",
+            "递归进入下一层前，先检查新加入的约束是否会打破已选版本。",
+            "统计尝试次数能看出回溯规模，把候选顺序改一下再看次数如何变化。"
+          ]
+        }
+      ]
+    },
+    "01-01-06": {
+      "concept": {
+        "oneLine": "用锁文件固化整棵依赖树，把解析结果与安装动作分开，构建仍交回后端",
+        "points": [
+          "工作流拆成解析、锁定、同步三段，同步阶段只按锁文件安装，不再求解版本。",
+          "解析器换成编译实现并并行读取候选，解析耗时不再随包数线性膨胀。",
+          "全局缓存配合硬链接，同一份 wheel 不必为每个环境重复解压。",
+          "构建仍走 PEP 517：后端是 setuptools 时照样要建隔离环境调用它。"
+        ],
+        "terms": [
+          { "name": "锁文件", "def": "记录整棵依赖树的精确版本、来源与环境标记，用于复现安装。" },
+          { "name": "通用锁", "def": "同时覆盖多个平台与 Python 版本分支的解，锁内带环境标记。" },
+          { "name": "硬链接缓存", "def": "全局缓存里的文件被链接进环境，避免重复解压同一份 wheel。" }
+        ]
+      },
+      "principle": {
+        "body": "uv、poetry 这类工具把工作拆成三段：解析、锁定、同步。解析阶段读 pyproject 的依赖声明，产出整棵依赖树的解；锁定阶段把每个包的版本、来源、哈希与环境标记写进锁文件；同步阶段不再解析，只把锁里列出的发行版取来装进环境。三段分开之后，安装速度与声明复杂度脱钩，环境是否一致只取决于锁文件。\n\n机制上还有两处加速。解析器用编译语言实现，候选获取与元数据读取并行进行，解析耗时不会随包数线性膨胀；安装阶段维护一个全局缓存目录，把缓存里的文件硬链接进项目环境的站点目录，同一份 wheel 不必为每个环境重复解压。这两点共同把安装从分钟级压到秒级，但它们都不改变依赖解本身。\n\n动因是 pip 的设计目标为装一个包，没有项目概念，因此没有锁、没有环境同步，也无法从环境反推声明。工程上需要的是一条从声明到环境的可复现映射：锁文件把解析结果固化，让持续集成与本地装出同一组版本，wheel 哈希一致时甚至字节内容相同。\n\n约束有两处容易被忽略。构建环节没有被替换：pyproject 的 build-backend 仍按 PEP 517 被调用，后端是 setuptools 就仍要创建一个隔离构建环境跑它，速度优势只体现在依赖解析与下载安装上。锁文件也不是跨工具标准：不同工具的锁互不识别，换工具必须重新解析一次，此时若声明写得松，新锁与旧锁可能差出多个主版本。\n\n锁与声明的一致性由工具检查：改了 pyproject 却没重新锁，同步命令会报锁文件过期；带冻结语义的参数更是直接拒绝执行，这是为了防止本地用新版本、持续集成装旧版本的分叉。可验证的结论：断网执行同步应成功，全部命中缓存；改一行声明但不重新锁，同步应报锁文件过期；把锁里的版本与环境里已装列表对比，应逐条一致。",
+        "source": null,
+        "pitfalls": [
+          "换用新工具后直接拿旧声明重新求解，声明粒度从精确版本变成区间，锁出与原来不同的依赖树。",
+          "改了 pyproject 的依赖但没有重新锁，持续集成用冻结模式安装，装上的还是旧版本，本地与线上分叉。",
+          "以为换了更快的工具构建也会变快，后端仍是 setuptools 时构建阶段的开销一点没少。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-01-06-o1",
+          "q": "uv 与 poetry 的锁文件，同 pip 的 requirements.txt 最本质的差异是什么？",
+          "options": [
+            "锁文件是二进制格式，无法被人工阅读",
+            "锁文件记录整棵依赖树的精确版本与来源哈希，安装阶段不再重新解析",
+            "锁文件只记录直接依赖，传递依赖由安装时决定",
+            "锁文件只能在创建它的那台机器上使用"
+          ],
+          "answer": 1,
+          "explain": "A 说错了格式，两者都是可读文本；C 与事实相反，锁文件的价值正是覆盖传递依赖；D 编造了机器绑定，锁文件随仓库分发。B 指出了冻结解析结果这一核心差异。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-01-06-o2",
+          "q": "同步命令在断网环境下仍能完成安装，主要依赖什么？",
+          "options": [
+            "它跳过安装步骤，只做环境校验",
+            "它把 wheel 内嵌在可执行文件里，自带全部包",
+            "它按锁文件从全局缓存取已下载的发行版，链接进项目环境",
+            "它在断网时回退到系统站点目录里的同名包"
+          ],
+          "answer": 2,
+          "explain": "A 把同步当成了检查，环境里确实会生成文件；B 夸大其词，缓存来自之前的下载而非内嵌；D 编造了回退路径，工具不会去借系统包。C 描述了锁文件加全局缓存的实际链路。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-01-06-o3",
+          "q": "团队从一种工具迁到另一种，直接拿旧声明生成新锁，结果依赖树差了好几个主版本，最可能的原因是？",
+          "options": [
+            "旧声明的依赖写成区间，重新解析时才选中新的可行版本",
+            "新工具不支持旧的依赖写法，把版本约束全部忽略",
+            "新工具强制把所有包升级到最新，无法保留旧版本",
+            "旧锁文件被新工具读取后格式转换出错"
+          ],
+          "answer": 0,
+          "explain": "B 与事实不符，区间写法是标准说明符；C 编造了强制升级行为，锁文件正是用来固定版本的；D 的因果站不住，旧锁不参与新解析。A 指出声明粒度决定重新解析的结果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-01-06-o4",
+          "q": "pyproject 里某依赖从 1.4.0 改成 1.5.0，但没有重新生成锁文件，随后用冻结语义执行同步，结果是？",
+          "options": [
+            "自动按新声明重新解析并安装 1.5.0",
+            "报错，提示锁文件与项目声明不一致，需要重新锁",
+            "静默安装锁文件里的 1.4.0，不提示任何差异",
+            "卸载该依赖，等待下次运行再装"
+          ],
+          "answer": 1,
+          "explain": "A 与冻结语义相反，该参数就是禁止重新解析；C 忽略了工具的一致性检查，实际会拒绝执行；D 编造了卸载行为。B 正确：冻结要求锁与声明一致，否则直接失败。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-01-06-o5",
+          "q": "一个只在本机跑的小脚本项目，依赖三个纯 Python 包，只有作者一人维护，是否值得引入锁文件工具？",
+          "options": [
+            "必须引入，否则无法保证依赖可复现",
+            "完全不需要，用虚拟环境加固定版本就够，工具越少越好",
+            "用锁文件可以替代虚拟环境，不必再建环境",
+            "视情况：单人短周期项目用环境加固定版本即可，多人协作或需跨平台复现时再上锁文件"
+          ],
+          "answer": 3,
+          "explain": "A 把可复现绝对化，给三个包的项目加锁收益很小；B 过于绝对，协作或跨平台场景确实需要；C 混淆了锁定与隔离，锁文件不能替代站点目录隔离。D 按项目规模与协作面给条件判断。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-01-06-s1",
+          "task": "写脚本 compare_locks.py：把两种工具的锁文件内容解析成统一的名字到版本映射，输出同名包的版本变化、只在一侧出现的包，并按声明检查新锁是否仍然满足约束。",
+          "scaffold": "'''比对两种锁文件，找出迁移时的版本漂移。'''\n\nimport json\n\nDECLARED = {'click': '>=8.1,<9', 'rich': '>=13,<15'}\n\n\ndef from_poetry(raw):\n    '''把第一种锁格式归一化成名字到版本的映射。'''\n    # 在这里读对应的键\n    raise NotImplementedError\n\n\ndef from_uv(raw):\n    '''把第二种锁格式归一化成名字到版本的映射。'''\n    # 在这里读对应的键\n    raise NotImplementedError\n\n\ndef satisfies(version, spec):\n    '''判断版本是否满足逗号分隔的说明符。'''\n    # 在这里实现比较\n    raise NotImplementedError\n\n\ndef main():\n    print(DECLARED)\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "'''把两种锁文件格式归一化后比对，找出迁移时的版本漂移。'''\n\nimport json\n\nDECLARED = {\n    'click': '>=8.1,<9',\n    'rich': '>=13,<15',\n    'markdown-it-py': '>=2,<4',\n    'rich-text': '>=1',\n}\n\nPOETRY_RAW = json.dumps({\n    'package': [\n        {'name': 'attrs', 'version': '23.2.0'},\n        {'name': 'click', 'version': '8.1.7'},\n        {'name': 'rich', 'version': '13.7.0'},\n    ]\n}, indent=2)\n\nUV_RAW = json.dumps({\n    'version': 1,\n    'packages': [\n        {'name': 'attrs', 'version': '25.1.0'},\n        {'name': 'click', 'version': '8.1.7'},\n        {'name': 'rich', 'version': '14.0.0'},\n        {'name': 'markdown-it-py', 'version': '3.0.0'},\n    ]\n}, indent=2)\n\n\ndef parse_version(text: str) -> tuple[int, ...]:\n    parts = text.split('.')\n    return tuple(int(''.join(ch for ch in part if ch.isdigit()) or 0) for part in parts)\n\n\ndef satisfies(version: str, spec: str) -> bool:\n    current = parse_version(version)\n    for clause in spec.split(','):\n        clause = clause.strip()\n        for op in ('>=', '<=', '==', '>', '<'):\n            if clause.startswith(op):\n                target = parse_version(clause[len(op):])\n                if op == '>=' and current < target:\n                    return False\n                if op == '<=' and current > target:\n                    return False\n                if op == '==' and current != target:\n                    return False\n                if op == '>' and current <= target:\n                    return False\n                if op == '<' and current >= target:\n                    return False\n                break\n    return True\n\n\ndef from_poetry(raw: str) -> dict[str, str]:\n    doc = json.loads(raw)\n    return {item['name']: item['version'] for item in doc.get('package', [])}\n\n\ndef from_uv(raw: str) -> dict[str, str]:\n    doc = json.loads(raw)\n    return {item['name']: item['version'] for item in doc.get('packages', [])}\n\n\ndef main() -> None:\n    old = from_poetry(POETRY_RAW)\n    new = from_uv(UV_RAW)\n    print(f'旧锁条目 {len(old)} 个，新锁条目 {len(new)} 个')\n\n    print('')\n    print('同名包版本变化:')\n    changed = [n for n in sorted(set(old) & set(new)) if old[n] != new[n]]\n    for name in changed:\n        print(f'  {name}: {old[name]} -> {new[name]}')\n    if not changed:\n        print('  无')\n\n    print('')\n    print('只在一侧出现的包:')\n    print('  仅旧锁 :', sorted(set(old) - set(new)))\n    print('  仅新锁 :', sorted(set(new) - set(old)))\n\n    print('')\n    print('按声明检查新锁的合规性:')\n    for name, spec in DECLARED.items():\n        version = new.get(name)\n        if version is None:\n            print(f'  {name}: 锁中缺失，声明为 {spec}')\n        else:\n            state = '满足' if satisfies(version, spec) else '超出范围'\n            print(f'  {name}: {version} 对 {spec} {state}')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否把两种锁格式的差异收敛到两个解析函数里，比对逻辑只写一遍",
+            "能否解释为什么只比对版本号不足以证明环境一致，还要看来源与哈希",
+            "能否指出冻结语义与重新解析在什么场景下各自合适",
+            "能否说出构建阶段为什么不会因为换工具而变快"
+          ],
+          "hints": [
+            "先看两份数据的顶层键名不同，归一化就是把它们各自投影成同一张表。",
+            "真正的锁文件从磁盘读入，这里用序列化代替文件读取，便于单文件跑通。",
+            "比对结果要能回答三个问题：谁变了、谁只在一边、变完是否还符合声明。"
+          ]
+        }
+      ]
+    }
+  }
+}

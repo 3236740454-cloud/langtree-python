@@ -1,0 +1,755 @@
+{
+  "topicId": "04-03",
+  "leaves": {
+    "04-03-01": {
+      "concept": {
+        "oneLine": "C3 把继承图压成一条没有重复的线性序，属性查找沿着它一路向右",
+        "points": [
+          "MRO 在类创建时算好并存进 __mro__ 元组，实例的属性查找就按这个元组的顺序逐项尝试",
+          "C3 的合并规则是：子类排在父类之前，每个父类的相对顺序不被重排，出现矛盾就拒绝建类",
+          "super() 不带参数时靠编译器注入的 __class__ 单元格定位，语义是「在 MRO 里从我后面继续找」",
+          "菱形继承里每一层都用 super 接力，共同祖先的方法只执行一次；任何一层手写 Parent.method(self) 就会破功",
+          "super 调的是 MRO 上的下一个类而不是「父类」，同一份代码在不同子类里可能落到完全不同的实现"
+        ],
+        "terms": [
+          {
+            "name": "MRO",
+            "def": "方法解析顺序，一个类在创建时由 C3 算出的、去重后的线性父类序列"
+          },
+          {
+            "name": "C3 线性化",
+            "def": "合并各父类的 MRO 与本类直接父类列表，保持局部优先序且不破坏任一父类的相对次序"
+          },
+          {
+            "name": "协作式继承",
+            "def": "每一层只完成自己那段逻辑并调用 super()，把剩下的工作交给 MRO 上的下一项"
+          },
+          {
+            "name": "__class__ 单元格",
+            "def": "编译器为含 super() 的方法隐式引入的闭包变量，零参 super 靠它确定起始类"
+          }
+        ]
+      },
+      "principle": {
+        "body": "CPython 在类对象创建时就把 MRO 固化进 __mro__ 元组，此后属性查找只沿它扫一遍。算法是 C3：把本类直接父类列表与各父类的 MRO 依次合并，每轮挑一个不在任何待合并序列尾部出现的头元素移出，直到清空；挑不出来说明继承图矛盾，建类当场抛 TypeError。\n\n查找路径因此确定：拿到实例先看类型，沿 __mro__ 逐项检查每个类的 __dict__，首个命中即返回。super() 是记录起始类与实例的代理对象，访问属性时从 MRO 中起始类之后继续扫，不是「父类」。零参形式依赖编译器注入的 __class__ 闭包单元格，只能用于类体内的方法，搬到模块级函数会抛 RuntimeError。\n\n这套设计换掉了更早的深度优先、从左到右遍历。DFS 在菱形上会两次走到共同祖先，也无法保证子类方法先于父类这条单调性被各条路径一致遵守。C3 用更强约束换来三件事：每个类只出现一次、子类永远在父类之前、各父类的相对顺序不被重排。代价是表达力收窄，X(A, B) 与 Y(B, A) 同时出现在继承图里必然有一个顺序要放弃，冲突以 TypeError 在建类阶段暴露。\n\n菱形去重靠接力而非算法兜底。B、C 都写 super().__init__()，D 只调一次 super()，A 就只初始化一次；任何一层改成 A.__init__(self)，A 执行两次。可验证判据：菱形的 D 类算上 object 共 4 项 __mro__；三层各打一条 print，接力版本每条一次，手写版本基类两次。",
+        "source": null,
+        "pitfalls": [
+          "在子类里手写 Parent.__init__(self) 而不是 super()，菱形结构下共同祖先被执行两次，状态被后者覆盖",
+          "以为 super() 一定调用父类，多继承里它落到 MRO 上的无关类，初始化参数对不上直接 TypeError",
+          "把零参 super() 复制到模块级函数或静态方法里，缺少 __class__ 单元格，运行时抛 RuntimeError",
+          "靠调换基类的书写顺序来「修」继承问题，遇到真正的一致性问题只会得到 TypeError，冲突在继承图设计上"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-03-01-o1",
+          "q": "关于 super() 的实际语义，下列描述最准确的是哪一项？",
+          "options": [
+            "它返回父类的实例，供子类直接复用那份状态",
+            "它在实例的 MRO 上，从起始类之后继续查找属性",
+            "它等价于把当前类的所有父类按书写顺序逐个调用",
+            "它只在单继承下有效，多继承时会退化成父类调用"
+          ],
+          "answer": 1,
+          "explain": "A 把 super 当成父类实例，它返回的是绑定过的代理对象而不是实例；C 描述的正是深度优先逐个调用，恰是 C3 要避免的形态；D 说反了，多继承下 super 才是必需的接力工具。B 指出它在 MRO 上顺延查找，这才是准确语义。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-03-01-o2",
+          "q": "C3 线性化相比旧的深度优先遍历，额外保证了哪一条性质？",
+          "options": [
+            "子类在序列中总排在父类之前，且每个类只出现一次",
+            "父类的方法总比子类的方法先被调用",
+            "所有父类的属性会被复制合并到子类的字典里",
+            "同名方法会按继承书写顺序全部执行一遍"
+          ],
+          "answer": 0,
+          "explain": "B 把顺序说反了，子类覆盖父类正是继承的用途；C 混淆了查找与复制，MRO 只决定查找顺序，从不搬运属性；D 描述的是手动链式调用，与解析顺序无关。A 才是 C3 相对 DFS 的核心增益：去重加单调性。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-03-01-o3",
+          "q": "菱形继承里 A 是共同祖先，B、C 都继承 A，D 继承 B 和 C。若 D 的 __init__ 里依次写 B.__init__(self) 与 C.__init__(self)，而 B、C 各自调用 A.__init__(self)，执行 D() 后 A 的初始化情况是？",
+          "options": [
+            "A 的初始化执行一次，MRO 会自动去掉重复",
+            "抛 TypeError，重复初始化不被允许",
+            "A 的初始化执行两次，后一次覆盖前一次写入的状态",
+            "A 的初始化一次也不执行，被 C3 直接跳过"
+          ],
+          "answer": 2,
+          "explain": "A 把去重当成自动行为，去重来自 super 接力而不是算法本身；B 的 TypeError 只在继承图无法线性化时出现，这里四类顺序合法；D 方向相反，显式写出的调用一定会执行。C 才对：B、C 各调一次 A.__init__，后写者覆盖前者。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-03-01-o4",
+          "q": "下面代码打印出什么？\nclass A:\n    def hello(self):\n        return ['A']\n\nclass B(A):\n    def hello(self):\n        return ['B'] + super().hello()\n\nclass C(A):\n    def hello(self):\n        return ['C'] + super().hello()\n\nclass D(B, C):\n    def hello(self):\n        return ['D'] + super().hello()\n\nprint(D().hello())",
+          "options": [
+            "['D', 'B', 'A', 'C']",
+            "['D', 'C', 'B', 'A']",
+            "['D', 'A']",
+            "['D', 'B', 'C', 'A']"
+          ],
+          "answer": 3,
+          "explain": "A 在 B 之后直接跳回 A，忽略了 C3 把 C 排在 A 之前；B 把 C 与 B 的次序调换，违反子类先于父类；C 漏掉中间层，super 只顺延一位，不会跳过尚未执行的类。D 符合 D→B→C→A 的 MRO 顺序。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-03-01-o5",
+          "q": "一个基类已经规定「父类逻辑必须在子类逻辑之后执行」，现在要用多继承组合日志与缓存两段正交逻辑。下面哪种组织方式最稳？",
+          "options": [
+            "两个逻辑都写成继承该基类的子类，并各自显式调用 Base.__init__",
+            "两个逻辑写成不继承基类的 Mixin，各自重写目标方法并调用 super()，由业务类决定组合",
+            "业务类自己写全部逻辑，不引入任何额外类以规避顺序问题",
+            "用装饰器包裹基类的方法，在装饰器里依次插入两段逻辑"
+          ],
+          "answer": 1,
+          "explain": "A 让逻辑类显式调用 Base.__init__，菱形下基类初始化必然重复，且逻辑类被迫承担基类契约；C 把正交逻辑硬塞进业务类，两段功能都无法独立复用；D 用装饰器改写的是单个方法，组合顺序由包装层私自决定，绕开了 MRO。B 让 Mixin 只贡献方法、由 super 接力决定顺序。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-03-01-s1",
+          "task": "用两种方式实现同一个菱形初始化：第一种每层都用 super 接力，第二种在 D 里显式调用 B、C 而 B、C 直接调 Base。记录每次初始化的轨迹，断言接力版本里共同基类只初始化一次、显式版本里被初始化两次且前一层痕迹被覆盖。",
+          "scaffold": "class Base:\n    def __init__(self) -> None:\n        self.trace = ['Base']\n\n\nclass Left(Base):\n    def __init__(self) -> None:\n        # 用 super 接力，先调父层再补自己的痕迹\n        ...\n\n\nclass Right(Base):\n    def __init__(self) -> None:\n        ...\n\n\nclass Diamond(Left, Right):\n    def __init__(self) -> None:\n        ...\n\n\nclass BadLeft(Base):\n    def __init__(self) -> None:\n        ...\n\n\nclass BadRight(Base):\n    def __init__(self) -> None:\n        ...\n\n\nclass BadDiamond(BadLeft, BadRight):\n    def __init__(self) -> None:\n        ...\n",
+          "solution": "CALLS = []\n\n\nclass Base:\n    def __init__(self) -> None:\n        # 类外可见的调用记录，赋值 trace 会掩盖重复执行\n        CALLS.append(type(self).__name__)\n        self.trace = ['Base']\n\n\nclass Left(Base):\n    def __init__(self) -> None:\n        super().__init__()\n        self.trace.append('Left')\n\n\nclass Right(Base):\n    def __init__(self) -> None:\n        super().__init__()\n        self.trace.append('Right')\n\n\nclass Diamond(Left, Right):\n    def __init__(self) -> None:\n        super().__init__()\n        self.trace.append('Diamond')\n\n\nclass BadLeft(Base):\n    def __init__(self) -> None:\n        Base.__init__(self)\n        self.trace.append('Left')\n\n\nclass BadRight(Base):\n    def __init__(self) -> None:\n        Base.__init__(self)\n        self.trace.append('Right')\n\n\nclass BadDiamond(BadLeft, BadRight):\n    def __init__(self) -> None:\n        BadLeft.__init__(self)\n        BadRight.__init__(self)\n        self.trace.append('BadDiamond')\n\n\ndef main() -> None:\n    CALLS.clear()\n    good = Diamond()\n    assert CALLS == ['Diamond'], CALLS\n    assert good.trace == ['Base', 'Right', 'Left', 'Diamond']\n    assert [cls.__name__ for cls in Diamond.__mro__] == [\n        'Diamond',\n        'Left',\n        'Right',\n        'Base',\n        'object',\n    ]\n\n    CALLS.clear()\n    bad = BadDiamond()\n    assert CALLS == ['BadDiamond', 'BadDiamond'], CALLS\n    assert bad.trace == ['Base', 'Right', 'BadDiamond']\n    assert 'Left' not in bad.trace\n\n    print('good:', good.trace)\n    print('bad :', bad.trace)\n    print('base calls:', len(CALLS))\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清接力版本里 Base 只执行一次的原因，并指出是哪一行调用完成接力",
+            "Diamond 的轨迹是否恰好是 Base、Right、Left、Diamond 这个逆序压栈结果",
+            "BadDiamond 的轨迹里 Left 是否缺席，能否解释它被 BadRight 里那次 Base.__init__ 重置掉了",
+            "能否用 Diamond.__mro__ 的打印结果解释为什么 Right 先于 Left 执行"
+          ],
+          "hints": [
+            "先把 super() 读成「MRO 上当前类的后一项」，而不是「父类」，再手推一次执行顺序",
+            "想一想 self.trace = ['Base'] 是赋值而不是 append，重复执行会怎样影响已有痕迹"
+          ]
+        }
+      ]
+    },
+    "04-03-02": {
+      "concept": {
+        "oneLine": "一条路查族谱，一条路查对象有没有那几件本事；前者靠继承，后者靠成员",
+        "points": [
+          "ABC 用继承建立名义子类型：不继承就过不了 isinstance，哪怕方法一个不差",
+          "Protocol 用结构化子类型：方法名与签名对得上就算符合，完全不要求继承关系",
+          "ABC 用 abstractmethod 把「没写完」提前到实例化时报错，Protocol 在运行期不做任何拦截",
+          "runtime_checkable 只允许 isinstance 检查成员是否存在，不校验参数个数与返回类型",
+          "ABC 可以用 register 把第三方类型挂成虚拟子类，只影响 isinstance 判定，不带去任何实现"
+        ],
+        "terms": [
+          {
+            "name": "抽象基类",
+            "def": "用 abc.ABC 声明、含 abstractmethod 的类，抽象方法未实现完的子类无法实例化"
+          },
+          {
+            "name": "结构化子类型",
+            "def": "兼容性由成员集合决定而不看继承关系，Protocol 是它在类型系统里的表达"
+          },
+          {
+            "name": "runtime_checkable",
+            "def": "允许对 Protocol 使用 isinstance 的装饰器，只检查成员是否存在，不检查签名"
+          },
+          {
+            "name": "虚拟子类",
+            "def": "通过 register 挂进 ABC 的类型，isinstance 认它，但不会继承到任何实现"
+          }
+        ]
+      },
+      "principle": {
+        "body": "名义与结构化的差别在判断依据：前者查族谱，后者查成员。ABC 走前者，类体里用 @abstractmethod 标记的方法被登记进 __abstractmethods__，ABCMeta 在实例化时读这个集合，非空就抛 TypeError，把还没写完的状态提前到构造那一刻。\n\nProtocol 走后者，主战场在静态检查期：检查器读它声明的方法签名，逐个比对传入类型的成员，签得上就算兼容。运行期的落差常被忽视：@runtime_checkable 只允许 isinstance，实现上是逐个查成员是否存在，方法收几个参数、返回什么类型一概不看。\n\n同时提供两套是因为代价不同。ABC 侵入性强：第三方类想被当成你的类型，必须改基类列表，或由你调 register 挂进族谱。Protocol 零侵入，适合描述框架只要求你会 read 和 close 这类外部契约。反过来 ABC 能携带实现，模板方法放得进去；Protocol 只能声明，不提供代码。\n\n边界很硬。runtime_checkable 的 Protocol 上 isinstance 不校验签名，参数列表完全不同的同名方法照样通过；Protocol 含数据成员时 issubclass 直接抛 TypeError，属性没法在类对象上验证；register 只影响 isinstance 判定，虚拟子类拿不到默认实现。可验证判据：不继承 ABC 的类哪怕方法齐全，isinstance 仍是 False；Protocol 下同名方法即可通过。",
+        "source": null,
+        "pitfalls": [
+          "以为继承 ABC 就自动获得实现，抽象方法没写，实例化时才抛 TypeError，错误位置比预期晚很多",
+          "给 Protocol 加上 runtime_checkable 后当成完整校验用，签名不匹配也判通过，错误推迟到调用那一刻",
+          "对含数据成员的 runtime_checkable Protocol 调 issubclass，直接抛 TypeError，校验只能落到实例上",
+          "用 register 注册虚拟子类后以为它会继承默认方法，实际只影响 isinstance，调用仍然 AttributeError"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-03-02-o1",
+          "q": "关于抽象基类与 Protocol 所描述的类型兼容性，下列哪条区分是正确的？",
+          "options": [
+            "ABC 看继承关系，Protocol 看成员是否齐备",
+            "两者都要求显式继承，只是抽象方法的数量不同",
+            "ABC 只看成员是否齐备，Protocol 要求显式继承",
+            "两者都只在运行时检查，与静态类型检查无关"
+          ],
+          "answer": 0,
+          "explain": "B 把 Protocol 也说成必须继承，与事实正好相反；C 把两者的判据对调，查族谱的是 ABC 那一方；D 忽略了 Protocol 的主要用途在静态检查期。A 才点出名义与结构化的分野。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-03-02-o2",
+          "q": "一个继承自 ABC 的子类没有实现父类的全部 abstractmethod，这个错误会在什么时候暴露？",
+          "options": [
+            "导入模块时立即抛 SyntaxError",
+            "第一次调用那个未实现的方法时抛 AttributeError",
+            "实例化子类时抛 TypeError，因为抽象方法集合非空",
+            "永远不报错，未实现的方法被调用时返回 None"
+          ],
+          "answer": 2,
+          "explain": "A 混淆了语法错误与语义检查，缺实现不是语法问题；B 把拦截点推到调用期，实际发生得更早；D 以为抽象方法有默认返回，它连函数体都没有。C 才对：ABCMeta 在构造之前就会读 __abstractmethods__ 并拒绝。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-03-02-o3",
+          "q": "给一个声明了 read(self, size) 与 close(self) 的 Protocol 加上 @runtime_checkable，再用 isinstance 检查传入对象。下列后果判断正确的是？",
+          "options": [
+            "isinstance 会连参数个数一起校验，签名不符就被拒绝",
+            "isinstance 只检查成员是否存在，同名但参数不同的方法照样通过",
+            "不继承该 Protocol 的对象无法通过 isinstance，无论方法多齐全",
+            "runtime_checkable 会让 Protocol 在每次调用时重新校验签名"
+          ],
+          "answer": 1,
+          "explain": "A 高估了运行期能力，参数比对属于类型检查器的职责；C 把 Protocol 说成名义子类型，正是它要避免的形态；D 描述的重校验并不存在，注解不会参与调用。B 符合成员存在性检查的真实范围。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-03-02-o4",
+          "q": "下面代码打印出什么？\nfrom abc import ABC, abstractmethod\nfrom typing import Protocol, runtime_checkable\n\nclass Shape(ABC):\n    @abstractmethod\n    def area(self) -> float:\n        ...\n\nclass Rect(Shape):\n    def __init__(self, w, h):\n        self.w, self.h = w, h\n\n    def area(self) -> float:\n        return self.w * self.h\n\n@runtime_checkable\nclass HasArea(Protocol):\n    def area(self) -> float:\n        ...\n\nclass Fake:\n    def area(self, unit):\n        return 0.0\n\nprint(isinstance(Rect(2, 3), Shape), isinstance(Fake(), HasArea))",
+          "options": [
+            "True False",
+            "True True",
+            "False True",
+            "True 抛 TypeError"
+          ],
+          "answer": 1,
+          "explain": "A 以为 Protocol 会比对签名，Fake.area 多一个参数照样通过；C 误判 Rect，它继承了 Shape 也实现了 area，必然通过；D 把 runtime_checkable 想成会抛错，它只返回布尔值。B 正确：名义判定通过，结构判定也通过。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-03-02-o5",
+          "q": "你的库要接受调用方传入的任意「可关闭」对象，且不希望对方为此继承你的基类。下列方案最合适的是哪个？",
+          "options": [
+            "定义一个含 close 的 ABC，要求所有调用方继承它",
+            "用 isinstance 检查对象是不是 io.IOBase 的子类",
+            "在文档里要求实现 close，运行期不做任何检查",
+            "定义含 close 的 Protocol，在需要尽早失败的地方配合 runtime_checkable 查成员"
+          ],
+          "answer": 3,
+          "explain": "A 把改基类的负担推给调用方，正是要避免的侵入；B 绑死了具体家族，鸭子类型对象会被误拒；C 放弃检查，配置错误要到调用时才炸开。D 既保持零侵入，又能在边界上做最低限度的存在性校验。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-03-02-s1",
+          "task": "定义抽象基类 Shape（含 area 与 perimeter 两个抽象方法）并实现两个子类；再定义加 runtime_checkable 的 Measurable Protocol，写一个按结构而非继承筛选并汇总面积的函数，最后演示方法齐全但不继承 Shape 的类在两种判定下结果相反。",
+          "scaffold": "from abc import ABC, abstractmethod\nfrom typing import Protocol, runtime_checkable\n\n\nclass Shape(ABC):\n    @abstractmethod\n    def area(self) -> float:\n        ...\n\n    @abstractmethod\n    def perimeter(self) -> float:\n        ...\n\n\n@runtime_checkable\nclass Measurable(Protocol):\n    def area(self) -> float:\n        ...\n\n\nclass Loose:\n    # 补齐 area 与 perimeter，但不继承 Shape\n    ...\n\n\ndef total_area(items: list) -> float:\n    # 只保留结构上可测量的对象并汇总面积\n    ...\n",
+          "solution": "from abc import ABC, abstractmethod\nfrom typing import Protocol, runtime_checkable\n\n\nclass Shape(ABC):\n    @abstractmethod\n    def area(self) -> float:\n        ...\n\n    @abstractmethod\n    def perimeter(self) -> float:\n        ...\n\n\nclass Rect(Shape):\n    def __init__(self, w: float, h: float) -> None:\n        self.w = w\n        self.h = h\n\n    def area(self) -> float:\n        return self.w * self.h\n\n    def perimeter(self) -> float:\n        return 2 * (self.w + self.h)\n\n\nclass Square(Shape):\n    def __init__(self, side: float) -> None:\n        self.side = side\n\n    def area(self) -> float:\n        return self.side ** 2\n\n    def perimeter(self) -> float:\n        return 4 * self.side\n\n\n@runtime_checkable\nclass Measurable(Protocol):\n    def area(self) -> float:\n        ...\n\n\nclass Loose:\n    def area(self) -> float:\n        return 1.5\n\n    def perimeter(self) -> float:\n        return 4.0\n\n\ndef total_area(items: list) -> float:\n    return sum(item.area() for item in items if isinstance(item, Measurable))\n\n\ndef main() -> None:\n    assert isinstance(Rect(2, 3), Shape)\n    assert not isinstance(Loose(), Shape)\n    assert isinstance(Loose(), Measurable)\n\n    shapes = [Rect(2, 3), Square(2)]\n    assert total_area(shapes) == 10.0\n\n    mixed = [Rect(2, 3), Square(2), Loose()]\n    assert total_area(mixed) == 11.5\n\n    unfinished = None\n    try:\n        Rect.__new__(Rect)\n        class Partial(Rect):\n            area = None\n        Partial()\n    except TypeError as exc:\n        unfinished = str(exc)\n    assert isinstance(unfinished, str)\n\n    print('rect area:', Rect(2, 3).area())\n    print('total:', total_area(mixed))\n    print('loose is Shape:', isinstance(Loose(), Shape))\n    print('loose is Measurable:', isinstance(Loose(), Measurable))\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清为什么 Loose 在 isinstance(_, Shape) 上失败、在 isinstance(_, Measurable) 上通过",
+            "total_area 是否只按协议筛选，而没有把 isinstance(_, Shape) 当成过滤条件",
+            "能否用一个未实现 abstractmethod 的子类验证「实例化时报 TypeError」这条拦截时机",
+            "是否没有用 register 把 Loose 挂进 Shape 来绕过名义判定的演示目的"
+          ],
+          "hints": [
+            "先分清两次判定吃的依据不同：一次查继承链，一次查成员名字",
+            "验证抽象方法拦截时，让子类只实现一半方法，再尝试构造实例"
+          ]
+        }
+      ]
+    },
+    "04-03-03": {
+      "concept": {
+        "oneLine": "把字段声明交给装饰器，由它生成构造、打印与比较方法，方法体一行都不用写",
+        "points": [
+          "@dataclass 读类体里的注解，按字段顺序生成 __init__、__repr__ 与按字段比较的 __eq__",
+          "默认值直接写在字段后面；list、dict、set 这类可变默认值必须用 default_factory 提供",
+          "frozen=True 在 __setattr__ 上装闸门，赋值抛 FrozenInstanceError，同时让实例可参与哈希",
+          "eq=True 生成 __eq__ 并把 __hash__ 置为 None，frozen 与 eq 同时开启时才重新提供 __hash__",
+          "继承时字段顺序是父类在前；子类新增字段若带默认值却排在无默认值字段之前，建类直接 TypeError"
+        ],
+        "terms": [
+          {
+            "name": "field",
+            "def": "dataclasses.field 显式声明默认值工厂、是否参与比较与打印、附加元数据等选项"
+          },
+          {
+            "name": "default_factory",
+            "def": "为每个实例调用一次的可调用对象，用来给可变字段生成互不共享的默认值"
+          },
+          {
+            "name": "FrozenInstanceError",
+            "def": "frozen=True 的实例被重新绑定属性时抛出的异常，它是 AttributeError 的子类"
+          },
+          {
+            "name": "字段元组哈希",
+            "def": "frozen 与 eq 同开时按参与比较的字段元组计算哈希，使实例可作字典键"
+          }
+        ]
+      },
+      "principle": {
+        "body": "@dataclass 是类装饰器，在类体执行完后读 __annotations__，按声明顺序把字段翻译成 __init__ 形参，再拼出 __repr__ 与 __eq__ 的源码，交给 compile 与 exec 装回类上。字段名与注解就是它的输入。\n\n可变默认值被单独对待：默认值写在函数签名里，而签名在定义时求值一次，所有实例共享那一个对象。list、dict、set 不可哈希，装饰器发现默认值属于这三类就直接抛 ValueError，把错误顶到类定义那一刻。要可变默认值只能给 default_factory，它每个实例调用一次。\n\nfrozen=True 不是把对象放进只读内存，它替换 __setattr__ 与 __delattr__，重新绑定时抛 FrozenInstanceError。于是有两条缝：用 object.__setattr__ 仍能写入；字段是 list 时往里 append 不受阻拦。冻结的粒度是属性重新绑定，不是内容不可变。\n\n哈希与 __eq__ 绑定：eq=True 生成按字段比较的 __eq__，同时把 __hash__ 置为 None；frozen 与 eq 同开才生成 __hash__，按比较用的字段求哈希。硬边界在这里：字段是 list 时 hash(实例) 抛 TypeError，只能用 compare=False 排除。\n\n字段顺序同样是边界：父类字段在前，子类新增字段若无默认值却排在带默认值字段之后，建类期间抛 TypeError。可验证判据：字段相同的实例 a == b 为 True 而 a is b 为 False。",
+        "source": null,
+        "pitfalls": [
+          "给字段写 tags: list = []，类定义时直接 ValueError，必须改成 field(default_factory=list)",
+          "以为 frozen 的实例彻底不可变，字段是 list 时照样 append，缓存键与相等判断悄悄失真",
+          "frozen 的类在 __post_init__ 里给字段赋值，抛 FrozenInstanceError，得改用 object.__setattr__",
+          "frozen 加 list 字段还想 hash 实例，运行期抛 TypeError，必须用 compare=False 或换不可变字段"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-03-03-o1",
+          "q": "用 @dataclass 装饰一个只写了字段注解的类，默认会自动获得哪些能力？",
+          "options": [
+            "只生成 __init__，其余方法仍然需要手写",
+            "__init__、__repr__ 与按字段比较的 __eq__",
+            "__init__ 与 __hash__，实例可直接当字典键",
+            "__init__、__eq__ 以及 __lt__ 在内的全套比较方法"
+          ],
+          "answer": 1,
+          "explain": "A 漏掉 repr 与 eq，这两项默认就开启；C 说反了，默认 eq=True 会把 __hash__ 置为 None；D 把 order=True 当成默认值，顺序比较必须显式开启。B 才是默认组合，也是它省掉样板的核心。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-03-03-o2",
+          "q": "dataclass 字段写成 tags: list = [] 时，装饰器为什么直接报错而不是照常生成？",
+          "options": [
+            "因为 list 这个注解不合法，必须写成 typing.List",
+            "因为 dataclass 不支持容器类型的字段",
+            "因为默认值写在函数签名里只求值一次，所有实例会共享同一个列表",
+            "因为空列表无法出现在自动生成的 __repr__ 里"
+          ],
+          "answer": 2,
+          "explain": "A 把运行期检查误当成注解语法问题，注解本身完全合法；B 与实际相反，容器字段给了工厂就支持；D 与 repr 无关，空列表打印得好好的。C 指出共享默认值这条真实成因，也解释了为什么要求工厂。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-03-03-o3",
+          "q": "一个 frozen=True 的 dataclass 实例 obj 带 tags: list 字段。下列操作的结果判断正确的是？",
+          "options": [
+            "obj.tags.append('x') 成功，而 obj.tags = ['x'] 抛 FrozenInstanceError",
+            "两者都抛 FrozenInstanceError，实例完全只读",
+            "两者都成功，frozen 只是一条文档约定",
+            "obj.tags.append('x') 抛异常，而 obj.tags = ['x'] 反而允许"
+          ],
+          "answer": 0,
+          "explain": "B 高估了冻结范围，被拦的只是属性重新绑定；C 把它当成纯文档约定，实际替换了 __setattr__；D 把两者的行为对调了。A 才对：列表内容可以改，重新绑定属性会被拦下。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-03-03-o4",
+          "q": "下面代码输出什么？\nfrom dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Point:\n    x: int\n    y: int = 0\n\na = Point(1)\nb = Point(1)\nprint(a == b, hash(a) == hash(b), a.x)\ntry:\n    a.x = 5\nexcept Exception as exc:\n    print(type(exc).__name__)",
+          "options": [
+            "False True 1 FrozenInstanceError",
+            "True False 1 AttributeError",
+            "True True 5 FrozenInstanceError",
+            "True True 1 FrozenInstanceError"
+          ],
+          "answer": 3,
+          "explain": "A 错判相等，生成的 __eq__ 按字段元组比较，(1, 0) 与 (1, 0) 相等；B 以为哈希不一致，frozen 与 eq 同开时按同一字段元组算哈希；C 以为赋值成功，拦截发生在 __setattr__ 里。D 四项全对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-03-03-o5",
+          "q": "需要给配置项建一个不可变、可哈希、能直接当字典键的小值对象，同时要求按字段比较相等。下列组合最合适的是？",
+          "options": [
+            "普通类手写 __init__ 与 __eq__，__hash__ 自己按字段算",
+            "@dataclass(frozen=True)，容器字段用 field(default_factory=...) 且按需设 compare=False",
+            "NamedTuple，字段顺序直接对应索引访问",
+            "@dataclass 配 eq=False，相等判断交给调用方自己实现"
+          ],
+          "answer": 1,
+          "explain": "A 三份样板都要手写，最容易漏掉 __hash__ 导致不可哈希；C 虽然天然可哈希，但字段被固定成位置语义，加字段与默认值都受限；D 关掉 eq 就丢掉了按字段比较，与需求相反。B 一行声明同时拿到不可变、哈希与相等。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-03-03-s1",
+          "task": "用 dataclass 定义一个不可变配置对象，包含标量字段与一个容器字段；要求实例能作字典键、按字段相等、容器默认值在每个实例上互相独立。再演示重新绑定属性被拒而修改容器内容仍成功，并说明容器字段为何要排除在相等与哈希之外。",
+          "scaffold": "from dataclasses import dataclass, field\n\n\n@dataclass(frozen=True)\nclass Config:\n    name: str\n    retries: int = 3\n    # 在这里补容器字段，注意默认值工厂与是否参与比较\n\n    def with_retries(self, retries: int) -> 'Config':\n        # 返回一个新的 Config，而不是原地修改\n        ...\n",
+          "solution": "from dataclasses import FrozenInstanceError, dataclass, field\n\n\n@dataclass(frozen=True)\nclass Config:\n    name: str\n    retries: int = 3\n    # list 不可哈希，必须用工厂产出独立对象，并排除在比较之外\n    tags: list = field(default_factory=list, compare=False)\n\n    def with_retries(self, retries: int) -> 'Config':\n        return Config(name=self.name, retries=retries, tags=list(self.tags))\n\n\ndef main() -> None:\n    a = Config('api')\n    b = Config('api')\n\n    assert a == b\n    assert hash(a) == hash(b)\n    assert a.tags is not b.tags\n\n    lookup = {a: 'value'}\n    assert lookup[b] == 'value'\n\n    a.tags.append('fast')\n    assert a.tags == ['fast']\n    assert a == b, 'tags 不参与比较，容器内容变化不影响相等'\n\n    blocked = False\n    try:\n        a.retries = 9\n    except FrozenInstanceError:\n        blocked = True\n    assert blocked, '属性重新绑定必须被拒绝'\n\n    c = a.with_retries(9)\n    assert c.retries == 9\n    assert c.tags == ['fast'] and c.tags is not a.tags\n\n    print('hash:', hash(a) == hash(b))\n    print('tags :', a.tags)\n    print('clone:', c.retries, c.tags)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "两个 Config 实例的 tags 是否 is not 关系，能否说明 default_factory 每次都被调用",
+            "能否说清为什么 list 字段必须写 compare=False，去掉它之后 hash() 会怎样失败",
+            "修改 a.tags 后 a == b 是否仍成立，能否解释这与 compare=False 的关系",
+            "with_retries 是否返回新实例且 tags 被复制，而不是共享同一个列表"
+          ],
+          "hints": [
+            "先想清楚 hash 会读到哪些字段，再把不可哈希的那个挑出去",
+            "frozen 拦的是 self.x = ... 这种重新绑定，想想它靠替换哪个方法实现"
+          ]
+        }
+      ]
+    },
+    "04-03-04": {
+      "concept": {
+        "oneLine": "用注解把「入参与返回值之间怎么牵连」写成规则，运行期它只是一条注释",
+        "points": [
+          "注解在定义时求值并存进 __annotations__，运行期没有任何代码读它做校验",
+          "TypeVar 把一个类型变量绑定到函数内部多处，让返回值跟着入参走而不是放宽成最宽类型",
+          "Generic 让类带上类型参数，容器类的元素类型因此能被推断与补全",
+          "Optional[X] 等于 X | None，说的是值可能为 None，与「参数可以不传」是两件事",
+          "list[int] 在运行期不检查元素，塞进字符串毫无反应，真正干活的是静态检查器"
+        ],
+        "terms": [
+          {
+            "name": "TypeVar",
+            "def": "声明一个类型变量，在签名多处引用以表达「入参与返回值是同一个类型」"
+          },
+          {
+            "name": "Optional",
+            "def": "Optional[X] 是 X | None 的简写，标注值可能为 None 而不是参数可以省略"
+          },
+          {
+            "name": "泛型别名",
+            "def": "给带参数的类型起短名，如 Vector = list[float]，复用同一份类型表达"
+          },
+          {
+            "name": "类型擦除",
+            "def": "运行期只保留 list 这个原始类，方括号里的参数不参与任何运行时判断"
+          }
+        ]
+      },
+      "principle": {
+        "body": "注解不是运行期机制。函数或类被定义时，注解表达式求值一次，结果装进 __annotations__，之后没有代码读它做校验。调用 f(x) 时解释器不看形参标了什么，该传什么就传什么。真正读注解的是类型检查器与 IDE，它们只在源码层面推断，发现不符报诊断，不改运行行为。\n\nTypeVar 解决同一份类型贯穿多处。签名 def first(items: list[T]) -> T 里，T 在调用点由实参推断，再统一代入返回位置，检查器因此知道整数列表返回 int、字符串列表返回 str。把返回值写成 object 就把推断抹成最宽类型，补全与检查一起失效。bound 给上界，constraints 给枚举集。\n\nGeneric 让类也带参数。声明 class Box(Generic[T]) 后，Box[int] 只是带实参的同一份类，运行期不生成新类，检查器在属性访问与赋值处替换 T。这条设计来自渐进类型：类型信息必须可省略、运行期无害，否则存量代码全要改，每个容器操作还要付逐元素校验的开销。\n\n失效边界正落在这条设计上。list[int] 里的 int 不参与运行期判断，塞字符串毫无反应；Optional[X] 只说明值可能为 None，不会让参数变得可省略，不传依旧 TypeError；注解写成字符串时直接读 __annotations__ 拿到的是 str，要 get_type_hints 才解析。可验证判据：isinstance([1], list[int]) 抛 TypeError，带参数的类型不能用于 isinstance。",
+        "source": null,
+        "pitfalls": [
+          "把 Optional[X] 当成「参数可以不传」，调用方省略该参数时照样 TypeError，缺省值要自己给",
+          "以为 list[int] 会在运行期拦下错误元素，塞进字符串毫无反应，校验只在静态检查器里发生",
+          "对带参数的类型写 isinstance(obj, list[int])，运行期直接 TypeError，只能用原始类或类型元组",
+          "把返回值注解写成 object 或 Any 图省事，调用方拿不到任何推断信息，类型检查形同虚设"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-03-04-o1",
+          "q": "注解 value: Optional[int] 精确表达的是什么？",
+          "options": [
+            "参数 value 可以不传，等价于自动给了一个默认值",
+            "value 必须是 int 或 None 之一，且省略不传依然算错",
+            "value 既可以是 int，也可以是任意其它类型",
+            "value 传入 None 时会被自动转换成 0"
+          ],
+          "answer": 1,
+          "explain": "A 把「可能为 None」读成「参数可选」，省略参数仍然 TypeError；C 把它当成 Any，Optional 只额外放行 None 这一个值；D 描述的是运行期转换，注解不改变任何值。B 才是准确含义。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-03-04-o2",
+          "q": "Python 选择让类型注解在运行期不生效，这个设计取舍的根本原因是什么？",
+          "options": [
+            "解释器里还没有实现注解校验的代码",
+            "注解只用于生成文档，与类型检查没有关系",
+            "保持语言可选类型化，存量代码不改也能跑，且不付逐值校验的开销",
+            "静态检查器会在运行时接管全部校验工作"
+          ],
+          "answer": 2,
+          "explain": "A 把设计选择说成实现缺失；B 抹掉了检查器这条真实用途，注解是它的输入；D 弄错了发生时机，检查器只在源码层面工作。C 才是渐进类型的动因：可省略、运行期无害、零逐值开销。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-03-04-o3",
+          "q": "写 def first(items: list) -> object 与 def first(items: list[T]) -> T，前者的问题主要在哪？",
+          "options": [
+            "前者语法不合法，list 不能直接用作注解",
+            "前者运行更慢，因为 object 需要额外装箱",
+            "两者完全等价，只是写法长短不同",
+            "前者把返回值抹成最宽类型，调用方丢失元素类型信息"
+          ],
+          "answer": 3,
+          "explain": "A 错在语法判断，list 作为注解完全合法；B 与性能无关，注解不产生任何运行期转换；C 以为两者等价，忽略了 T 把入参与返回值牵连起来。D 才点出关键：object 让推断退化成最宽类型，补全与检查一起失效。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-03-04-o4",
+          "q": "下面代码的执行结果是什么？\nfrom typing import Optional\n\ndef total(nums: list[int]) -> int:\n    return sum(nums)\n\nprint(total(['1', '2']))\nprint(isinstance([1], list[int]))",
+          "options": [
+            "打印 3，然后打印 True",
+            "第一行抛 TypeError，原因是 sum 无法把字符串与起始值相加，与注解无关",
+            "第一行因注解校验失败抛 TypeError，根本到不了 sum",
+            "打印 3，第二行抛 TypeError"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都以为 sum 能把字符串拼成 3，实际起始值是 0，0 + '1' 当场失败；C 把异常归因于注解校验，注解在运行期根本不参与判断。B 指出真实原因是 sum 的累加语义，与类型注解无关。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-03-04-o5",
+          "q": "一个函数接受元素类型随调用方变化的序列，并返回其中一个元素，同时希望 IDE 能正确补全。下列写法最合适的是？",
+          "options": [
+            "用 TypeVar 声明 T，签名写成 def pick(items: Sequence[T]) -> T",
+            "全部用 Any 标注，运行期最省事也不会报错",
+            "把返回值注解成 object，让调用方自己用 isinstance 收窄",
+            "直接把元素类型固定成 int，要求调用方先做转换"
+          ],
+          "answer": 0,
+          "explain": "B 用 Any 抹平一切，静态检查与补全同时失效；C 把收窄成本推给每个调用点，重复劳动还容易漏；D 强行固定元素类型，泛型需求直接落空。A 用类型变量把入参与返回值牵连起来，推断才有信息可依。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-03-04-s1",
+          "task": "实现泛型 Stack 类，支持 push、pop、peek 与 len，用 TypeVar 标注元素类型；再写 first_or 函数接受序列与默认值并返回同类型元素。要求注解完整、运行期可跑通，并在最后演示把字符串塞进 Stack[int] 不会在运行期被拦下。",
+          "scaffold": "from typing import Generic, Optional, Sequence, TypeVar\n\nT = TypeVar('T')\n\n\nclass Stack(Generic[T]):\n    def __init__(self) -> None:\n        self._items: list[T] = []\n\n    def push(self, item: T) -> None:\n        ...\n\n    def pop(self) -> T:\n        ...\n\n    def peek(self) -> Optional[T]:\n        ...\n\n    def __len__(self) -> int:\n        ...\n\n\ndef first_or(items: Sequence[T], default: T) -> T:\n    ...\n",
+          "solution": "from typing import Generic, Optional, Sequence, TypeVar\n\nT = TypeVar('T')\n\n\nclass EmptyStackError(Exception):\n    '''栈为空时抛出。'''\n\n\nclass Stack(Generic[T]):\n    def __init__(self) -> None:\n        self._items: list[T] = []\n\n    def push(self, item: T) -> None:\n        self._items.append(item)\n\n    def pop(self) -> T:\n        if not self._items:\n            raise EmptyStackError('stack is empty')\n        return self._items.pop()\n\n    def peek(self) -> Optional[T]:\n        return self._items[-1] if self._items else None\n\n    def __len__(self) -> int:\n        return len(self._items)\n\n\ndef first_or(items: Sequence[T], default: T) -> T:\n    return items[0] if items else default\n\n\ndef main() -> None:\n    stack: Stack[int] = Stack()\n    stack.push(1)\n    stack.push(2)\n\n    assert len(stack) == 2\n    assert stack.peek() == 2\n    assert stack.pop() == 2\n    assert len(stack) == 1\n\n    assert first_or([], 0) == 0\n    assert first_or(['a', 'b'], 'z') == 'a'\n    assert first_or([], 'z') == 'z'\n\n    empty = Stack()\n    assert empty.peek() is None\n    try:\n        empty.pop()\n    except EmptyStackError as exc:\n        assert str(exc) == 'stack is empty'\n\n    stack.push('not-an-int')\n    assert len(stack) == 2\n\n    print('annotations:', Stack.push.__annotations__)\n    print('items:', stack._items)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清为什么 peek 的返回类型必须写成 Optional[T] 而不是 T",
+            "把字符串 push 进 Stack[int] 之后运行期确实没有报错，能否解释注解不起作用的原因",
+            "first_or 面对空序列与默认值时返回的是什么，类型是否与元素类型一致",
+            "能否用 f.__annotations__ 看到注解对象，并说明它与 get_type_hints 的差别"
+          ],
+          "hints": [
+            "先分清两件事：注解负责让检查器推断，运行期由你自己写代码保证正确性",
+            "泛型参数只在方括号里出现，运行期的 cls 仍然是同一个类，可以用 __mro__ 验证"
+          ]
+        }
+      ]
+    },
+    "04-03-05": {
+      "concept": {
+        "oneLine": "把可插拔的行为写成不继承业务基类的小类，靠继承顺序插进方法解析链",
+        "points": [
+          "Mixin 不定义实例状态、不继承业务基类，只提供若干方法，靠被继承进 MRO 生效",
+          "Mixin 的方法通常要调用 super()，把控制权交回链上的下一层，才能与其他层协作",
+          "Mixin 不得假设子类恰好有某个字段名，对宿主的要求必须用抽象方法或文档显式声明",
+          "继承顺序决定优先级，Mixin 写在业务基类左边才会先被命中，从而覆盖同名方法",
+          "多条 Mixin 叠加时最终顺序由 C3 决定，冲突的继承图在建类阶段就失败"
+        ],
+        "terms": [
+          {
+            "name": "Mixin",
+            "def": "只贡献方法实现、不预设实例状态、也不作为业务主基类的可插拔类"
+          },
+          {
+            "name": "协作式 super",
+            "def": "Mixin 内部同样调用 super()，让同一条 MRO 上的下一层继续执行"
+          },
+          {
+            "name": "宿主约定",
+            "def": "Mixin 对使用它的类提出的字段或方法要求，需用抽象方法或文档显式声明"
+          },
+          {
+            "name": "方法解析顺序",
+            "def": "多个基类合成的一条线性序，决定同名方法最终取到哪一份实现"
+          }
+        ]
+      },
+      "principle": {
+        "body": "Mixin 靠 MRO 生效，本身没有运行时特权。类创建时 C3 把全部基类压成一条线性序，属性查找沿它推进，第一个命中的实现胜出。Mixin 能插进业务类，是因为被排进了这条序，而不是语言为它开了后门。\n\n它解决横切行为的复用：基类继承表达是一个，Mixin 表达能做某件事。日志、序列化、比较、缓存彼此正交，都用基类表达时，两种能力要一个组合子类，三种要三个，数量按幂次膨胀；换成 Mixin，行为是若干独立小类，组合方式只是继承列表里的一个顺序。\n\n协作式调用是关键约束。Mixin 的方法完成自己那段后必须调 super().method(...)，把控制权交给 MRO 的下一层；漏掉这一步链就断在那里，后面的层永远不执行。这也是 Mixin 通常写在业务基类左边的理由：先被命中，做前置处理，再用 super 把主体工作交回业务类。\n\n失效边界集中在没写进契约的假设。Mixin 直接读 self.logger，宿主没这个属性就在 Mixin 内部抛 AttributeError，读栈第一屏停在 Mixin，根因却在宿主；Mixin 定义 __init__ 却忘了调 super().__init__()，宿主字段一个没建；两个 Mixin 同名时谁生效只由书写顺序决定，覆盖是静默的。可验证判据：print(Cls.__mro__) 看完整顺序，把 Mixin 移到右侧后 Cls.method.__qualname__ 立刻指向另一个类。",
+        "source": null,
+        "pitfalls": [
+          "Mixin 里写了 __init__ 却没调 super().__init__()，宿主字段全缺，报错位置还落在 Mixin 外",
+          "Mixin 直接读宿主才有的 self.logger，宿主没定义就在 Mixin 内部抛 AttributeError，根因难定位",
+          "把 Mixin 写在业务基类右边，同名方法被基类先命中，Mixin 的逻辑一行都没有执行",
+          "两个 Mixin 实现同一个方法名，谁生效只取决于书写顺序，覆盖发生得毫无提示"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-03-05-o1",
+          "q": "在多重继承里，Mixin 与普通业务基类最本质的分工差别是什么？",
+          "options": [
+            "Mixin 只写接口声明，业务基类写实现，两者代码量不同",
+            "Mixin 只贡献可插拔的方法实现、不预设实例状态，业务基类定义主体数据与生命周期",
+            "Mixin 必须放在继承列表最右侧，业务基类必须放在最左侧",
+            "Mixin 不能被实例化，业务基类可以实例化"
+          ],
+          "answer": 1,
+          "explain": "A 把差别说成接口与实现的二分，Mixin 恰恰是带实现的；C 把顺序规则说反，Mixin 通常写在左边才能先命中；D 不是区分点，Mixin 自身也能实例化。B 抓住了「不带状态、只带行为」这条本质。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-03-05-o2",
+          "q": "Mixin 的方法在完成自身逻辑后调用 super().method(...)，这一步在多继承里起什么作用？",
+          "options": [
+            "把控制权交给 MRO 上的下一层，让链上其余实现继续执行",
+            "只是形式上的礼节，不调用也不影响其它层的执行",
+            "把方法重新绑定到父类上，避免被后续类覆盖",
+            "触发一次 MRO 重新计算，保证顺序始终最新"
+          ],
+          "answer": 0,
+          "explain": "B 严重低估后果，漏掉这一步链就断在那里，后面的层完全不执行；C 混淆了调用与绑定，super 不改写任何属性；D 描述的是不存在的机制，MRO 在类创建时就已经算完。A 才是协作式继承的作用。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-03-05-o3",
+          "q": "写成 class Service(Base, LogMixin) 时两者都定义了 handle，结果 LogMixin 的逻辑一行也没执行。原因是什么？",
+          "options": [
+            "Mixin 不能与业务基类同时被继承，语言会静默忽略它",
+            "handle 在 Base 中先被 MRO 命中，LogMixin 排在后面根本没轮到",
+            "LogMixin 缺少 __init__，因此它的方法不会被登记",
+            "同名方法会自动合并，Base 的实现把 LogMixin 的覆盖掉了"
+          ],
+          "answer": 1,
+          "explain": "A 与 C 都错在机制层面，Mixin 完全可以与业务基类共存，方法也不需要 __init__ 才生效；D 把查找说成合并，属性查找是命中即停，不会合并两份实现。B 指出的顺序问题才是真因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-03-05-o4",
+          "q": "下面代码两次打印分别是什么？\nclass Base:\n    def handle(self):\n        return ['base']\n\nclass LogMixin:\n    def handle(self):\n        return ['log'] + super().handle()\n\nclass Service(LogMixin, Base):\n    def handle(self):\n        return ['svc'] + super().handle()\n\nclass Broken(Base, LogMixin):\n    def handle(self):\n        return ['broken'] + super().handle()\n\nprint(Service().handle())\nprint(Broken().handle())",
+          "options": [
+            "['svc', 'log', 'base'] 然后 ['broken', 'log', 'base']",
+            "['svc', 'base'] 然后 ['broken', 'base']",
+            "['svc', 'log', 'base'] 然后 ['broken', 'base']",
+            "['svc', 'log', 'base'] 然后 ['broken', 'log', 'base', 'base']"
+          ],
+          "answer": 2,
+          "explain": "A 误判第二个结果，Broken 的 MRO 里 Base 排在 LogMixin 之前，super 从 Base 之后接上 LogMixin，但 Base.handle 没有调 super，链在此终止；B 漏掉 LogMixin 在 Service 中的前置层；D 以为基类会被调用两次。C 两项都对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-03-05-o5",
+          "q": "要给三个互不相关、字段结构各不相同的业务类加上「导出为字典」的能力。下列做法最合适的是？",
+          "options": [
+            "抽一个共同基类，把三个业务类都改成继承它",
+            "为每个业务类各写一份 to_dict，重复三遍",
+            "写一个装饰器，给每个类动态挂上同名方法",
+            "写一个只实现 to_dict 的 Mixin，三个类按需继承，字段差异用抽象方法声明"
+          ],
+          "answer": 3,
+          "explain": "A 为复用一段方法强行造共同祖先，三个不相关的类型被绑成一家；B 三份重复代码，字段一改就漏；C 装饰器能挂方法，但绕开了继承体系，静态检查与顺序管理都用不上。D 用 Mixin 隔离行为、用抽象方法把差异显式化。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-03-05-s1",
+          "task": "写一个只提供 to_json 方法的 JsonMixin，内部通过抽象方法 fields 取数据；再写两个业务子类各自实现 fields。要求断言两个子类的 JSON 输出稳定、JsonMixin 位于 MRO 前部，并验证把 Mixin 放到基类右侧后同名方法来源会改变。",
+          "scaffold": "from abc import ABC, abstractmethod\n\n\nclass JsonMixin:\n    def to_json(self) -> str:\n        # 复用 fields()，具体字段交给宿主类\n        ...\n\n\nclass User(JsonMixin, ABC):\n    def __init__(self, name: str, age: int) -> None:\n        self.name = name\n        self.age = age\n\n    @abstractmethod\n    def fields(self) -> dict:\n        ...\n\n\nclass Member(User):\n    ...\n\n\nclass Guest(User):\n    ...\n",
+          "solution": "import json\nfrom abc import ABC, abstractmethod\n\n\nclass JsonMixin:\n    '''只贡献方法，不定义实例状态；宿主必须实现 fields。'''\n\n    def to_json(self) -> str:\n        return json.dumps(self.fields(), ensure_ascii=False, sort_keys=True)\n\n\nclass User(JsonMixin, ABC):\n    def __init__(self, name: str, age: int) -> None:\n        self.name = name\n        self.age = age\n\n    @abstractmethod\n    def fields(self) -> dict:\n        ...\n\n\nclass Member(User):\n    def fields(self) -> dict:\n        return {'kind': 'member', 'name': self.name, 'age': self.age}\n\n\nclass Guest(User):\n    def fields(self) -> dict:\n        return {'kind': 'guest', 'name': self.name}\n\n\nclass PlainBase:\n    def to_json(self) -> str:\n        return 'plain'\n\n\nclass Shadowed(PlainBase, JsonMixin):\n    def fields(self) -> dict:\n        return {'kind': 'shadowed'}\n\n\ndef main() -> None:\n    member = Member('ada', 36)\n    guest = Guest('bob', 0)\n\n    assert json.loads(member.to_json()) == {'kind': 'member', 'name': 'ada', 'age': 36}\n    assert json.loads(guest.to_json()) == {'kind': 'guest', 'name': 'bob'}\n\n    # User 的 MRO 里 Mixin 紧跟在本类之后，因此 to_json 命中 Mixin 那一份\n    user_mro = [cls.__name__ for cls in User.__mro__]\n    assert user_mro[:2] == ['User', 'JsonMixin'], user_mro\n    assert 'to_json' in JsonMixin.__dict__\n    assert 'fields' not in JsonMixin.__dict__\n    assert Member.to_json.__qualname__.startswith('JsonMixin')\n\n    shadowed = Shadowed()\n    assert shadowed.to_json() == 'plain'\n    assert Shadowed.to_json.__qualname__.startswith('PlainBase')\n\n    print('mro:', user_mro)\n    print('json:', member.to_json())\n    print('shadowed:', shadowed.to_json())\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "JsonMixin 是否只管 to_json，字段差异全部由子类的 fields 承担",
+            "能否用 User.__mro__ 的打印结果说明 to_json 为什么命中 Mixin 那一份",
+            "Shadowed 把 Mixin 放到右侧后 to_json 是否变成 plain，能否解释顺序的作用",
+            "Member.to_json.__qualname__ 是否指向 JsonMixin，说明最终命中的是哪个类"
+          ],
+          "hints": [
+            "先想清楚属性查找是命中即停，顺序里靠左的先赢",
+            "让 Mixin 依赖一个抽象方法而不是依赖具体字段名，宿主缺字段的问题就变成显式契约"
+          ]
+        }
+      ]
+    },
+    "04-03-06": {
+      "concept": {
+        "oneLine": "代码跑起来那一刻判断「这个对象能不能当那个类型用」，与静态注解两不相干",
+        "points": [
+          "isinstance 的第二个参数可以是类型，也可以是类型元组，命中任一即返回 True",
+          "issubclass 判断类之间的继承关系，第一个参数传实例会直接 TypeError",
+          "对没有 runtime_checkable 的 Protocol 做 isinstance，抛的是 TypeError 而不是返回 False",
+          "runtime_checkable 的检查只看成员是否存在，含数据成员的 Protocol 上 issubclass 会抛 TypeError",
+          "bool 是 int 的子类，isinstance(True, int) 为 True，数值判定要额外排除布尔值"
+        ],
+        "terms": [
+          {
+            "name": "isinstance",
+            "def": "按运行期类型判定实例归属，第二个参数可以传类型元组做多选一"
+          },
+          {
+            "name": "issubclass",
+            "def": "判定第一个类是否继承自第二个类，两个参数都必须是类对象"
+          },
+          {
+            "name": "runtime_checkable",
+            "def": "让 Protocol 支持 isinstance 的装饰器，只验成员存在性，不验签名"
+          },
+          {
+            "name": "虚拟子类",
+            "def": "通过 ABC.register 挂进族谱的类型，isinstance 认它，但没有真实继承关系"
+          }
+        ]
+      },
+      "principle": {
+        "body": "运行期检查只做最少的活。isinstance(obj, C) 先取 type(obj)，沿它的 __mro__ 逐项比对 C，命中返回 True；第二个参数是元组时逐个试。这条路径只读类型关系，不看方法、不看签名，开销与对象成员多少无关。\n\nProtocol 走另一条路。isinstance 允许类型自己接管判定：类型定义 __instancecheck__ 时解释器就调它，runtime_checkable 装饰过的 Protocol 照此实现了一份逐个查成员的检查。它在运行期只能问有没有这个属性，参数个数与返回类型全不在视野里，那部分归静态检查器。\n\n为什么不全量校验：签名比对要读注解、解析默认值、处理重载，成本高，对 C 扩展类型更无从下手。语言的折中是名义类型查 MRO、快且确定，结构类型只查成员存在性、近似但廉价，签名级判定留给静态工具。代价是运行期判定更宽松，会出现检查器通过却运行期炸这类偏差。\n\n失效边界有几处硬点。未加 runtime_checkable 的 Protocol 上 isinstance 抛 TypeError；含数据成员的 Protocol 上 issubclass 同样 TypeError，属性没法在类对象上验证；isinstance 的第二参数不能是有参数的类型，list[int] 会 TypeError。还有一条：bool 是 int 的子类，isinstance(True, int) 为 True 而 isinstance(1, bool) 为 False。可验证判据：issubclass(bool, int) 为 True。",
+        "source": null,
+        "pitfalls": [
+          "对没有 runtime_checkable 的 Protocol 调 isinstance，得到的是 TypeError 而不是 False，异常没接住就崩",
+          "用 isinstance(x, int) 判定整数，bool 是 int 的子类，布尔值被当成合法数值混进统计",
+          "对含数据成员的 runtime_checkable Protocol 调 issubclass，直接 TypeError，校验只能落到实例上",
+          "把 isinstance 的第二参数写成 list[int] 这类带参数的类型，运行期抛 TypeError"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-03-06-o1",
+          "q": "关于 isinstance 与 issubclass 的参数要求，下列描述正确的是？",
+          "options": [
+            "两者都接受实例作第一个参数，只是返回值含义不同",
+            "isinstance 收实例，issubclass 收类，两者都能接类型元组",
+            "issubclass 收实例，isinstance 收类，方向正好相反",
+            "两者都不接受元组，多类型判断必须用 or 逐个连接"
+          ],
+          "answer": 1,
+          "explain": "A 错在 issubclass 的第一个参数必须是类，传实例直接 TypeError；C 把两者的方向说反了；D 与事实相反，两个函数的第二个参数都支持类型元组。B 才是准确的参数约定。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-03-06-o2",
+          "q": "给 Protocol 加上 @runtime_checkable 之后，isinstance 在运行期实际检查的是什么？",
+          "options": [
+            "逐个确认成员是否存在，不比对参数数量与返回类型",
+            "完整比对方法签名，参数不匹配就返回 False",
+            "检查对象所属的类是否显式继承了该 Protocol",
+            "检查对象的 __annotations__ 与 Protocol 是否一致"
+          ],
+          "answer": 0,
+          "explain": "B 高估了运行期能力，签名比对属于静态检查器；C 描述的正是 Protocol 要避开的名义判定，它不要求继承；D 混淆了注解与成员检查，__annotations__ 不参与判定。A 符合成员存在性检查的真实范围。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-03-06-o3",
+          "q": "对一个加了 runtime_checkable、且含数据成员 name: str 的 Protocol 调用 issubclass(SomeClass, P)，结果是什么？",
+          "options": [
+            "返回 True，runtime_checkable 已经放开全部检查",
+            "返回 False，数据成员不参与结构匹配",
+            "抛 TypeError，含非方法成员的 Protocol 不支持 issubclass",
+            "抛 AttributeError，因为类对象上并没有 name 这个属性"
+          ],
+          "answer": 2,
+          "explain": "A 把 runtime_checkable 当成全量开关，它只放开 isinstance；B 以为会静默返回 False，实际直接抛异常；D 报错了异常类型，问题出在协议判定而不是属性访问。C 才是真实行为。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-03-06-o4",
+          "q": "下面代码打印出什么？\nfrom abc import ABC\nfrom typing import Protocol, runtime_checkable\n\nclass P(Protocol):\n    def run(self) -> None:\n        ...\n\n@runtime_checkable\nclass Q(Protocol):\n    def run(self) -> None:\n        ...\n\nclass Runner:\n    def run(self) -> None:\n        pass\n\nclass Base(ABC):\n    pass\n\nBase.register(Runner)\n\nprint(isinstance(Runner(), Base), isinstance(Runner(), Q), isinstance(True, int), isinstance(1, bool))",
+          "options": [
+            "False True True False",
+            "True True True True",
+            "True False True False",
+            "True True True False"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了 register 的效果，注册成虚拟子类后 isinstance 直接通过；B 把最后一项判错，int 实例并不是 bool 的实例；C 以为 Protocol 要求继承，实际只查成员。D 四项全部正确。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-03-06-o5",
+          "q": "一个函数要在运行期拒绝没实现 save 的对象，同时给静态检查器提供信息，且不希望强迫调用方继承你的基类。最合适的做法是？",
+          "options": [
+            "定义带 save 的 Protocol 并加 runtime_checkable，入口处 isinstance 校验，签名用该 Protocol 标注",
+            "定义 ABC 并要求调用方继承，靠抽象方法把错误拦在实例化阶段",
+            "入口处直接 hasattr(obj, 'save')，静态检查交给 Any 处理",
+            "只在文档里写明要求，运行期与静态期都不做检查"
+          ],
+          "answer": 0,
+          "explain": "B 把改基类的负担推给调用方，正是要避免的侵入；C 的 hasattr 能过运行期，但 Any 让静态检查彻底失效；D 两边都放弃，错误推迟到真正调用时。A 同时覆盖运行期早失败与静态推断。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-03-06-s1",
+          "task": "定义两个 Protocol：Reader 只声明 read，Readable 加 runtime_checkable 同样声明 read。写一个按结构筛选并调用 read 的函数，断言鸭子类型对象通过、无 read 的对象被排除，再验证未加 runtime_checkable 的 Reader 上 isinstance 抛 TypeError。",
+          "scaffold": "from typing import Protocol, runtime_checkable\n\n\nclass Reader(Protocol):\n    def read(self) -> str:\n        ...\n\n\n@runtime_checkable\nclass Readable(Protocol):\n    def read(self) -> str:\n        ...\n\n\nclass FileReader:\n    ...\n\n\nclass Silent:\n    ...\n\n\ndef collect(objects: list) -> list:\n    # 只保留结构上可读的对象，并调用它的 read()\n    ...\n\n\ndef probe(obj: object) -> str:\n    # 分别对 Reader 与 Readable 做 isinstance，捕获异常并返回描述\n    ...\n",
+          "solution": "from typing import Protocol, runtime_checkable\n\n\nclass Reader(Protocol):\n    def read(self) -> str:\n        ...\n\n\n@runtime_checkable\nclass Readable(Protocol):\n    def read(self) -> str:\n        ...\n\n\nclass FileReader:\n    def read(self) -> str:\n        return 'file'\n\n\nclass Silent:\n    pass\n\n\ndef collect(objects: list) -> list:\n    return [obj.read() for obj in objects if isinstance(obj, Readable)]\n\n\ndef probe(obj: object) -> str:\n    try:\n        strict = isinstance(obj, Reader)\n    except TypeError:\n        strict = 'TypeError'\n    return f'Reader={strict} Readable={isinstance(obj, Readable)}'\n\n\ndef main() -> None:\n    assert isinstance(FileReader(), Readable)\n    assert not isinstance(Silent(), Readable)\n\n    assert collect([FileReader(), Silent(), FileReader()]) == ['file', 'file']\n\n    strict_error = None\n    try:\n        isinstance(FileReader(), Reader)\n    except TypeError as exc:\n        strict_error = str(exc)\n    assert strict_error is not None, '未加 runtime_checkable 的 Protocol 必须抛 TypeError'\n\n    assert Readable not in FileReader.__mro__\n    assert issubclass(bool, int) and not issubclass(int, bool)\n    assert isinstance(True, int) and not isinstance(1, bool)\n\n    print('probe :', probe(FileReader()))\n    print('probe :', probe(Silent()))\n    print('strict:', strict_error)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "collect 是否只按结构筛选，且对不含 read 的对象直接跳过而不是抛异常",
+            "probe 是否捕获了未加 runtime_checkable 时 isinstance 抛出的 TypeError",
+            "能否用 Readable not in FileReader.__mro__ 说明结构匹配没有建立继承关系",
+            "boolean 与 int 的两条断言是否都通过，能否解释为什么方向只有一个成立"
+          ],
+          "hints": [
+            "先分清 isinstance 与 issubclass 各接受什么参数，再决定在哪一层做校验",
+            "runtime_checkable 只放开实例判定，想想它对数据成员还剩下多少能力"
+          ]
+        }
+      ]
+    }
+  }
+}

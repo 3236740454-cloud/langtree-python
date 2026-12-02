@@ -1,0 +1,754 @@
+{
+  "topicId": "08-01",
+  "leaves": {
+    "08-01-01": {
+      "concept": {
+        "oneLine": "没有剖面数据就不动代码：先定位时间花在哪一段，再决定改哪里",
+        "points": [
+          "timeit 负责量定长片段的绝对耗时，靠 number 与 repeat 把总时长抬到可测区间",
+          "cProfile 负责给出函数级耗时占比与调用次数，用自耗时排名锁定热点函数体",
+          "剖面本身改变程序速度，绝对耗时不能做前后对比，但热点排名在同类代码间仍然可靠",
+          "测量必须在接近生产的输入规模与 IO 形态下做，否则优化的是不存在的瓶颈"
+        ],
+        "terms": [
+          {
+            "name": "微基准",
+            "def": "只测一小段代码的耗时，用来比较两种写法的常数因子"
+          },
+          {
+            "name": "确定性剖析",
+            "def": "给每次函数调用插桩计时，能精确到调用次数与自耗时"
+          },
+          {
+            "name": "自耗时",
+            "def": "函数体内自身执行的时间，不含它调用的子函数"
+          },
+          {
+            "name": "阿姆达尔定律",
+            "def": "整体加速比受未被优化部分占比的硬性限制"
+          }
+        ]
+      },
+      "principle": {
+        "body": "timeit 的计时模型是：把待测语句编译成可重复执行的代码对象，在内层循环跑 number 次，外层用 repeat 跑多轮，最后取各轮最小值。取最小而非平均，是因为环境噪声只会让某一轮变慢，不会让某一轮凭空变快，最小值最接近真实成本的下限。计时器有分辨率，单次执行远低于分辨率时，必须靠足够大的 number 把总时长抬到可测区间。timeit 在执行期间会临时关闭垃圾回收，所以它测的是纯执行成本，与带回收停顿的真实负载存在差距。\n\ncProfile 是确定性剖析器：它给每一次函数调用与返回插桩，记录调用次数、耗时与调用者关系。自耗时排除了被调子函数的开销，回答时间烧在哪个函数体内；累计耗时回答哪个入口拖来了整条链。采样剖析器不改目标进程，按固定频率抓取调用栈，对短函数可能整段漏采，但对长跑服务更接近真实。\n\n为什么要先测：人对瓶颈的直觉命中率很低，因为解释器里的一行赋值与一次数据库往返在源码里看起来同样平常，实际差着几个数量级。阿姆达尔定律给出硬上限：若某段占总耗时三成，把它优化到零也只换来一点四倍的整体提速；想要两倍，必须动占比过半的路径。\n\n失效边界有三条。其一，开发机上没有生产的网络与数据库等待，本地剖面会把重心压在 CPU 上，改完上线毫无变化。其二，插桩改变速度，微函数被放大后排名可能失真，剖面下的绝对耗时不能当作优化前后的对比依据。其三，输入规模不具代表性时热点会换位置，小数据上最快的写法在大数据上未必最快。可验证的做法：同一段代码分别裸跑与在剖面下跑，记录耗时倍数；同一实现换三种输入规模，观察自耗时排名是否改变。",
+        "source": null,
+        "pitfalls": [
+          "先改代码再测：改完才发现耗时在数据库往返或网络等待上，本地 CPU 优化收益接近于零",
+          "只跑一次 timeit 就下结论：单轮结果会被其他进程抢占与频率调节污染，必须 repeat 后取最小值",
+          "拿剖面下的绝对耗时比较两个实现：插桩开销随调用次数放大，结论只对结构相同的代码可比"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-01-01-o1",
+          "q": "timeit 与 cProfile 在性能排查中的分工，下面哪种说法最准确？",
+          "options": [
+            "timeit 量定长片段的绝对耗时，cProfile 定位函数级耗时占比",
+            "cProfile 量绝对耗时，timeit 只统计函数的调用次数",
+            "两者都只能给出函数级耗时占比，无法测单条表达式",
+            "timeit 需要改源码插桩，cProfile 不需要任何插桩"
+          ],
+          "answer": 0,
+          "explain": "B 把两者职责对调，cProfile 的强项是调用次数与占比，其绝对耗时会因插桩被放大；C 忽略了 timeit 可以只测一条表达式；D 说反了，需要解释器级插桩的是 cProfile，timeit 只执行给定语句。A 描述了二者的典型分工。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-01-01-o2",
+          "q": "timeit 用 repeat 跑多轮后通常取最小值而不是平均值，主要理由是什么？",
+          "options": [
+            "最小值代表 CPU 频率最高的那一轮，因此性能最好",
+            "环境噪声只会让某一轮变慢，最小值最接近真实下限",
+            "平均值会被垃圾回收次数除错，导致数值系统性偏大",
+            "最小值能抵消解释器启动的一次性开销，避免重复计入"
+          ],
+          "answer": 1,
+          "explain": "A 把频率波动当成真实能力，而它本身就是噪声；C 说错了对象，平均值不会因为回收次数被除错；D 混淆了摊销，启动开销在每轮都固定存在，最小值消不掉。B 才是取最小的统计理由：干扰只会让样本偏高。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-01-01-o3",
+          "q": "有人看到本地某个函数耗时两秒就去做微优化，上线后总耗时几乎没变，最可能的错因是什么？",
+          "options": [
+            "cProfile 关掉了垃圾回收，导致测量结果失真",
+            "timeit 的 repeat 次数太少，样本量不足",
+            "本地没有生产的网络与数据库等待，剖面重心偏了",
+            "函数被即时编译后计时器读数不准"
+          ],
+          "answer": 2,
+          "explain": "A 把回收影响当成主因，关闭回收只会让测量更干净；B 属于统计精度问题，不会造成数量级偏差；D 描述的是别家运行时的机制，CPython 不做即时编译。C 指出剖面场景不代表生产，改的是本来不占时间的一段。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-01-01-o4",
+          "q": "执行下面代码，t 与 t2 的关系最可能是什么？\nimport timeit\nt = timeit.timeit(\"sum(range(100))\", number=1000)\nt2 = timeit.timeit(\"sum(range(100))\", number=1000)",
+          "options": [
+            "t2 一定小于 t，因为第二次运行享受了缓存预热",
+            "t 与 t2 严格相等，同样的语句与同样次数的循环",
+            "t2 会抛异常，因为同一语句不能被重复执行",
+            "两者接近但不相等，t2 可能略大也可能略小"
+          ],
+          "answer": 3,
+          "explain": "A 假设第二次一定更快，而噪声可正可负；B 忽略了计时器抖动与系统调度，两次读数不会逐位相同；C 说错了机制，同一语句可以被重复执行任意次。D 符合实测：同参数下结果接近，但受调度与缓存影响存在差异。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-01-01-o5",
+          "q": "一个 Web 接口变慢，端到端日志显示响应时间里七成是数据库等待。下一步最合理的动作是？",
+          "options": [
+            "先用 timeit 把序列化函数优化到极限，压掉固定开销",
+            "先按端到端时间拆解，确认等待发生在哪一层再决定改哪里",
+            "直接用编译扩展重写整个请求处理链路，一次性拉满",
+            "把剖面采样频率调到最高，抓取全部函数调用栈"
+          ],
+          "answer": 1,
+          "explain": "A 只优化了占三成的部分，上限受阿姆达尔定律限制；C 用编译扩展换常数因子，对等待没有作用；D 把开销花在采样上，且采样不解决分层定位。B 先拆解端到端时间，才能把力气放在占大头的等待上。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-01-01-s1",
+          "task": "写一个基准脚本，用 timeit 分别测字符串 += 拼接与列表追加后 join 的耗时，再用 cProfile 打印自耗时前五的函数，并输出加速比。",
+          "scaffold": "import cProfile\nimport io\nimport pstats\nimport timeit\n\nN = 10000\n\n\ndef concat_plus(n):\n    text = ''\n    for i in range(n):\n        text += str(i)\n    return text\n\n\ndef concat_join(n):\n    parts = []\n    for i in range(n):\n        parts.append(str(i))\n    return ''.join(parts)\n\n# 第一步：用 timeit 各测三轮并取最小值\n# 第二步：打印耗时与加速比\n# 第三步：用 cProfile 跑 concat_plus，按自耗时排序打印五行",
+          "solution": "import cProfile\nimport io\nimport pstats\nimport timeit\n\nN = 10000\nREPEAT = 3\n\n\ndef concat_plus(n):\n    text = ''\n    for i in range(n):\n        text += str(i)\n    return text\n\n\ndef concat_join(n):\n    parts = []\n    for i in range(n):\n        parts.append(str(i))\n    return ''.join(parts)\n\n\ndef bench(func):\n    timer = timeit.Timer(lambda: func(N))\n    return min(timer.repeat(repeat=REPEAT, number=1))\n\n\ndef profile_once(func):\n    profiler = cProfile.Profile()\n    profiler.enable()\n    func(N)\n    profiler.disable()\n    stream = io.StringIO()\n    pstats.Stats(profiler, stream=stream).sort_stats(\n        'tottime'\n    ).print_stats(5)\n    return stream.getvalue()\n\n\ndef main():\n    t_plus = bench(concat_plus)\n    t_join = bench(concat_join)\n    print(f'concat_plus : {t_plus:.6f}s')\n    print(f'concat_join : {t_join:.6f}s')\n    print(f'speedup     : {t_plus / t_join:.2f}x')\n    print(profile_once(concat_plus))\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 timeit.repeat 至少跑三轮并取最小值，而不是只跑一次",
+            "能否打印两个实现的实际耗时与加速比，数值全部来自测量而非写死",
+            "能否用 pstats 按自耗时排序且只打印前五行",
+            "能否解释为什么剖面下的绝对耗时不能当作优化前后的对比依据"
+          ],
+          "hints": [
+            "把待测逻辑包成无参可调用对象再交给 timeit.Timer，避免把实参写进语句字符串",
+            "pstats 支持 stream 参数，把统计结果写进内存缓冲，便于和其他输出一起打印",
+            "先看自耗时排第一的是哪个函数，再决定要不要为它改动实现"
+          ]
+        }
+      ]
+    },
+    "08-01-02": {
+      "concept": {
+        "oneLine": "把逐元素循环交给编译好的缓冲循环，一次处理一整块数组",
+        "points": [
+          "ndarray 是同 dtype 的值放在连续缓冲里，配形状与步长描述布局，切片不复制数据",
+          "通用函数在 C 层对整块缓冲迭代，省掉逐元素的装箱、类型检查与字节码分派",
+          "广播让形状不同的数组按规则对齐，代价是可能隐式扩展出临时数组",
+          "收益来自循环下沉与减少对象分配，不来自某个库的名字"
+        ],
+        "terms": [
+          {
+            "name": "通用函数",
+            "def": "按元素作用于整个数组的编译实现，输出写入预分配缓冲"
+          },
+          {
+            "name": "广播",
+            "def": "把形状不同的数组按尾维对齐并虚拟扩展的规则"
+          },
+          {
+            "name": "视图",
+            "def": "共享同一块缓冲、只改偏移与步长的数组对象"
+          },
+          {
+            "name": "dtype",
+            "def": "数组元素的定宽类型，决定字节数与溢出行为"
+          }
+        ]
+      },
+      "principle": {
+        "body": "list 装的是指向对象的指针，每个元素都是独立的堆对象；一次逐元素相加要走字节码分派、类型检查、为结果新建对象、调整引用计数。ndarray 把同 dtype 的值连续放在一块缓冲里，用形状与步长描述布局，通用函数的 C 循环直接对裸指针做加法，结果写进预分配输出缓冲，全程不产生 Python 对象。循环仍然存在，只是从解释器层搬到了编译好的 C 层。\n\n视图与副本决定内存行为。基本切片返回共享缓冲的视图，改它会影响原数组；花式索引与布尔索引返回新数组。链式表达式 a + b + c 会先生成中间数组，峰值内存可以到结果的两倍以上；用输出参数或就地运算能把中间分配压掉。\n\n为什么语言层不自己做这件事：Python 的对象模型要求每个值都带类型头与引用计数，无法在不改变语义的前提下把同构数据压成裸缓冲。生态的解法是把容器与运算一起下沉到库，代价是 dtype 变成显式契约：定宽整数溢出会静默回绕，单精度浮点只有七位十进制左右的有效数字，混用不同 dtype 会触发类型提升并产生临时副本。\n\n失效边界同样明确。在 ndarray 上写逐元素循环，每次迭代都要构造一个 numpy 标量对象，比迭代 list 更慢；数组只有几个元素时，调用与形状检查的固定开销盖过收益；带分支的逐元素逻辑无法直接表达成通用函数，要么用条件选择与掩码表达，要么退回 Python 循环。可验证的做法：同一求和任务分别用内置求和、库函数求和、Python 循环累加 ndarray 三种写法各测一批，耗时排序会稳定重现；用数组的基对象属性确认切片是否为视图。",
+        "source": null,
+        "pitfalls": [
+          "在 ndarray 上写 Python 逐元素循环：每次迭代构造 numpy 标量，比迭代 list 更慢",
+          "以为切片一定复制数据：基本切片是视图，改它会静默改到原数组",
+          "用定宽小整数或单精度浮点承载累加：溢出回绕或精度丢失，结果错但不报异常",
+          "把链式表达式写成一行长公式，大数组下同时存在多个中间数组，峰值内存翻倍"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-01-02-o1",
+          "q": "向量化真正省掉的主要开销，下面哪一项描述最准确？",
+          "options": [
+            "逐元素的 Python 对象创建与字节码分派",
+            "数组元素之间的类型转换与精度对齐",
+            "内存分配器本身的管理开销与碎片整理",
+            "解释器启动时的模块导入与符号绑定成本"
+          ],
+          "answer": 0,
+          "explain": "B 说反了，向量化要求元素同 dtype，混合类型并不会被省掉；C 把通用分配开销当成主项，C 层循环同样要分配输出缓冲；D 属于进程启动成本，与单次运算无关。A 点出逐元素装箱与字节码分派才是大头。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-01-02-o2",
+          "q": "对 arr 做基本切片 arr[2:6] 后修改切片结果，原数组也会变，原因是？",
+          "options": [
+            "切片返回深拷贝，之后靠惰性同步把改动写回原数组",
+            "基本切片返回共享同一缓冲的视图，只改了偏移与步长",
+            "arr 自动退化成 list 的子类，切片遵循 list 的语义",
+            "写入触发了写时复制，把原数组整体替换成了新缓冲"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都假设存在复制与回写机制，基本切片不做这件事；C 认错了类型，数组与 list 的切片语义不同。B 正确：视图只携带指针、形状与步长，写入落在同一块内存上。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-01-02-o3",
+          "q": "对 float64 数组写 for x in arr: total += x，实测比同规模 list 版本更慢，原因是什么？",
+          "options": [
+            "numpy 的迭代器不支持浮点元素，每次都触发类型转换",
+            "+= 对数组元素不成立，会抛出隐式转换异常",
+            "每次迭代都要构造 numpy 标量对象，开销高于取 list 元素",
+            "数组元素在内存中并不连续，缓存命中率低于 list"
+          ],
+          "answer": 2,
+          "explain": "A 与事实相反，浮点数组完全可以迭代；B 描述了一个不会发生的异常，累加对 numpy 标量合法；D 把问题归到内存布局，同 dtype 数组恰恰是连续的。C 正确：迭代数组产出 numpy 标量，构造与析构成本高于直接取指针。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-01-02-o4",
+          "q": "执行下面代码，输出是什么？\nimport numpy as np\na = np.full(3, 100, dtype=\"int8\")\nprint((a * 3)[0], (a + a)[0])",
+          "options": [
+            "300 200，越界时自动提升到更宽的整数类型",
+            "44 200，回绕只发生在标量乘法上",
+            "抛出 OverflowError，溢出会被显式拒绝",
+            "44 -56，两次运算都在 int8 上按补码回绕"
+          ],
+          "answer": 3,
+          "explain": "A 假设溢出会触发类型提升，实际 dtype 由输入决定；B 只承认一次回绕，把加法结果算成 200，忽略了它已越过 int8 上限；C 描述的行为不存在，数组溢出静默回绕。D 两个值都按八位补码回绕，符合该 dtype 的语义。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-01-02-o5",
+          "q": "要在四万行带时间戳的记录上按小时聚合求和，之后还要按阈值做布尔筛选，哪种做法最合适？",
+          "options": [
+            "用 csv 模块逐行读入，边读边累加到字典里",
+            "读成字典列表，再用两层 for 循环完成分组聚合",
+            "读成结构化数组或表格对象，按列做向量化聚合与掩码筛选",
+            "先建 sqlite 表逐条插入，再用聚合查询取结果"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 把聚合留在解释器层，四万行仍要跑四万次 Python 循环；D 把开销换成写库与事务成本，除非需要持久化否则不划算。C 让按列运算下沉到编译层，配合布尔掩码一次完成筛选与聚合。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-01-02-s1",
+          "task": "构造十万个 float64 元素，分别用 Python 循环、库函数、布尔掩码三种方式求和，输出各自耗时与相对加速比，并打印切片是否为视图。",
+          "scaffold": "import time\nimport numpy as np\n\nN = 100000\nrng = np.random.default_rng(42)\n\n\ndef sum_with_loop(arr):\n    total = 0.0\n    for value in arr:\n        total += value\n    return total\n\n\ndef bench(func, *args, repeat=3):\n    best = None\n    for _ in range(repeat):\n        start = time.perf_counter()\n        func(*args)\n        cost = time.perf_counter() - start\n        if best is None or cost < best:\n            best = cost\n    return best\n\n# 第一步：生成随机数组与布尔掩码\n# 第二步：三种写法各自计时并打印\n# 第三步：比较结果是否一致，并检查切片是否为视图",
+          "solution": "import time\nimport numpy as np\n\nN = 100000\nrng = np.random.default_rng(42)\n\n\ndef sum_with_loop(arr):\n    total = 0.0\n    for value in arr:\n        total += value\n    return total\n\n\ndef bench(func, *args, repeat=3):\n    best = None\n    for _ in range(repeat):\n        start = time.perf_counter()\n        func(*args)\n        cost = time.perf_counter() - start\n        if best is None or cost < best:\n            best = cost\n    return best\n\n\ndef main():\n    arr = rng.random(N)\n    mask = arr > 0.5\n\n    t_loop = bench(sum_with_loop, arr)\n    t_np = bench(np.sum, arr)\n    t_mask = bench(np.sum, arr[mask])\n\n    print(f'python loop : {t_loop:.6f}s')\n    print(f'library sum : {t_np:.6f}s')\n    print(f'masked sum  : {t_mask:.6f}s')\n    print(f'speedup     : {t_loop / t_np:.1f}x')\n\n    diff = abs(sum_with_loop(arr[mask]) - np.sum(arr[mask]))\n    print(f'max diff    : {diff:.3e}')\n    assert diff < 1e-6\n\n    print('slice is view:', arr[10:20].base is not None)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否让三种写法的结果在可接受误差内一致，并用断言固定下来",
+            "能否用循环外计时并在三轮里取最小值，避免单次抖动误导结论",
+            "能否说清库函数快的机制是循环下沉与免装箱，而不是数据类型更小",
+            "能否用基对象属性判断切片是否共享缓冲，并解释布尔索引为何不是视图"
+          ],
+          "hints": [
+            "先让掩码筛选出来的元素数量可见，才能判断掩码版本省了多少计算",
+            "把计时范围包在函数外层，不要让打印语句挤进被测区间",
+            "切片用基本索引写法才得到视图，布尔数组索引用的是副本"
+          ]
+        }
+      ]
+    },
+    "08-01-03": {
+      "concept": {
+        "oneLine": "把已确认的热点函数换成编译实现，Python 侧只保留一层薄封装",
+        "points": [
+          "三条常见路线：直接写解释器 C 接口扩展、Cython 静态类型化、编译语言绑定",
+          "收益来自去掉解释器分派与对象装箱，属于常数因子优化，不改变算法复杂度",
+          "跨语言边界有固定成本，每次调用都要封送参数与异常，调用太碎会抵消收益",
+          "产物要按平台与解释器版本构建分发，工具链与多平台发布是主要长期负担"
+        ],
+        "terms": [
+          {
+            "name": "C 接口扩展",
+            "def": "直接用解释器提供的对象接口编写并编译成本地模块"
+          },
+          {
+            "name": "静态类型化",
+            "def": "给变量与函数标注编译期可确定的类型，从而生成裸机器码"
+          },
+          {
+            "name": "稳定 ABI",
+            "def": "一套跨小版本不变的二进制接口约定，让一个扩展覆盖多个解释器版本"
+          },
+          {
+            "name": "封送",
+            "def": "在两种语言之间把参数打包、拆包并转换错误表示的过程"
+          }
+        ]
+      },
+      "principle": {
+        "body": "本地扩展的本质是一个动态库，导出一个初始化函数返回模块对象，函数体内用统一的对象指针收发参数。调用一次要走参数解析、把对象拆成机器标量、执行计算、把结果装箱成新对象并维护引用计数，出错时返回空指针并把异常状态交回解释器。Cython 把带类型声明的源码翻译成等价的 C 代码再交给编译器，省掉手写引用计数；编译语言绑定则通过绑定层生成同样的二进制接口，解释器侧看到的是普通函数或类。\n\n三条路线的差别在迁移成本与可控性。手写 C 接口最贴近解释器，性能上限最高，但引用计数全手管，调试成本最高。Cython 允许渐进式改造：先整体编译，再逐段加类型声明，用注解定位仍走对象路径的变量。\n\n收益的量级属于常数因子：把解释器逐字节码分派的循环换成机器码直算裸缓冲，常见区间是三到五十倍，但它不改变平方级与线性级的差距。所以正确顺序是先做算法与数据结构改进，再考虑编译扩展。按阿姆达尔定律，若某段只占总耗时百分之五，即使把它降到零，整体也只快百分之五左右，而构建与分发成本却是长期的。\n\n硬边界是边界成本与对象生命周期。每次跨语言调用都要构造参数、检查类型、转换错误表示，单次成本在百纳秒到微秒量级；若函数每次只做极少的活却要被调用百万次，封送开销会吃掉全部收益，测出来甚至比纯 Python 更慢。另一条边界在内存：编译侧必须严格遵守引用计数规则，漏减就是持续泄漏，多减就是崩溃，而这类错误不会变成可捕获的异常。可验证的做法：固定输入规模，把每次调用处理的元素数从一变到一千，测单元素成本曲线，会看到拐点；长循环调用后观察追踪内存是否单调上升，可以判断计数是否配平。",
+        "source": null,
+        "pitfalls": [
+          "为只占总耗时一小段的热点引入整套编译工具链，多平台构建与轮子维护成本长期高于收益",
+          "在编译侧漏掉引用计数递减或错误分支上的清理，长跑进程内存持续上涨直到被系统杀掉",
+          "把百万次细粒度调用交给编译函数，封送开销盖过计算收益，实测比纯 Python 更慢",
+          "只在开发机的那一个解释器版本上编译，发布时缺少预编译轮子，用户端安装直接失败"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-01-03-o1",
+          "q": "Cython 与直接用解释器 C 接口写扩展，主要区别是什么？",
+          "options": [
+            "Cython 把带类型的源码翻译成 C，省掉手写引用计数",
+            "Cython 是纯 Python 解释器，运行时不产生本地代码",
+            "Cython 生成的是字节码，因此完全不依赖 C 编译器",
+            "Cython 只能在单一操作系统上使用，C 接口才跨平台"
+          ],
+          "answer": 0,
+          "explain": "B 把 Cython 当成解释器，它实际是编译器前端；C 说错了产物，它输出 C 源码再编译成本地扩展；D 与事实相反，生成 C 正是为了跨平台复用。A 描述了真实差异：类型声明让翻译器代为生成拆装箱与计数代码。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-01-03-o2",
+          "q": "把热点函数改成编译扩展后变快，本质上是改善了哪一类成本？",
+          "options": [
+            "把平方级算法降成了线性级算法",
+            "去掉逐字节码分派与对象装箱的常数因子",
+            "减少了需要处理的数据量与内存读写次数",
+            "把内存占用换算成了可以接受的 CPU 时间"
+          ],
+          "answer": 1,
+          "explain": "A 混淆了常数因子与复杂度，编译扩展不改变渐近记号；C 说数据量减少，而输入规模并未变化；D 描述的是一种资源取舍策略，与加速来源无关。B 正确：同样的循环换成机器码直算裸缓冲，省的是每条指令的分派与装箱。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-01-03-o3",
+          "q": "有人给一个每次只处理两个浮点数的小函数写了编译扩展，实测反而更慢，原因是什么？",
+          "options": [
+            "编译扩展不支持浮点参数，值被隐式截断成整数",
+            "编译时优化等级没开，生成的机器码退化了",
+            "跨边界封送参数的固定开销超过了这点计算量",
+            "扩展里永久持有全局锁，其他线程被完全饿死"
+          ],
+          "answer": 2,
+          "explain": "A 与事实相反，浮点是最常见的封送类型；B 把问题归到编译选项，即便开满优化也改不了边界成本；D 描述的是并发影响，不解释单线程下变慢。C 指出每次调用都要打包参数并转换错误表示，工作量太小时被开销吞掉。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-01-03-o4",
+          "q": "在 Linux 上执行下面这段代码并假设动态库可正常加载，t2 与 t1 的关系最可能是？\nimport ctypes, timeit\nlib = ctypes.CDLL(\"libc.so.6\")\nlib.abs.argtypes = [ctypes.c_int]\nlib.abs.restype = ctypes.c_int\nt1 = timeit.timeit(\"abs(-5)\", number=100000)\nt2 = timeit.timeit(\"lib.abs(-5)\", number=100000, globals=globals())",
+          "options": [
+            "t2 明显小于 t1，因为 C 实现少了 Python 层的包装",
+            "两者基本相等，因为最终调用的都是同一个 C 函数",
+            "t2 一定抛出属性错误，因为绑定函数没有类型信息",
+            "t2 明显大于 t1，因为每次调用都要跨语言边界封送参数"
+          ],
+          "answer": 3,
+          "explain": "A 把 C 实现的算法优势等同于调用路径更短，忽略了封送成本；B 只看终点不看路径，内置调用不经过绑定层；C 说错了错误类型，已声明的类型信息不影响调用合法性。D 符合实测：每次调用都要打包参数并切换调用约定，开销远高于内置函数。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-01-03-o5",
+          "q": "一个数值管道里六成时间花在纯 Python 双层循环上，且每周要发布到三个平台，最合适的方案是？",
+          "options": [
+            "直接手写 C 接口扩展，逐平台编译并维护轮子矩阵",
+            "先用数组库把这段循环向量化，再评估是否仍需编译扩展",
+            "把整个项目改写成编译语言，Python 只留一层胶水",
+            "给函数加结果缓存，用空间换时间绕开这段计算"
+          ],
+          "answer": 1,
+          "explain": "A 跳过更便宜的向量化，直接背上多平台构建负担；C 把局部热点升级成整体重写，迁移风险过高；D 用缓存掩盖计算量，输入变化时命中率归零。B 先用最小代价换掉解释器循环，只有剩余热点仍显著时才值得上编译。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-01-03-s1",
+          "task": "写脚本用 ctypes 调用 C 库的整块内存复制，与 Python 逐字节循环复制对比耗时，输出倍数关系并解释边界开销如何被摊薄。",
+          "scaffold": "import ctypes\nimport ctypes.util\nimport time\n\nSIZE = 1 << 20\n\n\ndef load_memcpy():\n    candidates = []\n    found = ctypes.util.find_library('c')\n    if found:\n        candidates.append(found)\n    candidates.extend(['libc.so.6', 'msvcrt.dll', 'msvcrt'])\n    for name in candidates:\n        try:\n            lib = ctypes.CDLL(name)\n            fn = lib.memcpy\n        except (OSError, AttributeError):\n            continue\n        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]\n        fn.restype = ctypes.c_void_p\n        return fn\n    return None\n\n# 第一步：写逐字节复制的 Python 版本\n# 第二步：写一次调用搬整块的绑定版本\n# 第三步：各测三轮取最小值并打印倍数",
+          "solution": "import ctypes\nimport ctypes.util\nimport time\n\nSIZE = 1 << 20\n\n\ndef load_memcpy():\n    candidates = []\n    found = ctypes.util.find_library('c')\n    if found:\n        candidates.append(found)\n    candidates.extend(['libc.so.6', 'msvcrt.dll', 'msvcrt'])\n    for name in candidates:\n        try:\n            lib = ctypes.CDLL(name)\n            fn = lib.memcpy\n        except (OSError, AttributeError):\n            continue\n        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]\n        fn.restype = ctypes.c_void_p\n        return fn\n    return None\n\n\ndef copy_with_loop(src, dst):\n    for index in range(len(src)):\n        dst[index] = src[index]\n\n\ndef copy_with_memcpy(memcpy, src):\n    buffer = ctypes.create_string_buffer(len(src))\n    view = (ctypes.c_char * len(src)).from_buffer_copy(src)\n    memcpy(buffer, view, len(src))\n    return buffer.raw\n\n\ndef bench(func, *args, repeat=3):\n    best = float(\"inf\")\n    for _ in range(repeat):\n        start = time.perf_counter()\n        func(*args)\n        best = min(best, time.perf_counter() - start)\n    return best\n\n\ndef main():\n    src = bytes(SIZE)\n    dst = bytearray(SIZE)\n    t_loop = bench(copy_with_loop, src, dst)\n    print(f'python loop : {t_loop:.4f}s')\n\n    memcpy = load_memcpy()\n    if memcpy is None:\n        print('memcpy not available')\n        return\n    t_mem = bench(copy_with_memcpy, memcpy, src)\n    print(f'one memcpy  : {t_mem:.6f}s')\n    print(f'speedup     : {t_loop / t_mem:.0f}x')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否测出一次调用的整块复制比逐字节循环快一到两个数量级",
+            "能否说明快的原因：边界开销固定，一次调用搬的字节越多，摊到每字节越少",
+            "能否讲清循环版本慢在每次迭代都要走一遍解释器的下标读与写",
+            "能否把结论推广到编译扩展的适用条件：单次调用必须做足够多的活"
+          ],
+          "hints": [
+            "先固定缓冲区大小，再用同样的 repeat 次数分别计时，保证两边口径一致",
+            "注意逐字节复制要写入可变的字节数组，不能直接改不可变字节串",
+            "把每字节成本算出来，与单次调用的固定开销对照，就能看出拐点在哪"
+          ]
+        }
+      ]
+    },
+    "08-01-04": {
+      "concept": {
+        "oneLine": "引用计数即时释放，环形引用交给分代收集器兜底",
+        "points": [
+          "对象头里带引用计数，计数归零立刻释放，不需要等待一次扫描",
+          "引用计数看不到环，两个对象互指时计数永远到不了零，由分代收集器负责",
+          "只有可能持有引用的容器对象进入分代链表，整数与字符串这类不参与",
+          "最终化与弱引用的回调时机在环里不确定，资源释放应当显式进行"
+        ],
+        "terms": [
+          {
+            "name": "引用计数",
+            "def": "对象头里的整数，记录有多少处引用指向它"
+          },
+          {
+            "name": "循环垃圾",
+            "def": "彼此引用、外部已不可达、计数却不为零的一组对象"
+          },
+          {
+            "name": "分代收集",
+            "def": "按存活次数把对象分层，只频繁扫描最年轻的一层"
+          },
+          {
+            "name": "最终化",
+            "def": "对象被回收前调用其清理钩子的过程，时机不确定"
+          }
+        ]
+      },
+      "principle": {
+        "body": "每个对象头部有引用计数与类型指针两个字段。把对象赋给名字、放进容器、作为参数传出，计数加一；名字重新绑定、容器删除元素、函数返回，计数减一。减到零时立刻调用该类型的释放函数，归还内存；若它还持有别的对象，那些对象的计数继续减，可能连锁释放一整棵无环引用树。这条路径的好处是确定性：离开作用域就还内存，不必等一次扫描。\n\n引用计数的结构性盲区是环。两个对象互指时，外部引用全部撤掉后两者计数仍各为一，永远到不了零。分代收集器定期从根集合出发做可达性扫描：新对象进最年轻的一代，经历过一次回收仍存活就晋升到下一代，最老的一代很少被扫。扫描时先减去容器内部的相互引用计数，把只被环持有的对象识别出来，再断开并释放。触发频率由阈值控制，年轻代最频繁、最便宜，因为绝大多数对象朝生夕死。\n\n为什么不全部改用追踪式回收：引用计数把释放成本摊到每次赋值，停顿极短，符合解释器交互式的定位；代价是计数维护本身有开销，且处理不了环。分代则利用了存活率的偏斜：全堆扫描的成本与存活对象数成正比，而只扫年轻代的成本与新增对象数成正比，长跑服务里这个差别决定了吞吐。\n\n边界值得记住。只有被标记为可追踪的容器才进分代链表，整数与字符串不进，所以对它们查询追踪状态会得到否。对象一旦实现清理钩子，环里的最终化顺序不确定；早期实现直接把这类环判成不可回收，新实现允许调用清理钩子并回收，但如果钩子让对象重新被引用，回收会失败，对象被塞进收集器的遗留列表。可验证的做法：用引用计数查询观察赋值与容器插入带来的变化；用弱引用判断对象是否真的消失；比较手动触发回收前后的返回值。",
+        "source": null,
+        "pitfalls": [
+          "依赖清理钩子关闭文件或连接：环里的最终化时点不确定，资源可能长期不释放",
+          "用普通字典做缓存持有强引用，对象永不回收，进程内存随请求数单调上涨",
+          "在长生命周期列表里不断追加大对象却不清理，直到内存耗尽才被发现",
+          "为了省开销直接禁用分代收集，长跑进程里的环形垃圾持续累积无人处理"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-01-04-o1",
+          "q": "引用计数与分代收集在 CPython 里的分工，下面哪种说法准确？",
+          "options": [
+            "引用计数负责无环对象的即时释放，分代收集负责找出环",
+            "分代收集负责全部对象释放，引用计数只用于统计用途",
+            "两者都在解释器启动时一次性完成，运行期不再介入",
+            "引用计数只对容器类型生效，标量对象交给分代收集"
+          ],
+          "answer": 0,
+          "explain": "B 把主次颠倒，绝大多数释放由引用计数完成；C 描述的是启动期行为，二者都在运行期持续工作；D 说反了，标量恰恰不参与分代追踪。A 正确：环是引用计数唯一的结构性盲区，交给周期性扫描处理。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-01-04-o2",
+          "q": "分代收集把对象分成多代，主要依据的假设是什么？",
+          "options": [
+            "对象的内存地址越高越老，按地址区间分代",
+            "新对象死亡率高，只频繁扫描年轻代就能覆盖多数垃圾",
+            "每一代对应一种对象类型，按类型分别回收",
+            "每代保存固定数量的对象，按数量轮转淘汰"
+          ],
+          "answer": 1,
+          "explain": "A 用地址推断年龄，与对象实际寿命无关；C 混淆了代与类型的划分维度；D 描述的是容量轮转，真实机制按经历过的回收次数晋升。B 是分代假设的核心：大部分对象朝生夕死，扫描年轻代性价比最高。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-01-04-o3",
+          "q": "下面哪种写法会让对象在逻辑上已经不用了却长期不被释放？",
+          "options": [
+            "在上下文管理器里打开文件，退出代码块后自动关闭",
+            "用弱值字典做对象旁路缓存，键值都不增加引用计数",
+            "全局缓存字典以对象为键长期持有强引用且从不删除",
+            "函数内部创建临时列表，函数返回后不再持有引用"
+          ],
+          "answer": 2,
+          "explain": "A 靠上下文管理器确定性释放，不会滞留；B 的弱引用不增加计数，正是为避免滞留；D 的临时列表在函数返回后计数归零。C 用强引用做全局缓存，除非显式删除键，否则对象无法回收。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-01-04-o4",
+          "q": "执行下面代码，最后一行的输出最可能是什么？\nimport gc\nclass Node:\n    pass\na = Node()\nb = Node()\na.peer = b\nb.peer = a\ndel a\ndel b\nprint(gc.collect() > 0)",
+          "options": [
+            "False，两个对象互相引用，计数都不为零，无法回收",
+            "True，因为 del 会立刻把两个对象的引用计数减到零",
+            "抛出 NameError，因为 a 与 b 已经在前面被删除",
+            "True，环不可达由分代收集识别并回收，del 本身没有释放它们"
+          ],
+          "answer": 3,
+          "explain": "A 只看了引用计数这一层，忽略回收调用会断开不可达环；B 的理由错了，删除名字后两者计数各为一并不为零；C 不会发生，最后一行不再访问这两个名字。D 同时给出结果与正确机制。",
+          "tag": "boundary"
+        },
+        {
+          "id": "08-01-04-o5",
+          "q": "一个长期运行的服务内存持续上涨，怀疑有环形引用未被回收，最合理的排查顺序是？",
+          "options": [
+            "先禁用分代收集减少开销，观察内存是否稳定",
+            "先用对象清单或分配追踪定位增长的类型，再判断是否为环引用",
+            "把收集阈值调到极低，强制每次分配都触发回收",
+            "先升级解释器版本，指望新版自动修掉这个问题"
+          ],
+          "answer": 1,
+          "explain": "A 方向相反，禁用收集会让环垃圾积累得更快；C 用极高频率扫描换内存，吞吐明显下降且掩盖根因；D 把未知问题寄托于版本变化。B 先查清到底是谁在涨，再决定改引用结构还是调阈值。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-01-04-s1",
+          "task": "构造一对互相引用的对象，用弱引用与手动触发的回收验证它们能被回收，并打印引用计数作为证据。",
+          "scaffold": "import gc\nimport sys\nimport weakref\n\n\nclass Node:\n    def __init__(self, name):\n        self.name = name\n        self.peer = None\n\n\ndef build_cycle():\n    first = Node(\"first\")\n    second = Node(\"second\")\n    first.peer = second\n    second.peer = first\n    return first, second, weakref.ref(first), weakref.ref(second)\n\n# 第一步：打印成环后第一个对象的引用计数\n# 第二步：删除两个强引用后检查弱引用是否还活着\n# 第三步：手动触发回收，再检查弱引用并断言已消失",
+          "solution": "import gc\nimport sys\nimport weakref\n\n\nclass Node:\n    def __init__(self, name):\n        self.name = name\n        self.peer = None\n\n\ndef build_cycle():\n    first = Node(\"first\")\n    second = Node(\"second\")\n    first.peer = second\n    second.peer = first\n    return first, second, weakref.ref(first), weakref.ref(second)\n\n\ndef main():\n    gc.collect()\n    first, second, first_ref, second_ref = build_cycle()\n    print('refcount of first  :', sys.getrefcount(first))\n\n    del first\n    del second\n    print('alive before collect:', first_ref() is not None)\n\n    collected = gc.collect()\n    print('collected objects  :', collected)\n    print('alive after collect:', first_ref() is not None)\n\n    assert first_ref() is None\n    assert second_ref() is None\n    print('cycle reclaimed')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否打印出成环后引用计数大于一的证据，说明计数无法归零",
+            "能否在手动触发回收前确认对象仍然存活，回收后确认已消失",
+            "能否解释为什么弱引用可以在不延长对象寿命的前提下做存活探测",
+            "能否说明把清理逻辑放进对象钩子的风险，以及更稳的替代做法"
+          ],
+          "hints": [
+            "弱引用只记录位置不增加计数，用它来观察对象是否还活着最干净",
+            "引用计数查询返回的值会包含查询时临时增加的这一处引用",
+            "回收函数的返回值是本次回收的对象数，不必与环的元素个数相等"
+          ]
+        }
+      ]
+    },
+    "08-01-05": {
+      "concept": {
+        "oneLine": "按每种操作的调用频次挑容器，别让线性查找藏在循环里",
+        "points": [
+          "列表随机访问是常数时间，成员判断与头部插入是线性时间，二者成本差一个数量级",
+          "集合与字典的平均查找是常数时间，代价是元素必须可哈希且内存占用更高",
+          "复杂度只在规模足够大时主导，小集合上建表成本可能让更慢的结构反而更快",
+          "要看最内层操作的总调用次数，单次操作快不等于整段代码快"
+        ],
+        "terms": [
+          {
+            "name": "摊还成本",
+            "def": "把偶发的昂贵操作摊到连续多次廉价操作上得到的平均成本"
+          },
+          {
+            "name": "负载因子",
+            "def": "哈希表里已用槽位与总槽位的比值，超过阈值就扩容重排"
+          },
+          {
+            "name": "哈希冲突",
+            "def": "不同键算出同一槽位，需要探测下一位置而造成退化"
+          },
+          {
+            "name": "常数因子",
+            "def": "渐近复杂度相同的前提下，实际耗时的倍数差异"
+          }
+        ]
+      },
+      "principle": {
+        "body": "列表是连续指针数组，按索引取元素直接算偏移，常数时间；尾部追加在容量足够时也是常数时间，容量不足时按比例扩容并整体复制，摊还下来仍是常数时间；而头部插入或弹出必须搬移后面所有元素，是线性时间。集合与字典是哈希表，查找先算哈希再定位槽位，平均常数时间，最坏情况下所有键落进同一条探测序列会退化成线性。负载因子超过阈值时扩容并重排，单次昂贵但摊还后仍是常数。\n\n为什么不做成一个处处都快的结构：随机访问、保持插入顺序、两端增删、快速去重这几个需求彼此冲突。连续数组换来缓存友好与索引，代价是中间插入要搬移；哈希表换来常数查找，代价是表里要留空槽导致内存放大，并失去天然顺序。语言提供多种容器，本质是把选择权交给按操作画像做决策的人。\n\n失效边界在规模与常数因子上。元素只有几个时，列表的成员判断往往快过先建集合，因为建表的哈希计算与分配还没摊开；反过来在十万次循环里对上千元素的列表做成员判断，总比较次数到亿级，换成集合能把整段从秒级压到毫秒级。第二个边界是键的成本：对长字符串反复求哈希，哈希本身可能比短列表的线性比较更贵。\n\n可验证的结论要用同一份数据测出来。对同一批值分别用列表与集合做同样次数的成员判断，记录总耗时比值；对比头部弹出与双端队列左端弹出的差异，会看到差距随规模线性扩大；向字典连续插入大量键并观察单次插入成本，会在扩容点出现尖峰。只要把探针值放在集合内外各占一半，命中与未命中的成本都能被覆盖。",
+        "source": null,
+        "pitfalls": [
+          "在循环里用列表做成员判断，十万次乘以千元素规模，总比较次数直接到亿级",
+          "用列表头部弹出实现队列，每次出队搬移整个列表，吞吐随队列长度下降",
+          "为了去重先塞进列表再逐个判断是否存在，而集合一行就能完成同一件事",
+          "依赖集合的迭代顺序做输出，字符串哈希带随机化，跨进程顺序会变"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-01-05-o1",
+          "q": "关于列表与集合的成员判断，下面哪种描述符合实际？",
+          "options": [
+            "列表是线性扫描，集合平均常数时间靠哈希定位",
+            "两者都是常数时间，差别只在于内存占用不同",
+            "集合是线性时间，因为它要先遍历所有元素完成去重",
+            "列表的成员判断会被解释器优化成哈希查找"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了实现差异，列表没有任何索引结构可用于值查找；C 把去重时的遍历成本当成查询成本；D 描述的优化并不存在，列表没有哈希表。A 正确：列表逐项比较，集合先算哈希再定位槽位。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-01-05-o2",
+          "q": "列表尾部追加在容量不足时要整体复制，为什么仍算摊还常数时间？",
+          "options": [
+            "因为复制操作在编译层完成，耗时可忽略不计",
+            "因为容量按比例增长，复制成本被后续多次追加摊薄",
+            "因为只在列表为空时复制一次，之后容量固定不变",
+            "因为追加会先插入占位符，复制推迟到读取时才发生"
+          ],
+          "answer": 1,
+          "explain": "A 把复制当成免费操作，实际成本与元素数成正比；C 说错了触发条件，容量耗尽时都会扩容；D 描述的延迟复制并不存在，追加需要立即可用的连续空间。B 描述了按比例增长带来的几何级数摊还。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-01-05-o3",
+          "q": "下面这段代码在十万条数据上极慢，最该改的地方是？\nseen = []\nfor item in data:\n    if item not in seen:\n        seen.append(item)",
+          "options": [
+            "把 seen 换成双端队列，提升两端插入的速度",
+            "把追加改成头部插入，减少尾部容量压力",
+            "把 seen 换成集合，把每次线性查找降到平均常数时间",
+            "给循环加上下标枚举，省掉迭代器的额外开销"
+          ],
+          "answer": 2,
+          "explain": "A 换了结构却没改查找方式，成员判断在双端队列上仍是线性；B 把插入改到头部，每次插入反而变成线性；D 只加了下标，与查找成本无关。C 直接消除了内层线性扫描，是唯一把总工作量降下来的改法。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-01-05-o4",
+          "q": "执行下面代码，输出是什么？\nfrom collections import deque\nd = deque([1, 2, 3])\nd.appendleft(0)\nd.pop()\nprint(list(d), d[0])",
+          "options": [
+            "[1, 2, 3] 1，因为双端队列不支持左端插入",
+            "[0, 1, 2, 3] 0，因为右端弹出不会真正删除元素",
+            "[0, 1, 2] 1，因为取下标时跳过了第一个元素",
+            "[0, 1, 2] 0，左端插入与右端弹出各生效一次"
+          ],
+          "answer": 3,
+          "explain": "A 假设左端插入不存在，而双端队列正是为此设计；B 多留了被弹出的三，弹出不会把元素还回来；C 把下标算错，第一个元素就是零。D 与实测一致：左端插入、右端弹出各一次后剩三个元素。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-01-05-o5",
+          "q": "要维护一个滑动窗口，频繁在两端增删，并且每一步都要拿到窗口内最小值，哪种组合最合适？",
+          "options": [
+            "列表加排序，每次取最小值前对整个窗口重排一遍",
+            "双端队列存窗口元素，另用单调队列维护最小值",
+            "集合存窗口元素，取最小值时调用内置最小值函数",
+            "字典按元素计数，取最小值时遍历全部键"
+          ],
+          "answer": 1,
+          "explain": "A 每次排序的代价是线性的对数倍乘积，滑动一步就付一次；C 去掉了重复元素，无法表达窗口内的重复计数；D 要靠遍历找最小，单次仍是线性且键必须可哈希。B 用双端队列保持两端操作常数时间，单调队列让最小值查询摊还常数时间。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-01-05-s1",
+          "task": "写一个基准脚本，对同一份数据分别用列表与集合做数千次成员判断并输出耗时比值，再对比列表头部弹出与双端队列左端弹出的成本。",
+          "scaffold": "import timeit\nfrom collections import deque\n\nSIZE = 1000\nROUNDS = 5000\n\nvalues = list(range(SIZE))\nvalues_set = set(values)\nprobes = [i % (SIZE * 2) for i in range(ROUNDS)]\n\n\ndef membership_in_list():\n    hits = 0\n    for probe in probes:\n        if probe in values:\n            hits += 1\n    return hits\n\n\ndef membership_in_set():\n    hits = 0\n    for probe in probes:\n        if probe in values_set:\n            hits += 1\n    return hits\n\n# 第一步：补两个队列实现的函数，各自在函数内建数据\n# 第二步：用 timeit 各测三轮取最小值\n# 第三步：打印两组耗时与比值",
+          "solution": "import timeit\nfrom collections import deque\n\nSIZE = 1000\nROUNDS = 5000\n\nvalues = list(range(SIZE))\nvalues_set = set(values)\nprobes = [i % (SIZE * 2) for i in range(ROUNDS)]\n\n\ndef membership_in_list():\n    hits = 0\n    for probe in probes:\n        if probe in values:\n            hits += 1\n    return hits\n\n\ndef membership_in_set():\n    hits = 0\n    for probe in probes:\n        if probe in values_set:\n            hits += 1\n    return hits\n\n\ndef pop_front_list(size):\n    items = list(range(size))\n    for _ in range(size):\n        items.pop(0)\n\n\ndef popleft_deque(size):\n    items = deque(range(size))\n    for _ in range(size):\n        items.popleft()\n\n\ndef bench(func, *args, repeat=3):\n    timer = timeit.Timer(lambda: func(*args))\n    return min(timer.repeat(repeat=repeat, number=1))\n\n\ndef main():\n    t_list = bench(membership_in_list)\n    t_set = bench(membership_in_set)\n    print(f'list membership : {t_list:.4f}s')\n    print(f'set  membership : {t_set:.4f}s')\n    print(f'ratio           : {t_list / t_set:.1f}x')\n\n    t_pop = bench(pop_front_list, 20000)\n    t_popleft = bench(popleft_deque, 20000)\n    print(f'list pop front  : {t_pop:.4f}s')\n    print(f'deque popleft   : {t_popleft:.4f}s')\n    print(f'ratio           : {t_pop / t_popleft:.1f}x')\n\n    assert membership_in_list() == membership_in_set()\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否测出集合版本明显快于列表版本，并说明差距来自查找方式而非数据类型",
+            "能否让两个队列实现的输入在函数内部重建，避免第二次计时跑在空容器上",
+            "能否用断言确认两种成员判断的命中数完全一致，排除比较口径不同",
+            "能否解释小规模数据上换成集合未必更快，以及建表成本的摊薄条件"
+          ],
+          "hints": [
+            "探针值一半在集合内一半在外，命中与未命中都会被执行到",
+            "计时用的函数应当在内部创建数据，否则第二轮起容器已空，结果不可比",
+            "先算清楚总比较次数，再判断换成哈希结构值不值得"
+          ]
+        }
+      ]
+    },
+    "08-01-06": {
+      "concept": {
+        "oneLine": "浅尺寸只算对象自身，真实占用要连整张引用图一起算",
+        "points": [
+          "浅尺寸查询返回对象自身的字节数，列表含指针数组但不含元素对象",
+          "递归求总大小要沿引用图遍历并按对象身份去重，否则共享子对象会被重复计入",
+          "分配追踪记录每次分配的规模与调用栈，能给出峰值以及两份快照之间的差",
+          "对象头有固定开销，容器层级越多，实际占用离净数据越远"
+        ],
+        "terms": [
+          {
+            "name": "浅尺寸",
+            "def": "只统计对象自身与其直接持有的缓冲，不含被引用对象"
+          },
+          {
+            "name": "保留尺寸",
+            "def": "删掉这个对象后真正能释放的字节数，共享结构会相互抵扣"
+          },
+          {
+            "name": "分配快照",
+            "def": "按调用位置聚合的一份分配记录，可做两份之间的差异比较"
+          },
+          {
+            "name": "对象头",
+            "def": "每个对象开头的引用计数与类型指针，属于固定额外开销"
+          }
+        ]
+      },
+      "principle": {
+        "body": "浅尺寸查询走的是对象自身的实现，返回它占用的字节数。对列表来说，这包含对象头与存放指针的数组，每个元素占一个指针宽度，不包含指针指向的对象。所以由同样个数的零填充的列表与由整数构造的列表，测得的值几乎相同，尽管后者多出一批整数对象；只有当值落在小整数缓存区间内时，那些整数才不需要额外分配。\n\n真实占用要沿引用图递归求和，并对同一个对象只计一次。两个容器共享同一批子对象时，逐条递归会把共享部分算两遍，这正是估算偏高的常见来源。另一个更有用的指标是保留尺寸：删掉某个对象真正能释放多少内存，它在共享结构上远小于各子对象浅尺寸之和。做容量规划时该看保留尺寸，做对象开销对比时看浅尺寸。\n\n分配追踪走的是解释器分配器的钩子，每次分配都记录规模与调用栈。它能给出当前与峰值的字节数，也能导出按文件行号聚合的分配表，再对两份快照求差，回答哪个位置涨了多少。这类信息是浅尺寸查询给不出来的，因为后者只知道单个对象多大，不知道总共有多少份、由谁分配。\n\n边界必须讲清。分配追踪看到的是解释器分配器视野内的字节，直接用内存映射建立的大块缓冲、以及外部库自己管理的内存可能不计入，必须用进程常驻内存交叉验证；追踪本身要为每次分配记录回溯，开销可观，不该在压测里长期开启。可验证的做法：对同一份数据先求各元素浅尺寸之和，再与追踪峰值对照，前者通常明显偏小；把同样数量的双精度值分别放进列表与定宽数组，跟踪峰值会稳定显示出数倍差距。",
+        "source": null,
+        "pitfalls": [
+          "用浅尺寸查询估算整个列表的真实内存，漏掉全部元素对象，低估数倍到数十倍",
+          "递归求和时不做身份去重，共享子对象被多个父对象重复计入，估算虚高",
+          "把追踪峰值当成进程真实占用，忽略内存映射缓冲与外部库自管内存",
+          "在压测中常驻开启分配追踪，回溯记录本身把内存与耗时一起推高"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-01-06-o1",
+          "q": "浅尺寸查询与分配追踪给出的数字，区别在哪里？",
+          "options": [
+            "前者只算对象自身，后者统计分配器记录的分配量",
+            "两者完全等价，差别只在报告的单位不同",
+            "前者包含全部子对象，后者只统计最顶层的对象",
+            "后者只能统计编译扩展的分配，前者只管纯 Python 对象"
+          ],
+          "answer": 0,
+          "explain": "B 把两种口径当成单位差异，实际统计范围不同；C 说反了，浅尺寸恰恰不含被引用对象；D 与事实相反，分配追踪走的是解释器分配器。A 点出了对象自身大小与分配记账之间的本质区别。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-01-06-o2",
+          "q": "两个元素个数相同、只是一个用零填充一个用整数构造的列表，浅尺寸几乎相同，原因是？",
+          "options": [
+            "整数对象比指针小，两者刚好抵消",
+            "浅尺寸只算对象头与指针数组，不含元素对象",
+            "整数构造的列表会自动回收元素，不占额外内存",
+            "小整数缓存让两种写法共用同一批整数对象"
+          ],
+          "answer": 1,
+          "explain": "A 假设元素大小被计入，而指针数组只存地址；C 说整数被回收，实际它们仍被列表引用；D 只解释了缓存区间内的值，超出区间的整数并未缓存。B 才是原因：两者承载的指针数量相同，元素对象不在计算范围内。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-01-06-o3",
+          "q": "有人对嵌套结构做递归求和，得到明显偏大的数字，最可能的原因是什么？",
+          "options": [
+            "递归深度不够，漏掉了深层的子对象",
+            "浮点累加顺序不同，导致结果系统性偏移",
+            "共享子对象被重复计数，没有按身份去重",
+            "查询函数对字典返回了双倍的字节数"
+          ],
+          "answer": 2,
+          "explain": "A 会导致偏小而不是偏大；B 描述的误差只有几分之一字节的量级，无法解释明显偏大；D 属于对实现的猜测，查询并不翻倍返回。C 符合典型症状：同一批子对象被多个父容器引用时，逐条递归会重复累加。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-01-06-o4",
+          "q": "在 64 位 CPython 上执行下面代码，三个值的关系是什么？\nimport sys\nprint(sys.getsizeof([]), sys.getsizeof([1]), sys.getsizeof([1, 2]))",
+          "options": [
+            "后两个各比前一个多一个指针宽度的字节",
+            "三者相等，因为空列表也预留了元素槽位",
+            "第一个最小，后两个相等，因为整数被缓存",
+            "三个值依次翻倍，容量按几何级数扩展"
+          ],
+          "answer": 0,
+          "explain": "B 假设空列表已预留槽位，实际空列表的指针数组长度为 0；C 混淆了整数是否缓存与列表自身大小，缓存不改变指针数组长度；D 描述的是扩容策略，不是当前的浅尺寸。A 与实测一致：每个槽位是一个指针宽度。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-01-06-o5",
+          "q": "一个离线脚本要处理五千万个双精度浮点值并求和，内存上限五百兆，最合适的存储方式是？",
+          "options": [
+            "普通浮点列表，遍历时逐个累加",
+            "高精度十进制对象列表，保证结果精确",
+            "分块嵌套列表，用小分块控制单块规模",
+            "定宽双精度数组，按块读取后分段求和"
+          ],
+          "answer": 3,
+          "explain": "A 的列表为每个值建独立对象，仅元素就远超上限；B 换成十进制对象后单个更大、运算更慢；C 只改变了组织方式，元素对象总量并未减少。D 用连续双精度缓冲，每元素固定八个字节，配合分块求和可控峰值。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-01-06-s1",
+          "task": "写脚本用浅尺寸查询与分配追踪两种口径测量一百万个浮点值存成列表与定宽数组的占用，输出两种数字并解释差异来源。",
+          "scaffold": "import array\nimport sys\nimport tracemalloc\n\nCOUNT = 1000000\n\n\ndef build_list():\n    return [float(i) for i in range(COUNT)]\n\n\ndef build_array():\n    return array.array(\"d\", (float(i) for i in range(COUNT)))\n\n\ndef traced_peak(func):\n    tracemalloc.start()\n    obj = func()\n    current, peak = tracemalloc.get_traced_memory()\n    tracemalloc.stop()\n    return obj, current, peak\n\n# 第一步：打印单个浮点与一千项列表的浅尺寸\n# 第二步：两种容器各自测追踪峰值\n# 第三步：输出峰值与比值，并解释为什么浅尺寸偏小",
+          "solution": "import array\nimport sys\nimport tracemalloc\n\nCOUNT = 1000000\n\n\ndef build_list():\n    return [float(i) for i in range(COUNT)]\n\n\ndef build_array():\n    return array.array(\"d\", (float(i) for i in range(COUNT)))\n\n\ndef traced_peak(func):\n    tracemalloc.start()\n    obj = func()\n    current, peak = tracemalloc.get_traced_memory()\n    tracemalloc.stop()\n    return obj, current, peak\n\n\ndef shallow_report():\n    sample = [float(i) for i in range(1000)]\n    print('one float      :', sys.getsizeof(sample[0]))\n    print('list of 1000   :', sys.getsizeof(sample))\n    total = sys.getsizeof(sample) + sum(\n        sys.getsizeof(value) for value in sample\n    )\n    print('list plus items:', total)\n\n\ndef main():\n    shallow_report()\n    list_obj, list_current, list_peak = traced_peak(build_list)\n    array_obj, array_current, array_peak = traced_peak(build_array)\n\n    print('list  live MiB : {:.1f}'.format(list_current / 2 ** 20))\n    print('list  peak MiB : {:.1f}'.format(list_peak / 2 ** 20))\n    print('array live MiB : {:.1f}'.format(array_current / 2 ** 20))\n    print('array peak MiB : {:.1f}'.format(array_peak / 2 ** 20))\n    print('ratio          : {:.1f}x'.format(list_peak / array_peak))\n\n    assert len(list_obj) == len(array_obj)\n    assert list_peak > array_peak\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否分别打印浅尺寸与追踪峰值，并指出两者相差的主要来源",
+            "能否算出单个元素对象的开销加上一个指针宽度，与列表总量相互印证",
+            "能否说明定宽数组为何只用每元素八个字节，而列表要为每个值建独立对象",
+            "能否讲清追踪结果为何要拿进程常驻内存复核，尤其在有大块外部缓冲时"
+          ],
+          "hints": [
+            "先把一千万级别的规模降到一百万，保证脚本在两三秒内跑完",
+            "追踪要包住对象的创建过程，否则峰值抓不到构造期的临时对象",
+            "比较两种容器时用同一份数值序列，避免数据本身差异干扰结论"
+          ]
+        }
+      ]
+    }
+  }
+}

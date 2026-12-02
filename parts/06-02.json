@@ -1,0 +1,689 @@
+{
+  "topicId": "06-02",
+  "leaves": {
+    "06-02-01": {
+      "concept": {
+        "oneLine": "用裸 assert 表达期望，失败时由 pytest 还原出参与比较的每个值",
+        "points": [
+          "测试文件与测试函数按命名约定被收集，函数名以 test_ 开头，文件名以 test_ 开头或 _test 结尾",
+          "断言直接写 assert 表达式，不需要记 assertEqual 一类的专用方法名，也不需要继承基类",
+          "断言重写只对 pytest 自己导入的模块生效，业务模块里的 assert 不会展开中间值",
+          "pytest.raises 断言异常类型，pytest.approx 比较浮点，两者补上了裸 assert 表达不了的期望",
+          "一条测试锁一个可观测行为，断言指向返回值、抛出的异常或副作用，而不是「函数没抛异常」"
+        ],
+        "terms": [
+          { "name": "assert 重写", "def": "pytest 导入测试模块时改写 assert 的语法树，把子表达式结果存进临时变量，失败时打印出来" },
+          { "name": "收集（collection）", "def": "pytest 按命名约定扫描指定路径，把文件里的测试函数展开成待执行用例列表的过程" },
+          { "name": "pytest.raises", "def": "上下文管理器，要求块内抛出指定异常类型，否则该条测试判失败" },
+          { "name": "可观测行为", "def": "调用方能看到的结果，包括返回值、抛出的异常以及对入参或外部状态的改动" }
+        ]
+      },
+      "principle": {
+        "body": "机制：pytest 收集用例时并不直接执行源码。它先用自带的导入钩子接管测试模块的 import，把源码读进来做语法树解析，把每个 assert 改写成等价代码：先把断言里每个子表达式的结果存到临时变量，再判断整体真假，失败时把临时变量交给断言解释器拼报告。所以失败输出里能看到 assert got == 7 下面还有 where 6 = got，6 是重写时截下来的。\n\n设计动因：unittest 需要为每种比较准备专用方法，assertEqual、assertIn 各管一摊，方法名要记、消息模板固定。裸 assert 写起来最省，但原生 assert 抛出的 AssertionError 只带表达式文本，运行时值全丢。重写让「写得最省」与「信息最全」同时成立，代价是收集期多一次解析，并且只对 pytest 导入的模块生效。\n\n约束与失效：三个地方会退化。python -O 或 PYTHONOPTIMIZE 下 assert 被编译器整段删除，测试变成空操作，全绿而一行没验，这是最危险的失效；断言写在被 import 的业务代码里，那部分不走重写，失败只剩裸 AssertionError；--assert=plain 关闭重写。另外 pytest.raises 只断异常类型，不查消息。\n\n可验证结论：测试里写 x = 1 后 assert x == 2，看输出有没有 where 展开；把同样断言搬进被 import 的 helper，输出退化成裸 AssertionError；加 --assert=plain 再跑，展开消失。三个对照做完，就能确定失败信息来自重写。",
+        "source": null,
+        "pitfalls": [
+          "测试函数里只调用被测函数、不写断言，pytest 判为通过，用例数上涨但一行行为都没校验",
+          "用 python -O 或 PYTHONOPTIMIZE 跑测试，裸 assert 被编译器删除，全绿是假象",
+          "把断言写在被 import 的业务模块里，指望失败时看到值展开，实际只有一行 AssertionError",
+          "写 assert result 或 assert True 代替与期望值的比较，失败后无法判断差在哪一侧"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-02-01-o1",
+          "q": "pytest 的裸 assert 与 unittest 的 assertEqual 相比，本质差别在哪",
+          "options": [
+            "pytest 要求改用 pytest.assertEqual，语义与 unittest 保持一致",
+            "前者靠改写 assert 语句捕获中间值，后者靠专用方法显式传入期望与实际",
+            "pytest 限制一条测试只能写一句断言，unittest 允许多句",
+            "两者失败时都只打印异常栈，没有额外信息"
+          ],
+          "answer": 1,
+          "explain": "A 把并不存在的 pytest.assertEqual 当成事实；C 编造了断言条数限制；D 忽略了重写带来的中间值展开。B 才对：pytest 在导入期改写 assert，unittest 依赖 assertEqual 这类方法把期望与实际一起传进去。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-02-01-o2",
+          "q": "pytest 能在失败信息里打印 where 6 = got 这类展开，靠的是哪一步",
+          "options": [
+            "运行时用 sys.settrace 逐行记录局部变量",
+            "捕获 AssertionError 后用 inspect 重新执行参与比较的表达式",
+            "导入测试模块时把 assert 节点改写成先保存中间值再判断",
+            "CPython 在 -X dev 模式下自动附加的断言详情"
+          ],
+          "answer": 2,
+          "explain": "A 描述的是调试器手段，pytest 默认不开 trace；B 会二次执行带副作用的表达式，遇到函数调用就行不通；D 把解释器开发模式的警告当成断言展开。C 对应导入期的语法树改写，是真实机制。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-02-01-o3",
+          "q": "下面哪段测试最可能跑绿却什么都没校验",
+          "options": [
+            "def test_a(): assert add(1, 2) == 3",
+            "def test_b(): add(1, 2)",
+            "def test_c(): assert is_ok(add(1, 2))",
+            "def test_d(): assert add(1, 2) == 3, '加法结果错'"
+          ],
+          "answer": 1,
+          "explain": "B 只调用不断言，任何返回值都能通过；A 与 D 都把结果和期望值绑在同一句断言里，D 还带了失败提示；C 至少断了布尔结果，虽然偏弱但不是空测试。所以只有 B 完全不校验。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-02-01-o4",
+          "q": "用 pytest 运行下面的测试文件，输出会是什么样\n\ndef test_sum():\n    got = sum([1, 2, 3])\n    assert got == 7",
+          "options": [
+            "失败，信息中含 assert 6 == 7 以及 where 6 = got",
+            "通过，因为 assert 在测试函数内部不生效",
+            "收集阶段报 SyntaxError，测试函数不允许有局部变量",
+            "失败，但只打印 AssertionError，没有任何值展开"
+          ],
+          "answer": 0,
+          "explain": "B 误解了函数内 assert 的语义；C 把「测试函数返回非 None 会被警告」误当成语法错误；D 忽略了 assert 重写。A 才对：6 与 7 都被截下来，失败信息里能直接看到 got 的值。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-02-01-o5",
+          "q": "一个函数正常时返回计算结果，非法输入时抛 ValueError，要同时锁住两种行为，最合适的写法是",
+          "options": [
+            "两个测试都用手工 try/except 加字符串比较异常消息",
+            "只写正常返回值的断言，异常路径等覆盖率报告提示",
+            "塞进一条测试，用 assert 判断捕获到的异常对象类型",
+            "正常返回值用 assert，异常用 pytest.raises(ValueError) 单独断言"
+          ],
+          "answer": 3,
+          "explain": "A 把异常类型降级成消息文本匹配，文案一改就误报；B 放弃异常路径，覆盖率只报这行没执行、不报行为错；C 在异常没发生时拿不到对象，一条测试混了两个失败原因。D 分工清楚，失败时一眼看出是哪类期望不成立。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-02-01-s1",
+          "task": "为把分数字符串转成等级的函数补六条测试：覆盖 60、89、90 三个边界，再覆盖零分与非数字、越界两类非法输入；用裸 assert 与 pytest.raises 表达期望，运行 pytest 时每条失败都能看到具体值。",
+          "scaffold": "# grades.py\n\ndef grade(score_text):\n    ...\n\n\n# test_grades.py\n# 在这里补测试：边界、正常值、异常路径各写几条，用 assert 与 pytest.raises\n",
+          "solution": "'''把分数字符串转成等级，并用 pytest 逐条锁住边界与异常路径。'''\n\n\ndef grade(score_text):\n    try:\n        score = int(str(score_text).strip())\n    except ValueError as exc:\n        raise ValueError('非数字分数: {0!r}'.format(score_text)) from exc\n    if not 0 <= score <= 100:\n        raise ValueError('分数越界: {0}'.format(score))\n    if score >= 90:\n        return 'A'\n    if score >= 60:\n        return 'B'\n    return 'C'\n\n\ndef test_boundary_lowest_pass():\n    assert grade('60') == 'B'\n\n\ndef test_boundary_highest_below_a():\n    assert grade('89') == 'B'\n\n\ndef test_boundary_a():\n    assert grade('90') == 'A'\n\n\ndef test_zero_is_valid():\n    assert grade('0') == 'C'\n\n\ndef test_rejects_non_numeric():\n    import pytest\n    with pytest.raises(ValueError):\n        grade('abc')\n\n\ndef test_rejects_out_of_range():\n    import pytest\n    with pytest.raises(ValueError):\n        grade('101')\n\n\nif __name__ == '__main__':\n    test_boundary_lowest_pass()\n    test_boundary_highest_below_a()\n    test_boundary_a()\n    test_zero_is_valid()\n    test_rejects_non_numeric()\n    test_rejects_out_of_range()\n    print('all checks passed')",
+          "checks": [
+            "能否解释为什么 89 与 90 各写一条测试，而不是只测 90",
+            "能否说出 pytest.raises 块里没有抛异常时，这条测试为什么会失败",
+            "能否指出把 grade 挪进被 import 的业务模块后，失败信息会少掉哪一部分",
+            "能否故意改错一个期望值，在输出里找到 where 子句并读出实际值"
+          ],
+          "hints": [
+            "先写函数，边界取 59/60 与 89/90 两组，非法输入取非数字与 101",
+            "异常用 pytest.raises(ValueError) 包住调用，不要在 except 里写 assert",
+            "把某个期望值故意改错一次，观察失败输出里有没有中间值展开"
+          ]
+        }
+      ]
+    },
+    "06-02-02": {
+      "concept": {
+        "oneLine": "用函数名声明依赖，由作用域决定这份准备做几次、给谁复用",
+        "points": [
+          "用 pytest.fixture 装饰一个函数，测试把它写成同名形参就是在声明依赖，pytest 负责调用并注入返回值",
+          "作用域有 function、class、module、package、session 五档，决定实例创建几次与何时终结",
+          "同一作用域内实例被缓存复用，yield 之后的代码在离开该作用域时执行，充当收尾",
+          "fixture 可以互相依赖，依赖图决定建立与销毁的顺序；内层同名定义会覆盖外层定义",
+          "复用粒度与隔离强度成反比，session 最省时间也最容易把状态带进下一条用例"
+        ],
+        "terms": [
+          { "name": "fixture", "def": "由 pytest 管理的准备函数，测试按形参名请求，返回值或 yield 出的值被注入用例" },
+          { "name": "作用域（scope）", "def": "function、class、module、package、session 五档，控制实例的创建次数与销毁时机" },
+          { "name": "conftest.py", "def": "放在目录里的插件文件，其中的 fixture 对该目录及子目录可见，不需要显式 import" },
+          { "name": "ScopeMismatch", "def": "短作用域的 fixture 与长作用域无法组合时抛出的错误，说明生命周期装不下对方" }
+        ]
+      },
+      "principle": {
+        "body": "机制：pytest 先收集用例，再逐条解析签名。它读形参名，逐个到 fixture 表里查定义，表由内建、插件、conftest.py 与测试模块按层级合并，内层覆盖外层。查到后把该 fixture 的形参也当依赖递归展开，得到有向无环图，按拓扑序建立实例。缓存键由作用域与定义点组成，所以同一作用域内同名 fixture 只算一次。作用域结束时按逆序销毁，yield 风格 fixture 在这一步被第二次 next，跑收尾段。\n\n设计动因：unittest 的 setUp 与 tearDown 绑在类上，粒度只有方法级与类级两档。fixture 把「准备什么」与「复用多久」拆成两个正交维度，还允许声明依赖，顺序由依赖图推出。代价是隐性：签名里看不出成本，session 级 fixture 建了连接池，全部用例挂在它上面，它出问题时失败面是整个会话。\n\n约束与失效：作用域不能反向依赖，function 级依赖 session 级可以，反过来触发 ScopeMismatch，因为短命实例活不过长命的。同名覆盖也会失效：模块里重定义 conftest 的 fixture，依赖它的其他 fixture 跟着换实现，看起来「只改了一个」。最危险的是长作用域 fixture 里放可变状态，同一份列表被所有用例共享，前一条改了，后一条读到脏数据，失败与否取决于执行顺序，单独跑反而通过。\n\n可验证结论：fixture 里打印 id(返回对象)，function 作用域每条用例一个新 id，module 作用域同模块内 id 相同；把 session fixture 的空列表在前一条用例里追加，后一条能读到，固定顺序必现。",
+        "source": null,
+        "pitfalls": [
+          "session 级 fixture 返回可变列表或字典，用例原地修改后污染后续用例，顺序一变就失败",
+          "在 function 级 fixture 里反向依赖更短生命周期的东西，触发 ScopeMismatch 才发现作用域有方向",
+          "把断言写在 yield 之后，断言失败被算成收尾错误，真实失败信息被后置错误挤掉",
+          "在模块里重定义同名 fixture 覆盖 conftest 版本，依赖它的其他 fixture 悄悄换了实现"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-02-02-o1",
+          "q": "关于 fixture 与 unittest 的 setUp，下面哪种说法成立",
+          "options": [
+            "fixture 只能写在 conftest.py 里，setUp 只能写在测试类里",
+            "fixture 可按名被任意测试请求并跨模块复用，setUp 只对所在类的用例生效",
+            "fixture 每条用例前必执行一次，setUp 才能按类复用",
+            "两者都只能返回 None，准备数据必须写进模块级全局"
+          ],
+          "answer": 1,
+          "explain": "A 把定义位置说死了，fixture 也能写在测试模块里；C 恰好把复用粒度说反；D 编造了返回值限制。B 对：fixture 靠形参名请求，可以跨模块共享，setUp 的作用范围绑在类上。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-02-02-o2",
+          "q": "一条用例同时请求 fixture a 和 b，而 b 依赖 a，pytest 建立与销毁这两个实例的顺序是",
+          "options": [
+            "按形参书写顺序建立，按同样顺序销毁",
+            "先建立 b 再建立 a，销毁时先 a 后 b",
+            "先建立 a 再建立 b，销毁时先 b 后 a",
+            "按 fixture 名的字母序建立，销毁顺序不做保证"
+          ],
+          "answer": 2,
+          "explain": "A 只看签名顺序，忽略了依赖图；B 把建立与销毁都弄反了；D 把字母序当成规则，pytest 从不这样排序。C 对：依赖先建，销毁按后进先出，这样 a 不会在 b 还需要它时先消失。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-02-02-o3",
+          "q": "session 级 fixture 返回一个空列表，用例 A 往里追加元素，用例 B 断言它为空。单独跑 B 通过，整套跑 B 失败，根因是",
+          "options": [
+            "session fixture 的实例在整个会话内共享，A 的修改留在同一个列表对象上",
+            "用例 B 的断言写错了，应该断言长度大于零",
+            "pytest 对 fixture 返回值做了深拷贝，B 拿到的是 A 改过的副本",
+            "执行顺序被随机化，B 一定排在 A 前面"
+          ],
+          "answer": 0,
+          "explain": "B 把症状当成原因，断言本身没错；C 说反了，pytest 不做拷贝，正因为不拷贝才会串味；D 与「单独跑通过、整套跑失败」的现象矛盾。A 对：共享同一个可变对象才是根因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-02-02-o4",
+          "q": "同一模块内依次执行下面两条用例，日志列表的最终内容与 test_two 的结果是\n\nimport pytest\n\nlog = []\n\n@pytest.fixture(scope='module')\ndef box():\n    log.append('setup')\n    yield []\n    log.append('teardown')\n\ndef test_one(box):\n    box.append(1)\n\ndef test_two(box):\n    assert box == []",
+          "options": [
+            "log 为 setup、teardown、setup、teardown，test_two 通过",
+            "log 为 setup，test_two 失败",
+            "log 为 setup、teardown，test_two 通过",
+            "log 为 setup，test_two 通过，因为 box 被重新创建"
+          ],
+          "answer": 1,
+          "explain": "A 是 function 作用域才会出现的四次日志；C 的 teardown 要等模块结束才发生，此刻还没写；D 自相矛盾，重新创建会再写一次 setup。B 对：module 作用域复用同一个实例，而且不会重置内容。",
+          "tag": "boundary"
+        },
+        {
+          "id": "06-02-02-o5",
+          "q": "一个建连耗时较长的数据库连接被多条只读用例共用，而每条用例还会各自插入数据，最合适的做法是",
+          "options": [
+            "session 级 fixture 返回连接，所有用例共用同一事务，插入互相可见",
+            "module 级 fixture 返回连接，靠固定测试顺序避开插入冲突",
+            "模块顶层建连接放进全局变量，fixture 直接返回它",
+            "每条用例自建连接、用完关闭，牺牲时间换隔离"
+          ],
+          "answer": 3,
+          "explain": "A 让写入互相可见，用例之间会串数据；B 依赖执行顺序，顺序一变就冲突；C 把连接放到 import 期，收集阶段就连库，失败面更大。D 用时间换确定性，是这个场景该付的代价。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-02-02-s1",
+          "task": "用 module 级 fixture 提供共享配置、function 级 fixture 提供每条用例独立的累加器，并用一个创建日志证明：配置只建一次，累加器每条用例各建一次且互不继承。",
+          "scaffold": "import pytest\n\nCREATED = []\n\n\n@pytest.fixture(scope='module')\ndef config():\n    ...\n\n\n@pytest.fixture()\ndef box(config):\n    ...\n\n\n# 在这里补三条用例：起始为零、累加生效、互不共享\n",
+          "solution": "'''演示 fixture 的作用域粒度：module 复用、function 隔离。'''\nimport pytest\n\nCREATED = []\n\n\n@pytest.fixture(scope='module')\ndef config():\n    CREATED.append('config')\n    return {'step': 3}\n\n\n@pytest.fixture()\ndef box(config):\n    CREATED.append('box')\n    data = {'value': 0, 'step': config['step']}\n    yield data\n    data.clear()\n\n\ndef test_box_starts_empty(box):\n    assert box['value'] == 0\n\n\ndef test_box_accumulates(box):\n    box['value'] += box['step']\n    assert box['value'] == 3\n\n\ndef test_box_is_not_shared(box):\n    assert box['value'] == 0\n\n\ndef test_config_created_once_so_far():\n    assert CREATED.count('config') == 1\n\n\nif __name__ == '__main__':\n    print('run with: pytest -q --setup-show')",
+          "checks": [
+            "能否说出 config 只在第一条用例时创建一次，而不是每条用例都建",
+            "能否解释 test_box_is_not_shared 为什么与执行顺序无关",
+            "能否用 --setup-show 看出 module 级 SETUP 与 TEARDOWN 跨了几条用例",
+            "能否把 box 改成 session 作用域后，指出哪条用例会开始失败以及为什么"
+          ],
+          "hints": [
+            "先写 config，再让 box 把 config 写成形参，依赖关系就建立起来了",
+            "用 yield 交出数据，yield 之后写清理，这就是收尾的位置",
+            "观察 CREATED 列表长度的变化，比读文档更快看出复用次数"
+          ]
+        }
+      ]
+    },
+    "06-02-03": {
+      "concept": {
+        "oneLine": "把输入表展开成多条独立用例，并用替身顶掉跨进程的那层依赖",
+        "points": [
+          "pytest.mark.parametrize 把形参与取值列表映射成多条用例，每条独立执行与独立报告",
+          "多个 parametrize 叠加做笛卡尔积，ids 决定报告里每条用例的显示名",
+          "mock 用可控替身替换外部依赖，让网络、时钟、文件系统不进入测试进程",
+          "替换点必须选在被测代码与外部世界的边界上，替换内部核心计算等于删掉要验证的逻辑",
+          "patch 改的是名字被查找的位置，路径写错不会报错，只会静默走真实依赖"
+        ],
+        "terms": [
+          { "name": "parametrize", "def": "pytest 标记，把一组取值按形参名展开成多条同源用例，每条独立报告" },
+          { "name": "ids", "def": "参数化用例的显示名，默认由参数值拼出，可用字符串列表或函数自定义" },
+          { "name": "patch", "def": "unittest.mock 提供的替换工具，按属性路径临时改写绑定并在退出时还原" },
+          { "name": "MagicMock", "def": "任意属性访问与调用都会自动生成子替身的对象，未设定时返回真值" }
+        ]
+      },
+      "principle": {
+        "body": "机制：parametrize 是收集期行为。装饰器把形参名与取值列表记到函数标记上，收集器读这些标记，为每个组合生成一个用例节点。同一个函数因此对应多个 item，执行时按形参名注入。函数是模板，item 才是执行与报告单位，一条失败不影响同模板的其余 item。\n\nmock 的机制是绑定替换加调用记录。patch 接一个属性路径字符串，把它解析成模块对象加属性名，保存原值后把属性指向替身；作用域结束时把原值写回。替身是 MagicMock，对任意属性访问都即时生成子 mock，所以 resp.json() 这类链式调用不会抛 AttributeError，也永远不会真的走网络。patch 的判断发生在查找时：执行 from svc import fetch 之后，svc 模块里的 fetch 与当前模块里的 fetch 是两个独立绑定，patch 哪一个决定被测代码看到哪一个。\n\n设计动因：真实依赖带来不确定性，网络抖动、第三方配额、时区、随机数，把这些挡在测试外，失败才会指向本层代码。替身还能制造真实依赖难以构造的分支，比如超时、500、空响应。代价是替身的行为契约由人维护：替身永远返回你写的那个值，被替换者的接口改了，测试照样通过。\n\n约束与失效：patch 路径写错静默不生效，测试仍在真连外部服务，本地能过而 CI 挂；把被测函数自身 patch 掉，断言的是替身，被测代码零执行；MagicMock 默认真值，让 if resp.ok 一类判断永远放行，方法名拼错也不报错；参数化取值表里放可变对象并在用例里原地修改，后续 item 读到被改脏的同一个对象。\n\n可验证结论：给同一函数加三组参数，用 pytest --collect-only -q 能看到三个 item 名；把 patch 目标改成不存在的路径，不报错但耗时从毫秒级涨到网络级；给 MagicMock 拼错方法名，测试仍通过，这就是替身过宽的直接证据。",
+        "source": null,
+        "pitfalls": [
+          "patch 路径写成定义处而不是被测模块里查找的名字，测试静默真连外部，本地绿 CI 红",
+          "把被测函数整体替换成替身，断言的是自己写的返回值，真实逻辑一行没执行",
+          "MagicMock 对任意属性与调用都返回真值，方法名拼错也不报错，替身契约形同虚设",
+          "参数化取值表里放可变对象并原地修改，后面的用例读到被改脏的同一个对象"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-02-03-o1",
+          "q": "参数化与在测试里写 for 循环遍历输入相比，本质差别是",
+          "options": [
+            "参数化更慢，因为它为每组参数重复导入被测模块",
+            "参数化在收集期展开成独立 item，逐条报告；for 循环是一条用例，首个失败就中断",
+            "for 循环能给每组输入独立的 fixture，参数化做不到",
+            "两者在报告里完全等价，只是写法风格不同"
+          ],
+          "answer": 1,
+          "explain": "A 把导入次数当成主要成本，实际收集期只导入一次；C 说反了，参数化才让每条 item 走完整的 fixture 生命周期；D 忽略失败粒度差异。B 对：item 化才是参数化的核心价值。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-02-03-o2",
+          "q": "调用 patch('app.service.fetch') 时，被替换的实际对象是",
+          "options": [
+            "定义 fetch 的那个模块里的函数对象，替换后对全局生效",
+            "磁盘上的源码文件，patch 会临时改写它",
+            "app.service 模块命名空间里名为 fetch 的属性绑定",
+            "所有曾经导入过该函数的模块里的同名引用"
+          ],
+          "answer": 2,
+          "explain": "A 把定义处与查找处混在一起；B 把运行时绑定替换说成改文件；D 夸大了范围，patch 只动一个名字。C 对：它改的是指定模块对象上的属性，退出时再写回原值。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-02-03-o3",
+          "q": "某测试先 patch 掉被测模块里的核心计算函数，再断言它被调用过并返回预期值，这个测试的问题在于",
+          "options": [
+            "patch 只能用于网络请求，普通函数不该被替换",
+            "断言被调用过会让测试变慢，应该删掉这条断言",
+            "只要最终断言值正确，patch 哪个函数都无所谓",
+            "断言的是替身返回值，真实计算一行没跑，测试沦为自证"
+          ],
+          "answer": 3,
+          "explain": "A 编造了 patch 的适用范围；B 把调用断言当成性能负担；C 恰好是本末倒置的思路。D 对：替换被测逻辑之后，测试只能证明替身按你的剧本返回。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-02-03-o4",
+          "q": "直接在脚本里运行下面的代码，这条测试的结果与含义是\n\nfrom unittest.mock import patch\n\ndef fetch_price():\n    return 100\n\ndef total():\n    return fetch_price() * 2\n\ndef test_total():\n    with patch(__name__ + '.fetch_price', return_value=5):\n        assert total() == 10",
+          "options": [
+            "通过，total 里的 fetch_price 被换成 5，而乘以 2 的真实逻辑仍然执行",
+            "失败，因为同一模块内的名字无法被 patch 替换",
+            "通过，并且证明了 fetch_price 返回 100 时 total 是 200",
+            "抛 AttributeError，模块顶层的名字不能作为 patch 目标"
+          ],
+          "answer": 0,
+          "explain": "B 误解查找语义，同模块的全局名正是 patch 的常见目标；C 把替身值当成真实值，100 对应 200 是另一条断言；D 编造了限制。A 对：替换叶子依赖，本层的乘法仍被验证。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-02-03-o5",
+          "q": "一个函数调用外部 HTTP 接口并按状态码分支，为它写测试时最合适的做法是",
+          "options": [
+            "真连沙箱接口，靠网络返回覆盖各个状态码",
+            "patch 掉被测函数本身，直接返回期望结果再断言相等",
+            "替换 HTTP 客户端这一层，构造 200、404、超时三种响应，逐条断言分支结果",
+            "只测 200 分支，其余分支留到线上由监控发现"
+          ],
+          "answer": 2,
+          "explain": "A 把网络不确定性带进测试；B 删掉了被测逻辑，只剩自证；D 放弃分支覆盖，线上才发现 404 处理写错。C 对：替换点落在 IO 边界，分支判断仍由真实代码执行。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-02-03-s1",
+          "task": "为按状态码解析价格的函数写参数化测试：用 200、404、500 三种响应覆盖正常、未找到、异常三条分支，用替身替换 HTTP 客户端，并加一条断言证明测试期间没有创建 socket。",
+          "scaffold": "from unittest.mock import MagicMock\n\n\ndef fetch_price(client, sku):\n    ...\n\n\n# 用 parametrize 展开 200 与 404 两组输入，再单独写异常分支与无网络断言\n",
+          "solution": "'''参数化加替身：不连网络地覆盖三条状态码分支。'''\nimport socket\nfrom unittest.mock import MagicMock, patch\n\nimport pytest\n\n\nclass FakeResponse:\n    def __init__(self, status, payload=None):\n        self.status = status\n        self._payload = payload\n\n    def json(self):\n        return self._payload\n\n\ndef fetch_price(client, sku):\n    resp = client.get('/price/' + sku)\n    if resp.status == 404:\n        return None\n    if resp.status != 200:\n        raise RuntimeError('unexpected status {0}'.format(resp.status))\n    return resp.json()['price']\n\n\n@pytest.mark.parametrize('status, payload, expected', [\n    (200, {'price': 42}, 42),\n    (404, None, None),\n])\ndef test_returns_price_or_none(status, payload, expected):\n    client = MagicMock()\n    client.get.return_value = FakeResponse(status, payload)\n    assert fetch_price(client, 'sku-1') == expected\n\n\ndef test_raises_on_server_error():\n    client = MagicMock()\n    client.get.return_value = FakeResponse(500)\n    with pytest.raises(RuntimeError):\n        fetch_price(client, 'sku-1')\n\n\ndef test_never_opens_a_socket():\n    boom = AssertionError('测试里不该真的建 socket')\n    client = MagicMock()\n    client.get.return_value = FakeResponse(200, {'price': 7})\n    with patch.object(socket, 'socket', side_effect=boom):\n        assert fetch_price(client, 'sku-1') == 7",
+          "checks": [
+            "能否说明为什么替换点在 client 这一层，而不是 fetch_price 本身",
+            "能否让 404 与 500 两条分支各失败一次，确认失败信息指向分支而非网络",
+            "能否解释无网络断言里的 patch 究竟锁住了什么行为",
+            "能否新增一个超时分支，并让它走到同一套异常断言上"
+          ],
+          "hints": [
+            "先把 fetch_price 写成只依赖形参 client 的纯函数",
+            "替身只需要 get 返回值里有 status 与 json() 两个成员",
+            "把 socket.socket 替换成抛错的替身，任何真实网络尝试都会当场失败"
+          ]
+        }
+      ]
+    },
+    "06-02-04": {
+      "concept": {
+        "oneLine": "覆盖率只回答哪一行被执行过，不回答那一行的行为对不对",
+        "points": [
+          "行覆盖统计哪些可执行语句被执行过，分支覆盖额外要求每个判断的成立与不成立都走到",
+          "覆盖率高不代表断言有效，执行过一行与验证过一行是两件不同的事",
+          "边界测试取输入域端点及其邻域：空、单元素、上限、上限加一",
+          "异常路径与提前返回的分支最容易漏，因为它们不产生普通返回值",
+          "覆盖率门禁卡在新增代码上才有约束力，卡全仓会逼出为数字写的空测试"
+        ],
+        "terms": [
+          { "name": "行覆盖", "def": "统计测试执行过的语句占全部可执行语句的比例，只反映执行广度" },
+          { "name": "分支覆盖", "def": "在行覆盖基础上要求每个判断的真假两条边都被走过，按跳转边统计" },
+          { "name": "边界值", "def": "输入域端点与端点邻域的取值，例如零、上限、上限加一" },
+          { "name": "变异测试", "def": "人为改坏源码再看测试能否发现，用来衡量断言强度而非执行广度" }
+        ]
+      },
+      "principle": {
+        "body": "机制：覆盖率工具靠解释器提供的执行跟踪记录行号。CPython 通过 sys.settrace 或较新的 sys.monitoring 暴露行事件，工具在执行到某行时打点，测试结束后把这些点与源码解析出的可执行语句集合求交，得到比例。分支覆盖要求更多：它必须记录跳转方向，为每个判断维护「真边走过」「假边走过」两个标记，最后按边而不是按行统计。这就是同一套测试在 --branch 下读数会掉的原因，掉的那部分正是被短路求值或提前 return 吞掉的边。\n\n设计动因：覆盖率是廉价的结构代理指标。它不需要知道需求，就能指出这段代码从没被任何测试触碰，对发现死代码与被遗忘的 except 分支极有效。但它的语义边界很清楚：它测执行，不测正确性，所以是必要不充分条件。用行覆盖做门禁是为了成本低、噪声小；用分支覆盖是为了堵住 if 的 else 从没跑过这种最常见的漏测。\n\n约束与失效：一行被执行不等于结果被断言，fn(x) 单独一行就能拿到该行覆盖，但没有任何期望值；assert True 能把数字抬得很高而保护为零。行覆盖对多分支表达式与短路求值偏乐观，a and b 只走一次就算覆盖了这行，b 为假的边从未验证。except 块只有真抛异常才进入，正常路径测得再全也覆盖不到。还有一个常被忽略的点：工具只统计被导入的模块，命令行入口与配置模块如果从未被加载，根本不在分母里，读数因此虚高。\n\n可验证结论：写一个判断后分两条 return 的函数，只测成立那一侧时行覆盖是三分之二、分支覆盖是二分之一，补上不成立那一侧的用例后两者都到满。把断言全删成裸调用，覆盖率数字不变，说明数字与保护强度脱钩。拿报告里标红的行去反查为什么没跑，比盯总百分比有用得多。",
+        "source": null,
+        "pitfalls": [
+          "只测正常路径把行覆盖刷得很高，except 与提前 return 的分支一次没跑",
+          "测试体里只调用不断言，覆盖率涨了，回归时一条缺陷都拦不住",
+          "覆盖率只统计被导入的模块，命令行入口与配置从未加载，分母里根本不包含它们",
+          "用 a and b 这类短路表达式，一次执行就判该行已覆盖，b 为假的边永远没验"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-02-04-o1",
+          "q": "行覆盖率达到 100% 能推出下面哪个结论",
+          "options": [
+            "每个函数都被调用过，并且返回值都被断言检查过",
+            "每条可执行语句都被执行过，但不保证任何断言检查了结果",
+            "每个分支的两种走向都走过，异常路径也覆盖了",
+            "所有边界取值都测过，输入域没有遗漏"
+          ],
+          "answer": 1,
+          "explain": "A 把「执行」偷换成「断言」，这是最典型的误读；C 描述的是分支覆盖，强于行覆盖；D 是边界测试的结论，覆盖率给不出。B 对：它只说语句执行过，不说结果被验过。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-02-04-o2",
+          "q": "分支覆盖比行覆盖多记录了什么信息",
+          "options": [
+            "多记录了每个函数的调用次数与耗时",
+            "多记录了每条断言的真假结果",
+            "多记录了判断跳转的方向，要求真假两侧都被走到",
+            "多记录了每行执行时的局部变量值"
+          ],
+          "answer": 2,
+          "explain": "A 是性能剖析的指标；B 把断言结果混进覆盖统计，工具并不采集这类数据；D 需要调试器级别的信息。C 对：分支覆盖按跳转边统计，这正是它比行覆盖严格的原因。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-02-04-o3",
+          "q": "为了让覆盖率过门禁，有人在测试里补了一句 assert True，后果是",
+          "options": [
+            "覆盖率会下降，因为工具会剔除常量断言",
+            "断言为常量会被 pytest 判为收集错误",
+            "只影响测试耗时，对覆盖率数字没有作用",
+            "覆盖率数字上升，回归保护没有任何增加"
+          ],
+          "answer": 3,
+          "explain": "A 反了，工具不会因为断言是常量就扣分；B 编造了收集规则；C 低估了危害，它确实能把数字抬上去。D 对：数字反映执行广度，与断言强度无关。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-02-04-o4",
+          "q": "只跑一条 assert grade(90) == 'pass'，下面这个函数的行覆盖与分支覆盖分别是\n\ndef grade(score):\n    if score >= 60:\n        return 'pass'\n    return 'fail'",
+          "options": [
+            "行覆盖三分之二，分支覆盖二分之一",
+            "行覆盖三分之三，分支覆盖二分之一",
+            "行覆盖三分之二，分支覆盖二分之二",
+            "行覆盖三分之一，分支覆盖二分之一"
+          ],
+          "answer": 0,
+          "explain": "B 把没执行的 return 'fail' 当成已覆盖；C 忽略了 if 为假那条边没走；D 漏算 if 行本身也被执行了。A 对：两条语句执行、一条边走过。",
+          "tag": "boundary"
+        },
+        {
+          "id": "06-02-04-o5",
+          "q": "团队要求新代码的异常处理不能漏测，成本可控的做法是",
+          "options": [
+            "把全仓行覆盖率门禁提到九十五以上，用总数倒逼",
+            "只测正常路径，异常路径交给代码评审把关",
+            "对新代码启用分支覆盖，为每条 except 造异常输入，门禁只卡改动部分",
+            "先用 assert True 把未覆盖行填上，数字做上去再慢慢补"
+          ],
+          "answer": 2,
+          "explain": "A 会把压力转成刷数字，历史代码也被牵连；B 放弃自动化回归，评审看不住执行路径；D 是自欺，数字与保护脱钩。C 把门禁收窄到改动，并针对异常分支造输入。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-02-04-s1",
+          "task": "为一个按重量分档计运费的函数补测试：用边界值表覆盖零与负数的拒绝、恰好一公斤、恰好五公斤、超过五公斤四类情况，跑完后确认每个判断的两条边都被走过。",
+          "scaffold": "def shipping_fee(weight_kg):\n    ...\n\n\n# 先列出函数里所有比较运算符，再为每个取「恰好成立」与「恰好不成立」两个值\n",
+          "solution": "'''边界值驱动：把每个判断的两条边都走到。'''\n\nimport pytest\n\n\ndef shipping_fee(weight_kg):\n    if weight_kg <= 0:\n        raise ValueError('重量必须为正')\n    if weight_kg <= 1:\n        return 5\n    if weight_kg <= 5:\n        return 10\n    return 10 + (weight_kg - 5) * 2\n\n\n@pytest.mark.parametrize('weight, fee', [\n    (0.5, 5),\n    (1, 5),\n    (1.5, 10),\n    (5, 10),\n    (6, 12),\n])\ndef test_fee_by_weight(weight, fee):\n    assert shipping_fee(weight) == fee\n\n\ndef test_rejects_zero():\n    with pytest.raises(ValueError):\n        shipping_fee(0)\n\n\ndef test_rejects_negative():\n    with pytest.raises(ValueError):\n        shipping_fee(-1)",
+          "checks": [
+            "能否指出哪条用例专门覆盖 weight_kg <= 1 的假边",
+            "能否说明为什么 1 与 1.5 都要测，而不是只测 1",
+            "能否用带分支统计的覆盖率报告确认每个判断的两条边都绿",
+            "能否解释 0 与 -1 为什么要分开测，虽然它们走同一个 raise"
+          ],
+          "hints": [
+            "先列出函数里所有比较运算符，每个都取恰好成立与恰好不成立两个值",
+            "边界值优先取等号两侧的点，一公斤配一点五、五公斤配六公斤",
+            "跑覆盖率时打开分支统计，标红的边就是漏测点"
+          ]
+        }
+      ]
+    },
+    "06-02-05": {
+      "concept": {
+        "oneLine": "按跨不跨 IO 把测试分层，替身只放在跨出去的那道缝上",
+        "points": [
+          "单元测试不跨进程与网络，只验证本模块输入到输出的映射，失败定位最快",
+          "集成测试至少让一个真实依赖参与，验证协议、SQL、序列化这些接缝",
+          "端到端从外部入口驱动完整链路，只断言用户可见结果，数量最少也最贵",
+          "替换点选在进程边界：客户端对象、仓库接口、时钟函数，不选业务函数内部",
+          "层级形状失衡会推高定位成本，端到端过多则失败只给一个状态码，单元过少则接缝无人守"
+        ],
+        "terms": [
+          { "name": "单元测试", "def": "不跨越 IO 与进程边界，只验证单个模块内部逻辑的测试" },
+          { "name": "集成测试", "def": "至少一侧使用真实依赖，用来验证两层之间契约的测试" },
+          { "name": "端到端", "def": "从外部入口驱动完整链路，只观察最终可见结果的测试" },
+          { "name": "接缝（seam）", "def": "不改业务代码就能替换依赖的位置，通常是注入的接口或客户端对象" }
+        ]
+      },
+      "principle": {
+        "body": "机制：分层的依据是边界而不是代码量。一次请求从业务函数走到数据库，中间要经过参数绑定、SQL 生成、连接与事务、网络协议、结果映射，每一段都可能出错，错的种类还各不相同。单元测试把边界之后的部分换成替身，只观察本层的映射关系；集成测试保留至少一个真实边界，让真实实现参与；端到端把全部边界打开，从入口一路到库。替换点只有落在边界上，替身才不会改变本层要验的东西，这是分层能成立的技术前提。\n\n设计动因：越靠下的测试越快、越确定、失败信息越精确；越靠上的测试越接近真实用户路径，但一次失败可能来自任何一层。金字塔形状是用定位成本换覆盖广度的折中：大量单元测试锁住大部分逻辑分支，少量集成测试守住接缝契约，极少量端到端兜住整体联通。\n\n约束与失效：全部用替身的套件里，被替换的那层永远按你的假设工作，真实依赖的字段改名、状态码变化、事务隔离差异一律漏过；全部端到端的套件里，一条用例要跑十几秒，失败只给一个 500，定位成本吃掉收益。另一个失效点是替换位置：patch 业务函数的私有方法，重构一改测试集体报错，测试从保护变成阻力。集成测试不清理数据也会自我失效，第二次运行撞唯一约束，被误判成代码缺陷。\n\n可验证结论：把仓库替身换成内存 sqlite，同一批用例如果失败，说明单元测试假设的契约与真实实现不一致，这段差异本该由集成测试兜住。给用例打上单元与集成两类标记，统计各层数量与耗时，就能判断形状是否倒置：端到端占多数而单元很少，形状已经反了。",
+        "source": null,
+        "pitfalls": [
+          "所有依赖都替身化，连仓库的返回结构都是自己写的，真实表结构一变测试全绿",
+          "在业务函数内部替换私有方法，重构改名后测试集体报错，测试成了改动的阻力",
+          "端到端测试承担本该单元覆盖的分支，套件跑十几分钟，失败只报一个 500",
+          "集成测试不清理数据，第二次运行撞唯一约束，被误判成代码有缺陷"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-02-05-o1",
+          "q": "单元测试与集成测试的划分依据是",
+          "options": [
+            "测试文件所在的目录，放在 tests/unit 下就是单元测试",
+            "是否跨越 IO 或进程边界、是否让真实依赖参与",
+            "用例的条数，少于十条的算单元测试",
+            "是否使用 assert，用 assert 的是单元测试"
+          ],
+          "answer": 1,
+          "explain": "A 把目录约定当成判定标准，挪个文件就改性质；C 与 D 分别把规模、写法当成依据。B 对：分层的物理依据是边界，边界决定替身放在哪里、真实依赖参与多少。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-02-05-o2",
+          "q": "单元测试把仓库层换成替身，这个做法成立的前提是",
+          "options": [
+            "替身的返回值必须与真实依赖的契约一致，否则本层假设无人校验",
+            "替身必须实现真实依赖的全部方法，否则导入阶段会失败",
+            "替身必须比真实依赖快十倍，否则单元测试失去意义",
+            "替身必须记录所有调用参数，否则无法写出任何断言"
+          ],
+          "answer": 0,
+          "explain": "B 夸大要求，用到的方法存在即可；C 用速度当成立条件，方向错了；D 记录参数只是手段，不是前提。A 对：替身与真实契约的偏差只能靠集成测试兜住。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-02-05-o3",
+          "q": "团队把仓库层全部替身化，单元测试全绿，上线后 SQL 报字段不存在，漏在哪一层",
+          "options": [
+            "单元层，因为替身返回的数据写错了",
+            "端到端层，因为没有跑真实用户路径",
+            "集成层，因为真实 SQL 与表结构的契约从未被任何测试执行",
+            "都不漏，这属于数据库配置问题"
+          ],
+          "answer": 2,
+          "explain": "A 把责任推给替身数据，但字段不存在是表结构问题；B 端到端能发现，但成本最高的手段不等于「被漏掉的那一层」；D 把契约缺陷说成配置。C 对：没人让真实 SQL 跑过一次。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-02-05-o4",
+          "q": "下面这条断言说明了什么\n\nclass Repo:\n    def get(self, uid):\n        raise NotImplementedError\n\ndef load_name(repo, uid):\n    row = repo.get(uid)\n    return row['name'].strip()\n\nclass FakeRepo:\n    def get(self, uid):\n        return {'name': '  ada  '}\n\nassert load_name(FakeRepo(), 1) == 'ada'",
+          "options": [
+            "验证了 Repo.get 的 SQL 拼接是否正确",
+            "因为 Repo 会抛 NotImplementedError，断言必然失败",
+            "必须实例化 Repo 才能算出结果，这段代码无法运行",
+            "验证了取值与去空白的逻辑，真实 Repo 的实现仍未被验证"
+          ],
+          "answer": 3,
+          "explain": "A 把替身测试当成实现测试，SQL 一行没跑；B 与 C 都误解了这段代码，FakeRepo 已给出返回值且断言成立。D 对：单元层只锁本层映射，Repo 的真实行为留给集成层。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-02-05-o5",
+          "q": "新功能要写测试，时间预算有限，最合理的分配是",
+          "options": [
+            "全部写成端到端，最接近真实，失败一定对应真实影响",
+            "全部写成单元测试并替换掉所有外部调用，跑得最快",
+            "主要逻辑用单元测试锁分支，接缝处少量集成，关键路径一条端到端",
+            "只写集成测试，因为单元测试的替身不可靠"
+          ],
+          "answer": 2,
+          "explain": "A 会让定位成本失控，一条失败对应整条链路；B 把接缝完全交给假设，真实契约无人验证；D 把替身的缺点当成放弃单元层的理由。C 按边界分配，兼顾速度与真实度。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-02-05-s1",
+          "task": "把写死 sqlite 的取名逻辑改成可注入仓库接口，分别写单元测试（替身）与集成测试（真实内存库），用同一组断言证明两层锁住的内容不同。",
+          "scaffold": "class SqliteUserRepo:\n    ...\n\n\ndef display_name(repo, uid):\n    ...\n\n\n# 单元层用替身，集成层用 sqlite3 内存库，各写两条用例\n",
+          "solution": "'''分层演示：同一业务函数，单元层用替身，集成层用真实库。'''\nimport sqlite3\n\nimport pytest\n\n\nclass SqliteUserRepo:\n    def __init__(self, conn):\n        self._conn = conn\n\n    def name_of(self, uid):\n        row = self._conn.execute(\n            'SELECT name FROM users WHERE id = ?', (uid,)\n        ).fetchone()\n        return None if row is None else row[0]\n\n\nclass FakeRepo:\n    def __init__(self, data):\n        self._data = data\n\n    def name_of(self, uid):\n        return self._data.get(uid)\n\n\ndef display_name(repo, uid):\n    name = repo.name_of(uid)\n    if name is None:\n        return '<unknown>'\n    return name.strip().title()\n\n\ndef test_unit_unknown_user():\n    assert display_name(FakeRepo({}), 1) == '<unknown>'\n\n\ndef test_unit_normalises_name():\n    assert display_name(FakeRepo({1: '  ada lovelace '}), 1) == 'Ada Lovelace'\n\n\n@pytest.fixture()\ndef conn():\n    connection = sqlite3.connect(':memory:')\n    connection.execute('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)')\n    connection.execute('INSERT INTO users VALUES (?, ?)', (1, '  grace hopper '))\n    yield connection\n    connection.close()\n\n\ndef test_integration_reads_real_sql(conn):\n    assert display_name(SqliteUserRepo(conn), 1) == 'Grace Hopper'\n\n\ndef test_integration_missing_row(conn):\n    assert display_name(SqliteUserRepo(conn), 99) == '<unknown>'",
+          "checks": [
+            "能否说明单元测试为什么不需要真实数据库也能锁住 display_name",
+            "能否指出把表名改错时，哪一层测试会红、哪一层仍然绿",
+            "能否解释连接 fixture 为什么用 function 作用域而不是 session",
+            "能否让仓库抛异常，验证错误从下层向上传播的路径"
+          ],
+          "hints": [
+            "先让 display_name 只依赖仓库接口，不在里面 import sqlite3",
+            "集成层用内存库建表并插入一行，不需要任何外部服务",
+            "同一组断言跑两遍：一遍对替身，一遍对真实仓库"
+          ]
+        }
+      ]
+    },
+    "06-02-06": {
+      "concept": {
+        "oneLine": "把时钟与线程调度变成可控输入，结果才不依赖机器快慢",
+        "points": [
+          "读真实时钟、靠真实调度的测试不确定，同一份代码在快慢机器上结果不同",
+          "时间相关逻辑要注入时钟或冻结时间，让读时间是测试可以推进的输入",
+          "线程顺序用事件、屏障、锁显式编排，不用 sleep 赌对方先跑完",
+          "异步代码要等到确定状态：任务完成、队列取到哨兵，而不是睡一会再断言",
+          "并发用例必须可重复，固定调度与超时上限，否则偶发红会被当噪声忽略"
+        ],
+        "terms": [
+          { "name": "时间冻结", "def": "用替身替换时钟，让时间读取返回固定值并可由测试推进" },
+          { "name": "竞态", "def": "结果取决于多个执行流的相对时序，时序一变结果就变" },
+          { "name": "事件编排", "def": "用事件或屏障显式决定线程推进顺序，取代按时间估摸的等待" },
+          { "name": "确定性测试", "def": "相同输入与相同调度下必得相同结果，与机器负载无关" }
+        ]
+      },
+      "principle": {
+        "body": "机制：绝大多数不稳定的并发测试，根因是把调度和时钟当成了常量。sleep(0.1) 的真实语义是让当前线程至少挂起这么久，它不包含任何「等对方完成」的保证；机器负载高、垃圾回收停顿、CI 上 CPU 被抢占，都会让这段时间不够。事件的 wait 语义不同：条件满足就立刻返回，超时才失败，与机器快慢无关。时钟同理，代码直接读系统时间，要测一小时过期就只能真等或改系统时钟；把时钟抽成形参后，测试传入假时钟，用推进秒数代替等待。\n\n设计动因：测试的价值全在「红了就是代码错了」这个信号。不确定性一进来，信噪比就崩，团队开始重跑、把 sleep 调长、加自动重试，最后连真实缺陷也一起忽略。所以并发测试的第一目标不是覆盖更多交错，而是先做到确定，再在确定的基础上加可重复的扰动，比如固定随机种子、有限交错枚举、显式屏障。\n\n约束与失效：sleep 越加越长只是把概率问题推后，套件变慢且在高负载下仍然红；全局替换时钟会影响同进程里的日志时间戳、超时判断、缓存清理，必须在测试作用域内还原；把线程数开大来压出竞态，失败变得不可复现，调试成本高于收益；异步代码里用阻塞式 sleep 代替协程等待，整个事件循环被卡住，测试表现为超时而不是断言失败；join 不带超时，一旦代码出错就永久挂住流水线。\n\n可验证结论：把同一套用例在 CPU 满载时再跑一遍，用固定等待编排的会开始偶发失败，用事件编排的仍全绿，这就是确定性是否成立的判定方法。给缓存注入假时钟并推进一小时，过期逻辑应当立即触发，而整条用例耗时仍在毫秒级，可以用耗时断言直接验证。",
+        "source": null,
+        "pitfalls": [
+          "用固定 sleep 等后台线程写完，流水线负载一高就偶发失败，被当成噪声重跑掉",
+          "异步测试里用阻塞 sleep 代替协程等待，事件循环被卡住，测试卡死而不是失败",
+          "全局替换时间却忘记还原，后续用例的超时判断与缓存过期全部错乱",
+          "为压出竞态把线程数开到几十，失败无法复现，修缺陷变成猜"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-02-06-o1",
+          "q": "一条并发测试所说的「稳定」究竟指什么",
+          "options": [
+            "相同输入与相同调度下结果一致，与机器负载无关",
+            "连续跑十次都通过，说明没有并发缺陷",
+            "加上足够长的等待后不再失败",
+            "把失败用例标记为跳过，套件保持全绿"
+          ],
+          "answer": 0,
+          "explain": "B 用有限次重复当证明，跑十次通过只是概率；C 把掩盖当修复，负载一高仍会红；D 是删掉信号，不是稳定。A 对：稳定指结果可重复，与快慢无关。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-02-06-o2",
+          "q": "为什么 sleep(0.1) 不能保证另一个线程已经跑完",
+          "options": [
+            "sleep 的精度只到毫秒，误差累积会超过一百毫秒",
+            "sleep 只让当前线程至少挂起这么久，不含任何等待条件成立的语义",
+            "全局解释器锁会让所有线程在 sleep 期间停止执行",
+            "sleep 只能用在主线程，子线程里调用无效"
+          ],
+          "answer": 1,
+          "explain": "A 把精度当成主要问题，真正的问题是语义；C 误解了解释器锁，sleep 期间会释放它；D 编造了线程限制。B 对：sleep 是让当前线程别被调度，不是等别人完成。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-02-06-o3",
+          "q": "测试里用固定等待等异步任务完成后断言结果，流水线上偶发失败，最合理的修法是",
+          "options": [
+            "把等待时间改成五秒，留足余量",
+            "在失败时自动重试三次，绕过偶发",
+            "去等一个可观测的完成信号，比如事件、任务完成或队列哨兵，再断言",
+            "把这条用例从流水线中排除，只在本地跑"
+          ],
+          "answer": 2,
+          "explain": "A 只是把概率推后，套件变慢且高负载下仍失败；B 把不确定性藏起来，真缺陷也一起吞掉；D 等于删掉这个覆盖点。C 换成条件等待，与机器速度解耦。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-02-06-o4",
+          "q": "下面这段代码的行为是\n\nimport threading\n\ndone = threading.Event()\nresult = []\n\ndef worker():\n    result.append(1)\n    done.set()\n\nt = threading.Thread(target=worker)\nt.start()\ndone.wait(timeout=5)\nassert result == [1]",
+          "options": [
+            "没有任何同步保障，断言可能读到空列表",
+            "依赖机器速度，慢机器上必然失败",
+            "断言前可能死锁，因为等待不释放内部锁",
+            "等待返回时事件已被置位，追加已经发生，断言确定成立"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了事件的同步作用；B 把确定性说成运气；C 误解事件内部实现，等待时锁是释放的。D 对：置位发生在追加之后，等待返回即意味着两件事都已完成。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-02-06-o5",
+          "q": "要验证「缓存写入后三十分钟过期」，最合适的做法是",
+          "options": [
+            "真的等三十分钟再断言，最贴近真实",
+            "把过期时间临时改成一秒，测完再改回来",
+            "注入可控时钟，测试里把当前时间推进三十一分钟再断言",
+            "不测这条逻辑，交给线上监控发现"
+          ],
+          "answer": 2,
+          "explain": "A 让单条用例耗时半小时，套件无法接受；B 改代码常量会让测试与被测逻辑耦合，还容易漏改回来；D 放弃自动化验证。C 把时间变成输入，秒级完成且确定。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-02-06-s1",
+          "task": "给一个带过期时间的缓存写测试：注入可控时钟，验证写入后二十九分钟仍命中、三十一分钟已失效，并确认过期时条目被清掉，全程不调用 sleep；再加一条用事件编排两个线程顺序的确定性测试。",
+          "scaffold": "class FakeClock:\n    ...\n\n\nclass TtlCache:\n    def __init__(self, ttl, clock):\n        ...\n\n\n# 用推进时间代替等待，用事件代替 sleep 编排线程\n",
+          "solution": "'''时间与调度都变成输入：不睡一秒也能测过期。'''\nimport threading\n\n\nclass FakeClock:\n    def __init__(self, start=0.0):\n        self.now = start\n\n    def __call__(self):\n        return self.now\n\n    def advance(self, seconds):\n        self.now += seconds\n\n\nclass TtlCache:\n    def __init__(self, ttl, clock):\n        self._ttl = ttl\n        self._clock = clock\n        self._data = {}\n\n    def set(self, key, value):\n        self._data[key] = (value, self._clock() + self._ttl)\n\n    def get(self, key):\n        item = self._data.get(key)\n        if item is None:\n            return None\n        value, expire_at = item\n        if self._clock() >= expire_at:\n            del self._data[key]\n            return None\n        return value\n\n\ndef test_hit_before_ttl():\n    clock = FakeClock()\n    cache = TtlCache(ttl=30 * 60, clock=clock)\n    cache.set('k', 'v')\n    clock.advance(29 * 60)\n    assert cache.get('k') == 'v'\n\n\ndef test_miss_after_ttl():\n    clock = FakeClock()\n    cache = TtlCache(ttl=30 * 60, clock=clock)\n    cache.set('k', 'v')\n    clock.advance(31 * 60)\n    assert cache.get('k') is None\n\n\ndef test_expired_entry_is_removed():\n    clock = FakeClock()\n    cache = TtlCache(ttl=1, clock=clock)\n    cache.set('k', 'v')\n    clock.advance(2)\n    assert cache.get('k') is None\n    assert 'k' not in cache._data\n\n\ndef test_thread_order_fixed_by_event():\n    order = []\n    gate = threading.Event()\n\n    def worker():\n        gate.wait(timeout=5)\n        order.append('worker')\n\n    thread = threading.Thread(target=worker)\n    thread.start()\n    order.append('main')\n    gate.set()\n    thread.join(timeout=5)\n    assert order == ['main', 'worker']\n\n\nif __name__ == '__main__':\n    test_hit_before_ttl()\n    test_miss_after_ttl()\n    test_expired_entry_is_removed()\n    test_thread_order_fixed_by_event()\n    print('ok')",
+          "checks": [
+            "能否解释为什么二十九分钟与三十一分钟都要测，而不是只测失效那一侧",
+            "能否说明假时钟用可调用对象实现的意图，以及它为何能直接塞进缓存",
+            "能否指出线程顺序测试为什么与机器快慢无关",
+            "能否把事件换成固定等待，复现偶发失败并说明差别"
+          ],
+          "hints": [
+            "把时钟写成可调用对象，缓存里只保存它，不直接读系统时间",
+            "推进时间用 advance，断言前先算好边界：二十九分钟命中、三十一分钟失效",
+            "线程测试里让主线程先追加再置位事件，顺序就由代码决定"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,665 @@
+{
+  "topicId": "06-01",
+  "leaves": {
+    "06-01-01": {
+      "concept": {
+        "oneLine": "把可发布的包沉到 src/ 下，让导入只能走安装路径，而不是碰巧命中当前目录。",
+        "points": [
+          "src 布局把包放在 src/ 子目录，仓库根不再有同名包目录，裸跑解释器时无法从当前目录直接导入。",
+          "它换来的是导入路径与真实安装一致：测试跑的是已安装那份代码，包装遗漏、缺失子包、数据文件缺失会当场暴露。",
+          "代价是开发多了「先安装」这一步，未安装时任何 import 都会失败，需要配合可编辑安装或隔离环境。",
+          "配套要求是测试目录也要挪到 src 之外，否则测试框架把仓库根插进搜索路径，问题被重新掩盖。"
+        ],
+        "terms": [
+          { "name": "src 布局", "def": "把可导入的包代码放在 src/ 一级目录下，使仓库根不含包目录的目录组织约定。" },
+          { "name": "安装产物", "def": "构建后端产出、被安装器解压进 site-packages 的 wheel 内容，与仓库源码是两份拷贝。" },
+          { "name": "rootdir 插入", "def": "测试收集器把自己认定的根目录放进模块搜索路径的行为，会让本地目录抢先被导入。" }
+        ]
+      },
+      "principle": {
+        "body": "导入按 sys.path 顺序逐项查找，命中即停。启动脚本时第一项是脚本所在目录，用 -c 或 -m 时是当前工作目录，之后才是标准库与 site-packages。这条顺序意味着：只要仓库根有名为 mypkg 的目录，在仓库根执行的 import 就会命中它，根本走不到 site-packages。\n\n包放在仓库根时，测试绿得毫无意义：它证明的是当前目录可导入，而用户拿到 wheel 后考验的是安装后可导入。差别在打包配置漏子包、数据文件未声明、相对导入越界时才显形，此时问题已经进了发布产物。src 布局把可导入代码下沉一层，仓库根不再有包目录，import 只能经安装路径解析，开发态与安装态因此共用同一条链路。\n\n这是有意的成本交换。可导入性不再免费：未安装时 import 直接失败，必须先安装一次。换来的是测试对象被固定为安装产物，而不是工作目录的副产品。\n\n边界在于它不修正所有遮蔽：包名与标准库重名时标准库仍会先命中；测试若把仓库根插回搜索路径，保护立刻归零。测试框架在找不到已安装包时会把根目录或测试目录插入搜索路径，所以 tests/ 必须在 src/ 之外，conftest.py 也不该手动改路径。\n\n验证方式有三条：在仓库根执行 python -c 'import mypkg; print(mypkg.__file__)'，未安装应报 ImportError，安装后路径应指向 src/ 内；换一个目录用 python -I 再跑同一句，结果不同就说明此前命中的是当前目录；构建 wheel 后解包，确认包目录全部进了产物。",
+        "source": null,
+        "pitfalls": [
+          "包目录直接放仓库根，测试因当前目录命中而全绿，打包后用户导入失败，根因是配置里漏了要发布的子包。",
+          "在测试的入口文件里把仓库根插回搜索路径找回「顺手」的导入，等于把 src 布局的保护完全拆掉。",
+          "只改了目录结构却没改构建配置里的包发现规则，本地源码被导入、安装产物缺模块，两边行为永久不一致。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-01-01-o1",
+          "q": "src 布局主要想消除的是哪一类风险？",
+          "options": [
+            "包内相对导入在较新的 Python 版本上会失效",
+            "开发期从仓库根导入命中的是源码目录，而非安装后的产物",
+            "wheel 文件的体积因为目录层级增加而膨胀",
+            "多个子包之间互相导入时出现循环导入"
+          ],
+          "answer": 1,
+          "explain": "A 把版本兼容问题错挂到布局上；C 的因果不成立，多一层目录不影响产物内容；D 是模块依赖结构问题，靠拆依赖解决而不是挪目录。B 对：布局的唯一目的就是切断当前目录顺手可见这条捷径。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-01-01-o2",
+          "q": "在仓库根执行 python -c 'import mypkg' 时，解释器最先检查的是哪个位置？",
+          "options": [
+            "site-packages 里已安装的同名发行版",
+            "标准库目录中的同名模块",
+            "sys.path[0]，用 -c 启动时通常是空串即当前工作目录",
+            "PYTHONPATH 环境变量列出的目录"
+          ],
+          "answer": 2,
+          "explain": "A 排在搜索顺序后面；B 的标准库路径确实先于 site-packages，但仍晚于 sys.path[0]；D 是搜索路径的组成部分，位置由环境变量注入而非第一项。C 对：导入按 sys.path 顺序命中即停，-c 模式下第一项是当前目录。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-01-01-o3",
+          "q": "仓库采用 src 布局，但有人用 python src/mypkg/cli.py 启动命令行，最可能的结果是什么？",
+          "options": [
+            "正常启动，因为 cli.py 会自己把 src 加进搜索路径",
+            "正常启动，只要 src/mypkg 里有 __init__.py 就够",
+            "报 SyntaxError，因为该文件不在包内被导入",
+            "报 ImportError，因为搜索路径首项变成 src/mypkg，包名不可见"
+          ],
+          "answer": 3,
+          "explain": "A 高估了脚本的自觉性，只有写死路径操作才会出现该行为；B 的 __init__.py 只标记包，不改变搜索路径；C 把导入错误误报成语法错误。D 对：脚本模式下搜索路径首项是脚本目录，仓库根与 src 都不在其中。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-01-01-o4",
+          "q": "已用可编辑方式装好 src 布局的 mypkg，执行 python -c 'import mypkg; print(mypkg.__file__)'，输出最可能是？",
+          "options": [
+            "指向 src/mypkg/__init__.py 的绝对路径",
+            "指向 site-packages/mypkg/__init__.py 的绝对路径",
+            "指向仓库根下 mypkg/__init__.py 的绝对路径",
+            "抛出 ImportError，因为可编辑安装不复制源码"
+          ],
+          "answer": 0,
+          "explain": "B 是非可编辑安装的结果，源码被复制进 site-packages；C 在 src 布局下该目录并不存在；D 把不复制源码误解成不可导入。A 对：可编辑安装把源码目录接入了导入路径。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-01-01-o5",
+          "q": "要发布一个会被别人安装的库，仓库里同时还有脚本、notebook 和测试，目录怎么安排最稳？",
+          "options": [
+            "全部文件放仓库根，靠忽略规则排除不该发布的目录",
+            "可导入代码放 src/，测试与 notebook 留在外层，构建配置声明包发现规则",
+            "可导入代码放仓库根，测试塞进包目录内部一起发布",
+            "包放 src/，把测试也放进 src/ 里方便同目录导入"
+          ],
+          "answer": 1,
+          "explain": "A 依赖忽略规则兜底，打包时仍可能把噪声目录带进产物；C 会把测试随包发布，用户环境多出无用依赖；D 让测试重新获得同目录导入的便利，遮蔽问题回归。B 对：源码与辅助资产分离，包发现规则决定产物边界。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-01-01-s1",
+          "task": "为一个名为 greeter 的小库搭出 src 布局骨架，并写一个自检脚本，输出每个文件的相对路径与字节数，证明包代码确实落在 src/ 之下而不是仓库根。",
+          "scaffold": "from pathlib import Path\n\nROOT = Path.cwd() / 'demo-project'\n\n\ndef build_layout() -> list[Path]:\n    # 在这里补完：创建 pyproject.toml、src/greeter/__init__.py、tests/test_smoke.py\n    raise NotImplementedError\n\n\ndef report(paths: list[Path]) -> None:\n    # 在这里补完：打印相对路径与字节数\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    report(build_layout())\n",
+          "solution": "from pathlib import Path\n\nROOT = Path.cwd() / 'demo-project'\n\nPYPROJECT = '''[build-system]\nrequires = [\"setuptools>=68\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"greeter\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n'''\n\nINIT_PY = '''\"\"\"greeter: 最小可发布示例。\"\"\"\n\n__version__ = \"0.1.0\"\n\n\ndef greet(name: str) -> str:\n    return f\"hello, {name}\"\n'''\n\nSMOKE = '''from greeter import greet\n\n\ndef test_greet() -> None:\n    assert greet(\"world\") == \"hello, world\"\n'''\n\n\ndef build_layout() -> list[Path]:\n    files = {\n        ROOT / 'pyproject.toml': PYPROJECT,\n        ROOT / 'src' / 'greeter' / '__init__.py': INIT_PY,\n        ROOT / 'tests' / 'test_smoke.py': SMOKE,\n    }\n    for path, text in files.items():\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(text, encoding='utf-8')\n    return sorted(files)\n\n\ndef report(paths: list[Path]) -> None:\n    for path in paths:\n        rel = path.relative_to(ROOT)\n        print(f'{rel}  exists={path.is_file()}  bytes={path.stat().st_size}')\n    pkg_dir = ROOT / 'src' / 'greeter'\n    print('包目录在 src 下:', pkg_dir.is_dir())\n    print('仓库根无同名目录:', not (ROOT / 'greeter').exists())\n\n\nif __name__ == '__main__':\n    report(build_layout())\n",
+          "checks": [
+            "能否说清未安装时导入 greeter 应当失败，原因是源码目录不在搜索路径里",
+            "构建配置是否用 where 指向 src 来声明包发现位置，而不是把包放在仓库根",
+            "tests/ 是否位于 src 之外，避免测试通过同目录导入再次遮蔽",
+            "自检报告是否给出相对路径与字节数，能证明文件真的落盘"
+          ],
+          "hints": [
+            "先想清楚目标是把当前目录从导入路径里摘出去，而不是把包挪得更好看。",
+            "构建配置里声明包在哪，比反复调整目录名更关键。"
+          ]
+        }
+      ]
+    },
+    "06-01-02": {
+      "concept": {
+        "oneLine": "把构建元数据与各工具配置收进一个 toml，让构建与检查都有唯一入口。",
+        "points": [
+          "[build-system] 声明构建需要哪些包、由哪个后端执行，安装器靠它新建隔离环境再调用后端。",
+          "[project] 是标准化元数据表，name、version、dependencies、scripts 都在这里，后端据此生成发行版元数据。",
+          "[tool.工具名] 是各工具自留地，pytest 只读固定子表，ruff 与类型检查器各读自己的表，写错名字等于没写。",
+          "统一入口的收益是改一处全生效，风险是一处语法错误会同时打断构建、测试与检查三类流程。"
+        ],
+        "terms": [
+          { "name": "构建后端", "def": "实现标准构建钩子、真正把源码目录变成 wheel 与 sdist 的库。" },
+          { "name": "元数据表", "def": "[project] 下标准化字段的集合，构建后端据其写出发行版元数据。" },
+          { "name": "工具子表", "def": "配置文件中 [tool.名称] 下的配置段，由对应工具自行解析，其他工具不读。" }
+        ]
+      },
+      "principle": {
+        "body": "安装器不自己打包。它按构建协议读取 [build-system]，在隔离环境里装上 requires 列出的构建依赖，再导入 build-backend 指定的模块，调用其钩子产出 wheel。前端只准备环境，干活的是后端；requires 少写一个包，构建就会在隔离环境里失败。\n\n[project] 是标准化的元数据表，不是构建脚本。后端读出 name、version、dependencies、requires-python 与 scripts，转写成 wheel 内元数据文件里的字段。由此得到一条可验证的因果链：改 dependencies 后只有重新构建并安装才会反映到环境，改源码文件不会。\n\n第三块是工具配置，[tool.工具名] 由各工具自定义结构，构建后端完全不读。这解释了配了不生效：名字对不上就没人读。测试框架的固定子表是 [tool.pytest.ini_options]，写成 [tool.pytest] 会被静默忽略。静默是这里最危险的性质——没有报错，只有行为跟没配一样。\n\n设计动因是把声明与执行拆开。旧结构里构建脚本是可执行代码，装包等于运行任意逻辑；元数据与各工具配置散在多个 ini，同一批事实要在多处重复。纯数据描述它，配置出错时不会连累元数据推导。\n\n失效边界：不读这份配置的旧工具仍需各自的旧文件；同时对 [project] 与旧式 ini 的元数据段写同一字段时，后端按固定优先级取其一，另一处静默失效；用 dynamic 声明的字段不能再写死，否则构建报错。验证方式是构建 wheel 后解包看元数据文件里最终生效的依赖与版本。",
+        "source": null,
+        "pitfalls": [
+          "把测试框架配置写在 [tool.pytest] 而不是它专用的固定子表，配置被静默忽略，团队以为规则已生效。",
+          "[project] 与旧式 ini 的元数据段同时声明依赖，两者不一致时只有一处生效，改错地方的人查不到差异来源。",
+          "在构建依赖列表里漏写后端本身，隔离构建时直接失败，报错指向后端缺失而不是配置写错。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-01-02-o1",
+          "q": "配置文件里的 [build-system] 与 [project] 各自负责什么？",
+          "options": [
+            "[build-system] 写运行期依赖，[project] 写构建期依赖",
+            "两者互为备份，任一存在即可完成构建，内容可以不同步",
+            "[build-system] 声明构建依赖与后端，[project] 声明发行版元数据",
+            "[build-system] 只对 sdist 生效，[project] 只对 wheel 生效"
+          ],
+          "answer": 2,
+          "explain": "A 把构建期与运行期的分工写反了；B 高估了容错，缺构建声明时安装器会退回旧式行为而非读元数据表；D 把两种产物格式的元数据来源割裂，实际由同一套字段生成。C 对：一个管怎么打包，一个管打包出什么。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-01-02-o2",
+          "q": "安装器从源码目录构建 wheel 时，默认的隔离构建做了什么？",
+          "options": [
+            "直接在本机环境执行构建脚本，复用已装的构建依赖",
+            "先构建 sdist，再从 sdist 构建 wheel，两次都读本机环境",
+            "跳过构建后端，直接按 [project] 字段拼出 wheel 文件",
+            "新建隔离环境装上构建依赖，再调用后端的构建钩子"
+          ],
+          "answer": 3,
+          "explain": "A 描述的是关闭隔离后的旧行为；B 把两种产物的构建顺序当成默认流程；C 越过了后端，实际 wheel 布局与元数据都由后端生成。D 对：前端只负责准备环境与调用钩子。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-01-02-o3",
+          "q": "有人把 testpaths 写在 [tool.pytest] 下，运行后测试仍收集了全部目录，原因是什么？",
+          "options": [
+            "测试框架只读它专用的固定子表，[tool.pytest] 无人解析",
+            "该配置文件不被支持，测试框架只认独立的 ini 文件",
+            "testpaths 字段在配置文件中被改名成了 test_paths",
+            "配置被读到了但被命令行参数覆盖，与子表名无关"
+          ],
+          "answer": 0,
+          "explain": "B 不成立，测试框架支持该配置文件但要求特定子表；C 编造了字段名，实际字段就是 testpaths；D 在没有命令行覆盖的前提下才可排除，本例未给该条件。A 对：子表名不匹配时配置被静默丢弃。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-01-02-o4",
+          "q": "给定元数据：name 为 demo，version 为 1.2.0，dependencies 为 httpx 的版本约束，另有一个可选的 dev 组只含 pytest，构建后 wheel 元数据里有什么？",
+          "options": [
+            "只有 httpx 一条依赖，可选组在安装时由安装器现场推断",
+            "httpx 的依赖条目，以及带 dev 标记的 pytest 条目",
+            "两条依赖都不带标记，dev 组被当成必装依赖写进去",
+            "元数据为空，依赖只在运行期扫描已装包得出"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都否认可选依赖会进入元数据，实际它以带标记的条目形式写入；C 漏掉了标记，那样 dev 组会变成必装。B 对：可选组会被展开成带 extra 标记的依赖条目。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-01-02-o5",
+          "q": "新项目要统一格式化、静态检查与测试配置，同时保留可构建的包，最省事的做法是？",
+          "options": [
+            "每类工具各建一个 ini 文件，主配置只留构建声明",
+            "把工具参数写进 Makefile 命令，配置文件全部省略",
+            "构建元数据进 [project]，各工具配置进各自的 [tool.*] 子表",
+            "所有工具配置塞进 [build-system]，构建时统一传递"
+          ],
+          "answer": 2,
+          "explain": "A 回到多文件散装状态，改一处漏一处；B 把配置变成命令行，编辑器与流水线无法共用；D 混淆了构建依赖与工具配置，后端不读工具子表。C 对：一份文件三个职责分区清楚。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-01-02-s1",
+          "task": "为一个名为 metrics 的包写配置文件，声明构建后端、运行期依赖与一个 dev 可选组，并写校验脚本检查三段结构是否齐全、可选组有没有混进运行期依赖。",
+          "scaffold": "from pathlib import Path\n\nROOT = Path.cwd() / 'config-demo'\n\ndef write_pyproject() -> Path:\n    # 在这里补完：写出含构建段、元数据段、可选依赖段的配置文件\n    raise NotImplementedError\n\n\ndef check(path: Path) -> None:\n    # 在这里补完：断言三个段落存在，且可选组不在运行期依赖里\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    check(write_pyproject())\n",
+          "solution": "from pathlib import Path\n\nROOT = Path.cwd() / 'config-demo'\n\nTEXT = '''[build-system]\nrequires = [\"setuptools>=68\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"metrics\"\nversion = \"0.2.0\"\nrequires-python = \">=3.9\"\ndependencies = [\"httpx>=0.27\"]\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"ruff>=0.5\"]\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n\n[tool.ruff]\nline-length = 100\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n'''\n\nSECTIONS = ('build-system', 'project', 'project.optional-dependencies', 'tool.pytest.ini_options')\n\n\ndef write_pyproject() -> Path:\n    ROOT.mkdir(parents=True, exist_ok=True)\n    path = ROOT / 'pyproject.toml'\n    path.write_text(TEXT, encoding='utf-8')\n    return path\n\n\ndef parsed_sections(text: str) -> set[str]:\n    found = set()\n    for raw in text.splitlines():\n        line = raw.strip()\n        if line.startswith('[') and line.endswith(']'):\n            found.add(line[1:-1])\n    return found\n\n\ndef value_of(text: str, section: str, key: str) -> str:\n    current = ''\n    for raw in text.splitlines():\n        line = raw.strip()\n        if line.startswith('[') and line.endswith(']'):\n            current = line[1:-1]\n            continue\n        if current == section and line.startswith(key + ' '):\n            return line.partition('=')[2].strip()\n    return ''\n\n\ndef check(path: Path) -> None:\n    text = path.read_text(encoding='utf-8')\n    sections = parsed_sections(text)\n    missing = [s for s in SECTIONS if s not in sections]\n    assert not missing, f'缺少段落: {missing}'\n\n    runtime = value_of(text, 'project', 'dependencies')\n    dev = value_of(text, 'project.optional-dependencies', 'dev')\n    assert 'pytest' not in runtime, 'dev 组内容混进了运行期依赖'\n    assert 'pytest' in dev, 'dev 组未声明测试依赖'\n    assert 'where' in text, '包发现位置未声明'\n    print('段落齐全:', sorted(sections))\n    print('运行期依赖:', runtime)\n    print('dev 组:', dev)\n\n\nif __name__ == '__main__':\n    check(write_pyproject())\n",
+          "checks": [
+            "构建依赖是否写在 [build-system] 的 requires 里，而不是塞进运行期依赖",
+            "dev 组是否放在可选依赖段，没有混进运行期依赖",
+            "校验脚本是否同时检查段落存在性与字段值，而不是只打印文件内容",
+            "包目录是否在 src 之下并由包发现规则声明"
+          ],
+          "hints": [
+            "先把三个职责分开：怎么构建、元数据是什么、工具怎么配。",
+            "可选组的键名会成为安装命令方括号里的词，命名要短且语义清楚。"
+          ]
+        }
+      ]
+    },
+    "06-01-03": {
+      "concept": {
+        "oneLine": "约束说明能接受哪些版本，锁文件固定这次实际装了哪些，职责不能互换。",
+        "points": [
+          "版本号按标准分段比较，发布段、预发布段、后发布段依次决定先后，字符串比较会得出错误结论。",
+          "兼容释放约束只放开最后一段，跨 minor 就出界，很多人误以为它同时防住了大版本。",
+          "解析器把所有约束求交后选最高可行版本，冲突时直接报错，不会悄悄降级到某个旧版本。",
+          "锁文件记录完整依赖图与哈希，能复现一次装好的环境；约束文件只表达意图，无法复现。"
+        ],
+        "terms": [
+          { "name": "约束集合", "def": "一组版本条件的集合，多个条件同时成立才算满足。" },
+          { "name": "兼容释放约束", "def": "以波浪号等号开头的写法，锁住除最后一段外的所有段，只在最后一段放宽。" },
+          { "name": "锁文件", "def": "记录直接与传递依赖的确切版本与哈希的文件，用于复现同一环境。" }
+        ]
+      },
+      "principle": {
+        "body": "版本比较不是字符串比较。标准把版本拆成发布段、预发布段、后发布段与开发段逐段比较，所以 1.10 大于 1.9，1.2.3rc1 小于 1.2.3，1.2.3.post1 大于 1.2.3。按文本比较会把 1.10 判成小于 1.9，这类错误在排序与筛选里会静默发生。\n\n解析器把根需求与每个候选携带的依赖约束全部收集起来求交集，在可行域里挑最高版本；交集为空就报解析失败并打印冲突链。它不会找个能凑合的旧版本装上，这是有意的：静默降级会让为什么线上与本地不同变成不可追查的问题。\n\n运算符差别最容易踩。前缀等号匹配允许 1.4.9 而拒绝 1.5.0；兼容释放约束要求至少两段，作用是 patch 可升、minor 必须停在原处；写只带下界不带上界的约束，等于宣布未来所有版本都兼容，上游一次破坏性发布会直接打挂安装，而报错点往往在别人的导入语句上，看不出与版本约束有关。\n\n约束与锁是两种产物。约束进版本控制、给人读，描述愿意接受的范围；锁记录一次解析的完整结果，含传递依赖的确切版本与哈希，描述这次装了什么。库应只发布约束，因为它无法预知使用方的其他依赖；应用应提交锁文件，因为运行环境需要复现。把整份冻结清单当锁文件是常见错位：它把环境里所有包都钉成精确等号，不含哈希也不区分直接依赖，换一台机器解析出的图可能不同。\n\n边界：预发布默认被排除，除非约束里显式写了预发布；平台标记不同的依赖会解析出不同结果，单平台生成的锁文件不保证跨平台复现；哈希校验只保证装到的字节没变，不保证版本选对。验证方式是对同一份约束做两次全新解析并比较结果，或检查锁文件里是否出现约束中从未写过的传递依赖。",
+        "source": null,
+        "pitfalls": [
+          "依赖只写下界不设上限，上游发布不兼容大版本后安装直接失败，报错位置在别人的模块导入处。",
+          "把整份环境冻结清单当锁文件提交，环境里无关的包也被钉死，换机器时解析结果并不一致。",
+          "手改锁文件里的版本号绕过冲突，装出来的组合从未被解析器验证过，运行期才暴露问题。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-01-03-o1",
+          "q": "依赖声明文件与锁文件的分工，下面哪种说法准确？",
+          "options": [
+            "声明写可接受范围供人读，锁文件写本次解析结果供机器复现",
+            "两者内容应当完全一致，否则说明有一方写错了",
+            "锁文件只对开发环境有效，发布后由使用方重新解析",
+            "声明文件由工具生成，锁文件由人工维护"
+          ],
+          "answer": 0,
+          "explain": "B 把两种产物当成同一份数据的两种写法；C 否认了锁文件在部署时的复现作用；D 把生成方向说反了，锁文件才是工具产出。A 对：一个是意图，一个是事实，两者本来就不该相同。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-01-03-o2",
+          "q": "约束写成兼容释放形式且带三段版本号时，允许安装的范围是什么？",
+          "options": [
+            "下界为该版本，上界到下一个大版本，minor 段可以升",
+            "下界为该版本，且 minor 段固定，只允许补丁段上升",
+            "只允许该版本一个精确匹配，其余全部拒绝",
+            "下界为该版本，不设任何上界，任意未来版本都算满足"
+          ],
+          "answer": 1,
+          "explain": "A 是两段写法的效果，放开 minor 需要只写两段；C 把兼容释放误当成精确匹配；D 忽略了它自带的上界。B 对：三段写法只放开最后一段，minor 被锁住。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-01-03-o3",
+          "q": "某库依赖只写了下界，上游发布移除旧接口的新大版本后，安装与运行分别会怎样？",
+          "options": [
+            "安装阶段报解析失败，因为约束与新版不兼容",
+            "安装被自动锁定到旧大版本，因为解析器会回避大版本",
+            "安装与运行都正常，只是运行时会收到弃用警告",
+            "安装成功装上新版，运行到调用旧接口时抛 AttributeError"
+          ],
+          "answer": 3,
+          "explain": "A 误判了约束语义，只写下界时新版并不冲突；B 描述的是解析器的猜测行为，实际不会回避；C 假设了兼容层存在。D 对：无上界约束让破坏性版本成为合法候选，故障推迟到运行期。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-01-03-o4",
+          "q": "约束为下界加小版本上界且未开启预发布，候选有 1.4.1、1.4.2、1.9.0rc1、1.9.0、2.0.0，最终装哪个？",
+          "options": [
+            "1.4.2，因为解析目标是取满足约束的最低版本",
+            "1.9.0rc1，因为它是小于上界的最高版本",
+            "1.9.0，因为它满足约束且是最高正式版本",
+            "2.0.0，因为上界会被自动放宽以取最新版本"
+          ],
+          "answer": 2,
+          "explain": "A 把解析目标当成最低版本，实际取最高可行；B 忽略了预发布默认被排除；D 假设上界会自动放宽，实际会被判为不满足。C 对：在可行域里取最高的正式版本。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-01-03-o5",
+          "q": "一个要发布到公共索引的库，与一个要部署到服务器的应用，锁定策略应当如何区分？",
+          "options": [
+            "两者都应提交锁文件，保证任何人装出的环境完全一致",
+            "两者都不该提交锁文件，让解析器自由取最新版本",
+            "库提交锁文件，应用只写宽范围约束以便灵活升级",
+            "库只发布范围约束，应用提交锁文件并校验哈希"
+          ],
+          "answer": 3,
+          "explain": "A 让库的锁文件与使用方的其他依赖直接冲突；B 放弃复现，线上版本随时间漂移；C 把两者对调，库锁死会让下游无解。D 对：谁承担运行环境，谁负责锁定。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-01-03-s1",
+          "task": "写一个约束求值器：支持下界、上界、精确、不等与兼容释放五种写法，判断给定版本是否满足，并报告该约束是否缺少上界。",
+          "scaffold": "import re\n\nVERSION_RE = re.compile(r'^(\\d+(?:\\.\\d+)*)(?:(a|b|rc)(\\d+))?$')\n\n\ndef parse(version: str):\n    # 在这里补完：拆出发布段元组与预发布等级\n    raise NotImplementedError\n\n\ndef satisfies(version: str, spec: str) -> bool:\n    # 在这里补完：按运算符分别比较\n    raise NotImplementedError\n\n\ndef has_upper_bound(spec: str) -> bool:\n    # 在这里补完：判断是否写了上界\n    raise NotImplementedError\n",
+          "solution": "import re\n\nVERSION_RE = re.compile(r'^(\\d+(?:\\.\\d+)*)(?:(a|b|rc)(\\d+))?$')\nPRE_RANK = {'a': 0, 'b': 1, 'rc': 2}\nRELEASE_RANK = 3\n\n\ndef parse(version: str) -> tuple[tuple[int, ...], int, int]:\n    match = VERSION_RE.match(version.strip())\n    if not match:\n        raise ValueError(f'无法解析的版本号: {version}')\n    release = tuple(int(part) for part in match.group(1).split('.'))\n    if match.group(2) is None:\n        return release, RELEASE_RANK, 0\n    return release, PRE_RANK[match.group(2)], int(match.group(3))\n\n\ndef pad(release: tuple[int, ...], size: int) -> tuple[int, ...]:\n    return release + (0,) * (size - len(release))\n\n\ndef compare(left: str, right: str) -> int:\n    lr, lrank, lnum = parse(left)\n    rr, rrank, rnum = parse(right)\n    size = max(len(lr), len(rr))\n    key_l = (pad(lr, size), lrank, lnum)\n    key_r = (pad(rr, size), rrank, rnum)\n    if key_l < key_r:\n        return -1\n    if key_l > key_r:\n        return 1\n    return 0\n\n\ndef compatible_upper(release: tuple[int, ...]) -> tuple[int, ...]:\n    if len(release) < 2:\n        raise ValueError('兼容释放约束至少需要两段版本号')\n    head = release[:-1]\n    return head[:-1] + (head[-1] + 1,)\n\n\ndef satisfies(version: str, spec: str) -> bool:\n    parts = [part.strip() for part in spec.split(',') if part.strip()]\n    if not parts:\n        raise ValueError(f'空的约束: {spec}')\n    return all(satisfies_one(version, part) for part in parts)\n\n\ndef satisfies_one(version: str, spec: str) -> bool:\n    spec = spec.strip()\n    for operator in ('~=', '>=', '<=', '==', '!=', '>', '<'):\n        if spec.startswith(operator):\n            bound = spec[len(operator):].strip()\n            break\n    else:\n        raise ValueError(f'无法识别的约束: {spec}')\n\n    if operator == '~=':\n        release = parse(bound)[0]\n        upper = compatible_upper(release)\n        return compare(version, bound) >= 0 and compare(version, '.'.join(map(str, upper))) < 0\n    if operator == '>=':\n        return compare(version, bound) >= 0\n    if operator == '<=':\n        return compare(version, bound) <= 0\n    if operator == '==':\n        return compare(version, bound) == 0\n    if operator == '!=':\n        return compare(version, bound) != 0\n    if operator == '>':\n        return compare(version, bound) > 0\n    return compare(version, bound) < 0\n\n\ndef has_upper_bound(spec: str) -> bool:\n    parts = [part.strip() for part in spec.split(',') if part.strip()]\n    return any(part.startswith(('<', '==', '~=')) for part in parts)\n\n\nif __name__ == '__main__':\n    cases = [\n        ('1.9.0', '>=1.4.2,<2', True),\n        ('2.0.0', '>=1.4.2,<2', False),\n        ('1.4.9', '~=1.4.2', True),\n        ('1.5.0', '~=1.4.2', False),\n        ('1.9.0rc1', '>=1.4.2', True),\n        ('1.4.1', '>=1.4.2', False),\n    ]\n    for version, spec, expected in cases:\n        got = satisfies(version, spec)\n        print(f'{spec:12s} {version:10s} -> {got} (期望 {expected})')\n        assert got is expected, f'{spec} 对 {version} 判断错误'\n    print('缺少上界:', [s for s, _ in [('>=1.2', None), ('~=1.4.2', None)] if not has_upper_bound(s)])\n",
+          "checks": [
+            "能否说清下界与上界各自的作用，以及只写下界为什么会把破坏性版本放进来",
+            "兼容释放约束是否按三段与两段分别处理，而不是一律放开 minor",
+            "比较函数是否对齐了不同长度的发布段，避免 1.10 被判成小于 1.9",
+            "是否报告了缺少上界的约束，而不是只判断单次是否满足"
+          ],
+          "hints": [
+            "先决定比较的键：发布段补零对齐后再比较，后缀单独比。",
+            "兼容释放的上界由去掉最后一段再进一位得来，注意只保留到倒数第二段。"
+          ]
+        }
+      ]
+    },
+    "06-01-04": {
+      "concept": {
+        "oneLine": "可编辑安装把源码目录接进导入路径，入口点在安装时生成一个可直接调用的命令。",
+        "points": [
+          "普通安装把 wheel 解压进 site-packages，源码是副本；可编辑安装让解释器继续从源码目录读代码。",
+          "可编辑安装仍产出 wheel，只是内容变成接线装置，常见做法是写一个指向源码目录的路径配置文件。",
+          "入口点把模块里的函数映射成安装后可执行命令，命令名与包名解耦，用户不必知道模块调用写法。",
+          "可编辑安装只让源码生效，改了依赖列表或脚本声明仍要重新安装才会进入元数据。"
+        ],
+        "terms": [
+          { "name": "可编辑安装", "def": "让源码目录直接参与导入、无需每次重建 wheel 的安装方式。" },
+          { "name": "路径配置文件", "def": "放在 site-packages 里的文本文件，解释器初始化时把其中列出的路径加入搜索路径。" },
+          { "name": "入口点", "def": "把命令名映射到模块内函数的元数据声明，安装后生成可执行包装脚本。" }
+        ]
+      },
+      "principle": {
+        "body": "这件事要拆成两条独立链路看：导入路径怎么来的，命令怎么来的。\n\n普通安装走标准构建流程，后端把源码打成 wheel，安装器解压进 site-packages，源码成了副本，改仓库文件不影响已装内容。可编辑安装走另一套钩子，后端产出的 wheel 里不是代码副本而是接线装置：常见做法是写入一个前缀特殊的路径配置文件，解释器启动、初始化 site-packages 时读取这些文件，把其中每行的路径追加到搜索路径，import 于是解析到源码目录。更严格的模式则装一个只暴露已声明包的导入钩子，行为更接近真实安装。\n\n入口点是另一条链路。元数据里的脚本表每项是命令名对模块内函数的映射。构建时写进 wheel 元数据，安装时安装器在虚拟环境的可执行目录生成一个很薄的包装脚本：导入模块、取出函数、调用它、把返回值交给退出函数。命令名因此能与包名完全不同，用户不必记模块运行写法，也不必猜脚本路径。\n\n两条链路的耦合点是元数据只在安装时写一次。可编辑安装让源码实时生效，但路径配置文件是安装当时的快照，包装脚本也是当时生成的。新增命令名、改依赖、改包包含规则都不会自动反映，必须重新安装。这就是那个高频现象：函数改完马上生效，新加的命令却找不到。\n\n边界：路径配置把整个源码目录塞进搜索路径，目录里本不该暴露的辅助脚本也变成可导入模块；当前工作目录若排在其前，本地同名目录仍可能抢先。虚拟环境被移动后，包装脚本里记录的解释器路径失效。验证：用导入对象的文件属性判断读的是源码还是副本；用安装器的文件清单看记录的是路径配置还是真实模块目录；读发行版元数据里的入口点，确认声明已落进去。",
+        "source": null,
+        "pitfalls": [
+          "在脚本表里新增命令后没重装，可执行目录里找不到该命令，反复检查代码却看不出问题。",
+          "可编辑安装期间新增了依赖，以为会自动装上，实际元数据未更新，运行时导入报错。",
+          "把源码目录整体接进搜索路径后，目录里的临时脚本也变成可导入模块，与真实安装行为出现偏差。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-01-04-o1",
+          "q": "可编辑安装与普通安装的根本差别在哪里？",
+          "options": [
+            "可编辑安装跳过了构建步骤，不产生任何 wheel 文件",
+            "可编辑安装让导入指向源码目录，普通安装导入的是复制到 site-packages 的副本",
+            "可编辑安装只对开发期依赖生效，运行期依赖仍走副本",
+            "可编辑安装把源码编译成字节码缓存，因此启动更快"
+          ],
+          "answer": 1,
+          "explain": "A 忽略了可编辑安装同样产出 wheel 这一事实；C 编造了依赖类型之间的区分；D 把字节码缓存当本质差别，普通安装同样会生成缓存。B 对：差别在导入最终指向哪份代码。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-01-04-o2",
+          "q": "兼容式可编辑安装靠什么机制让导入找到源码？",
+          "options": [
+            "把源码文件硬链接进 site-packages，形成透明副本",
+            "在 site-packages 里为每个模块文件放一个符号链接",
+            "修改配置文件，让构建时把源码目录写进包数据",
+            "写一个路径配置文件，解释器初始化时把源码目录加入搜索路径"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都不是该模式的做法，硬链接与符号链接在跨盘与环境迁移时也不成立；C 改的是构建输入，不会影响导入路径。D 对：路径配置在解释器启动阶段被解析。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-01-04-o3",
+          "q": "项目用可编辑安装开发，你在脚本表里加了一个新命令，重开终端后提示命令不存在，最可能的原因？",
+          "options": [
+            "包装脚本只在安装时生成，需要重新执行一次可编辑安装",
+            "命令名与包名不同，必须同名才会生成包装器",
+            "终端没有重新加载环境变量，重启系统即可解决",
+            "新命令需要手动加执行权限才会出现在可执行目录"
+          ],
+          "answer": 0,
+          "explain": "B 与事实相反，入口点的意义正是解耦命令名与包名；C 把元数据问题误判为环境变量问题；D 针对已有脚本的权限，不是命令缺失。A 对：元数据与包装器都在安装时落盘。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-01-04-o4",
+          "q": "可编辑安装完成后执行一句打印模块文件属性的命令，输出指向仓库内的源码文件，这说明什么？",
+          "options": [
+            "安装失败，正常情况下应指向 site-packages 内的副本",
+            "源码被复制进了 site-packages，只是打印的路径有误",
+            "可编辑安装生效，导入直接解析到源码目录",
+            "解释器命中了当前工作目录的同名模块，与安装无关"
+          ],
+          "answer": 2,
+          "explain": "A 用普通安装的预期来判断可编辑安装；B 与文件属性的含义矛盾，副本会显示 site-packages 路径；D 只在工作目录恰好含同名目录时成立，而这正是要避免的巧合。C 对。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-01-04-o5",
+          "q": "团队要在容器镜像里部署服务，同时希望本地开发时改代码立刻生效，怎么安排最合适？",
+          "options": [
+            "开发环境用可编辑安装，镜像构建时用普通安装并锁定版本",
+            "两处都用可编辑安装，镜像运行时挂载源码目录即可",
+            "两处都用普通安装，开发时每次改完重新构建 wheel",
+            "开发用普通安装，镜像里用可编辑安装以减小体积"
+          ],
+          "answer": 0,
+          "explain": "B 让镜像依赖外部挂载，产物不自包含；C 把开发期变得低效，没有利用可编辑安装；D 把两种方式的适用场景对调。A 对：开发要迭代速度，部署要可复现的固定产物。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-01-04-s1",
+          "task": "为一个 src 布局的包补上命令行入口声明，并写脚本读取该声明、按文件路径导入目标函数、调用它并核对返回码，验证声明与实现是否对得上。",
+          "scaffold": "from pathlib import Path\n\nROOT = Path.cwd() / 'entrypoint-demo'\n\n\ndef write_layout() -> Path:\n    # 在这里补完：写出配置文件、src 下的包与命令行模块\n    raise NotImplementedError\n\n\ndef read_scripts(path: Path) -> dict[str, str]:\n    # 在这里补完：从脚本表段取出命令名到目标的映射\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    write_layout()\n",
+          "solution": "import importlib.util\nimport sys\nfrom pathlib import Path\n\nROOT = Path.cwd() / 'entrypoint-demo'\n\nPYPROJECT = '''[build-system]\nrequires = [\"setuptools>=68\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"wordcount-cli\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[project.scripts]\nwc-demo = \"wordcount.cli:main\"\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n'''\n\nCLI_PY = '''from __future__ import annotations\n\nimport sys\n\n\ndef main(argv: list[str] | None = None) -> int:\n    args = sys.argv[1:] if argv is None else argv\n    text = \" \".join(args)\n    print(len(text.split()))\n    return 0\n'''\n\nINIT_PY = '__version__ = \"0.1.0\"\\n'\n\n\ndef write_layout() -> Path:\n    files = {\n        ROOT / 'pyproject.toml': PYPROJECT,\n        ROOT / 'src' / 'wordcount' / '__init__.py': INIT_PY,\n        ROOT / 'src' / 'wordcount' / 'cli.py': CLI_PY,\n    }\n    for path, text in files.items():\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(text, encoding='utf-8')\n    return ROOT\n\n\ndef read_scripts(path: Path) -> dict[str, str]:\n    section = ''\n    scripts: dict[str, str] = {}\n    for raw in path.read_text(encoding='utf-8').splitlines():\n        line = raw.strip()\n        if line.startswith('[') and line.endswith(']'):\n            section = line[1:-1]\n            continue\n        if section == 'project.scripts' and '=' in line:\n            name, _, target = line.partition('=')\n            scripts[name.strip()] = target.strip().strip('\"')\n    return scripts\n\n\ndef load_callable(target: str):\n    module_name, _, func_name = target.partition(':')\n    path = ROOT / 'src' / Path(*module_name.split('.')).with_suffix('.py')\n    spec = importlib.util.spec_from_file_location(module_name, path)\n    if spec is None or spec.loader is None:\n        raise ImportError(f'无法按路径加载 {path}')\n    module = importlib.util.module_from_spec(spec)\n    sys.modules[module_name] = module\n    spec.loader.exec_module(module)\n    return getattr(module, func_name)\n\n\nif __name__ == '__main__':\n    write_layout()\n    scripts = read_scripts(ROOT / 'pyproject.toml')\n    print('声明入口点:', scripts)\n    assert scripts, '脚本表为空'\n    for command, target in scripts.items():\n        func = load_callable(target)\n        code = func(['hello', 'entry', 'point'])\n        print(f'{command} -> {target} 字数已打印，返回码 {code}')\n        assert code == 0, '入口函数返回码非零'\n",
+          "checks": [
+            "能否说清可编辑安装改变的是导入路径，而入口点包装器只在安装时生成",
+            "脚本表是否写成命令名等于模块冒号函数的映射形式",
+            "验证脚本是否真的调用到函数并检查返回码，而不是只打印配置文本",
+            "包文件是否在 src 下并由包发现规则声明，避免被其他目录顺手导入"
+          ],
+          "hints": [
+            "入口点本身只是字符串映射，真正的调用发生在生成的包装脚本里。",
+            "没有执行安装动作时，可以按文件路径导入模块来模拟包装脚本取函数这一步。"
+          ]
+        }
+      ]
+    },
+    "06-01-05": {
+      "concept": {
+        "oneLine": "把可选能力写成 extras，谁需要谁勾选，运行时依赖只留主路径真正必需的部分。",
+        "points": [
+          "可选依赖表里的每个键是一个组，装包时用方括号勾选，未勾选的组不进入解析也不被安装。",
+          "这些组在元数据里表现为带标记的依赖条目，安装器据此决定是否把它并入根需求集合。",
+          "运行时依赖越少，镜像越小、构建失败面越窄、被传递依赖拖入的风险越低。",
+          "平台相关差异用环境标记表达，而不是造一个只在该平台生效的组。"
+        ],
+        "terms": [
+          { "name": "可选依赖组", "def": "一组按需安装的依赖，安装时以包名加方括号的形式勾选。" },
+          { "name": "环境标记", "def": "依赖项后面附加的条件表达式，按解释器版本或平台决定是否适用。" },
+          { "name": "传递依赖", "def": "不由你直接声明、而是被你的依赖带进来的包。" }
+        ]
+      },
+      "principle": {
+        "body": "依赖分层的收益与代价不对称：作者多加一行依赖，成本由所有使用者承担，而使用者可能只需要其中一小块能力。可选依赖表提供了按需分配的手段。\n\n机制分三步。声明阶段，可选依赖表下每个键是一个组名，值是依赖列表。元数据阶段，后端写出两类信息：一组列出所有组名，另一组把每条可选依赖变成带条件标记的依赖条目，标记内容是组名等于某个值。解析阶段，安装器处理带组名的请求时把该组依赖并入根需求一起求交，未勾选的组根本不进入集合，既不解析也不安装；多个组并列时是并集，可以叠加。\n\n价值在部署侧最明显：运行时只留必需的包，镜像体积、漏洞命中数、构建时长一起下降；某个重依赖在目标平台没有可用轮子时，也只有勾选了对应组的安装失败，基础安装仍可用。这条隔离性本身就是分层的主要理由。\n\n代价有三条。组只表达装或不装，不表达版本差异化约束，同一依赖在不同组给出不同范围会导致解析冲突；组名会被规范化处理，团队写法不统一时容易出现勾了却不生效；最常被忽视的是判断标准——某依赖该不该进运行时，看的是主导入路径是否需要它，而不是这个功能重不重要。测试框架、文档生成器、类型检查器都只在开发期使用，放进运行期依赖会让每个使用者为永远不会跑起来的流程付出安装成本与冲突风险。\n\n平台差异应交给环境标记，因为它是同一能力在不同平台上的实现选择，不是可选项。验证：安装后读该发行版的依赖元数据，应看到带条件标记的条目；分别对不带组名与带组名做一次试运行安装，对比将要安装的集合；未勾选时导入该可选模块应得到模块缺失错误，而不是静默降级。",
+        "source": null,
+        "pitfalls": [
+          "把测试框架与文档生成器写进运行期依赖，所有使用者都要为一套开发期工具承担安装成本与冲突风险。",
+          "多个组对同一依赖给出不同版本范围，解析器求交失败，安装报错却指向与功能无关的位置。",
+          "用可选组表达平台差异，在错误平台上勾选后装到不可用的实现，环境标记才是该语义的正确工具。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-01-05-o1",
+          "q": "运行期依赖表与可选依赖表的本质区别是什么？",
+          "options": [
+            "前者只能写版本约束，后者可以写任意字符串",
+            "前者由安装器处理，后者由构建后端在打包时安装",
+            "前者是所有安装都带的必需依赖，后者是被勾选才进入解析的依赖组",
+            "前者用于库，后者用于应用，二者不可同时出现在一个项目里"
+          ],
+          "answer": 2,
+          "explain": "A 编造了语法差异，两者都写标准依赖表达式；B 混淆了构建期与安装期，可选依赖同样在安装时处理；D 给项目类型划了不存在的界线。C 对：区别在于是否需要被勾选。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-01-05-o2",
+          "q": "执行带组名的安装请求时，安装器对该组的处理方式是什么？",
+          "options": [
+            "把该组依赖并入根需求，与包本身一起交给解析器求交",
+            "先装包本身，装完再单独解析该组，两组约束互不影响",
+            "忽略组名，把元数据里所有可选依赖都装上",
+            "只读取该组的版本约束，实际安装由包内的运行期代码触发"
+          ],
+          "answer": 0,
+          "explain": "B 把一次解析拆成两次，实际是同一次求解；C 会让多余依赖被装上，与未勾选时的行为矛盾；D 把安装时机挪到运行期，元数据不会在运行时驱动安装。A 对：一次求交覆盖全部生效约束。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-01-05-o3",
+          "q": "某库把测试框架写进了运行期依赖，最直接的后果是什么？",
+          "options": [
+            "测试框架会被装进环境，但不会影响其他依赖的解析",
+            "每个使用者都被迫安装测试框架，并可能与自身依赖产生版本冲突",
+            "构建 wheel 时测试框架会被打进产物，导致体积变大",
+            "测试框架只在该库被直接安装时生效，作为传递依赖时被跳过"
+          ],
+          "answer": 1,
+          "explain": "A 低估了影响，多一个包就多一份约束与冲突面；C 混淆了元数据依赖与产物内容，依赖不会被打进 wheel；D 编造了安装方式差异，传递依赖同样会触发。B 对。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-01-05-o4",
+          "q": "读出的依赖元数据里有两条：一条是 httpx 的约束，另一条是带 dev 条件标记的 pytest；在未勾选 dev 的环境里导入 pytest 会怎样？",
+          "options": [
+            "正常导入，因为元数据里已经记录了 pytest",
+            "导入成功但功能受限，pytest 以延迟加载方式存在",
+            "元数据读取本身就失败，因为条件标记语法不被支持",
+            "抛模块缺失错误，因为该条目未被解析安装"
+          ],
+          "answer": 3,
+          "explain": "A 把元数据里有当成环境里有，两者是不同层；B 编造了延迟加载行为；C 与事实相反，带标记的条目可被正常读出。D 对：标记为假的条目不会进入安装集合。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-01-05-o5",
+          "q": "一个服务同时支持两种数据库驱动，应当如何组织依赖？",
+          "options": [
+            "两个驱动都写进运行期依赖，运行时再决定用哪个",
+            "把驱动放进两个可选组，部署时按数据库类型勾选对应的一个",
+            "造一个名为 platform 的可选组，在其内部按操作系统分支给出不同驱动",
+            "两个驱动都不声明，让运维在容器里手动安装"
+          ],
+          "answer": 1,
+          "explain": "A 让每个部署都装两套驱动，冲突与体积都翻倍；C 用可选组承担平台分支，环境标记才是该语义；D 让依赖脱离清单，环境不可复现。B 对：能力选择交给部署方勾选。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-01-05-s1",
+          "task": "为支持多后端的包设计可选依赖分组，并写脚本从配置里反推出包名，检查是否有开发期工具混进了运行期依赖。",
+          "scaffold": "from pathlib import Path\n\nROOT = Path.cwd() / 'extras-demo'\nDEV_ONLY = {'pytest', 'mypy', 'ruff', 'coverage'}\n\n\ndef parse_section(text: str, name: str) -> dict[str, list[str]]:\n    # 在这里补完：取出指定段落里的键与依赖列表\n    raise NotImplementedError\n\n\ndef dep_name(spec: str) -> str:\n    # 在这里补完：从依赖表达式里取出包名，去掉版本与附加标签\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    print(ROOT)\n",
+          "solution": "from pathlib import Path\n\nROOT = Path.cwd() / 'extras-demo'\nDEV_ONLY = {'pytest', 'mypy', 'ruff', 'coverage'}\n\nPYPROJECT = '''[project]\nname = \"report-kit\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\ndependencies = [\"httpx>=0.27\"]\n\n[project.optional-dependencies]\npdf = [\"reportlab>=4.0\"]\npostgres = [\"psycopg[binary]>=3.1\"]\ndev = [\"pytest>=8\", \"mypy>=1.10\"]\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n'''\n\n\ndef parse_section(text: str, name: str) -> dict[str, list[str]]:\n    current = ''\n    result: dict[str, list[str]] = {}\n    for raw in text.splitlines():\n        line = raw.strip()\n        if line.startswith('[') and line.endswith(']'):\n            current = line[1:-1]\n            continue\n        if current != name or '=' not in line:\n            continue\n        key, _, value = line.partition('=')\n        items = [part.strip().strip('\"').strip(\"'\") for part in value.strip('[] ').split(',')]\n        result[key.strip()] = [item for item in items if item]\n    return result\n\n\ndef dep_name(spec: str) -> str:\n    cut = len(spec)\n    for sep in '<>=!~[; ':\n        pos = spec.find(sep)\n        if pos != -1:\n            cut = min(cut, pos)\n    return spec[:cut].strip().lower()\n\n\ndef main() -> int:\n    ROOT.mkdir(parents=True, exist_ok=True)\n    path = ROOT / 'pyproject.toml'\n    path.write_text(PYPROJECT.strip() + '\\n', encoding='utf-8')\n    text = path.read_text(encoding='utf-8')\n\n    runtime = parse_section(text, 'project').get('dependencies', [])\n    extras = parse_section(text, 'project.optional-dependencies')\n    names = {group: [dep_name(d) for d in deps] for group, deps in extras.items()}\n    leaked = sorted(dep_name(d) for d in runtime if dep_name(d) in DEV_ONLY)\n\n    print('运行期依赖:', [dep_name(d) for d in runtime])\n    print('可选组:', names)\n    print('开发期工具泄漏:', leaked or '无')\n\n    assert not leaked, f'开发期工具不应进入运行期依赖: {leaked}'\n    assert 'pdf' in extras and 'postgres' in extras, '缺少预期的可选组'\n    assert 'pytest' in names.get('dev', []), 'dev 组未包含测试依赖'\n    return 0\n\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n",
+          "checks": [
+            "运行期依赖里是否只剩主导入路径真正需要的包",
+            "每个可选能力是否各自成组，组名能直接说明用途",
+            "校验脚本是否从依赖表达式反推出包名并检查泄漏，而不是硬编码期望结果",
+            "能否说明平台差异为什么应当用环境标记而不是新建可选组"
+          ],
+          "hints": [
+            "先问一句：不装这个包，程序的主流程还能不能跑起来。",
+            "可选组名会成为安装命令方括号里的词，越短越不容易写错。"
+          ]
+        }
+      ]
+    },
+    "06-01-06": {
+      "concept": {
+        "oneLine": "多个索引之间是候选并集而非优先级链，装到哪个包由版本比较决定。",
+        "points": [
+          "主索引与附加索引共同贡献候选，安装器把候选合起来按版本挑选，配置顺序不构成优先级。",
+          "配置来源有层级：命令行高于环境变量，环境变量高于配置文件，查询工具能看到最终生效值。",
+          "同名包在不同索引版本不同时，胜出的是版本更高者，这正是依赖混淆攻击的入口。",
+          "把候选收敛到单一可信源并配合哈希校验，才能让装的是哪个字节变成可验证事实。"
+        ],
+        "terms": [
+          { "name": "简单索引协议", "def": "索引通过约定路径与格式列出某个包全部可下载文件的约定，安装器据此收集候选。" },
+          { "name": "依赖混淆", "def": "利用同名包在公共源发布更高版本，诱导配置了多源的安装器装到攻击者版本。" },
+          { "name": "哈希锁定", "def": "在依赖清单里固定每个文件的内容哈希，安装时逐项比对。" }
+        ]
+      },
+      "principle": {
+        "body": "安装流程分收集与求解两段。收集阶段针对每个包名向所有已配置索引请求该包的页面，页面列出文件名与链接；求解阶段把候选按版本、平台标签与二进制偏好排序，取满足约束的最高版本再下载。两段分开是理解一切现象的前提。\n\n关键点：主索引与附加索引贡献的是同一个候选池，配置顺序不构成优先级，安装器不会先查主源、找到就停。把它当主备关系是误解的来源。一个包最终来自哪个索引，取决于哪个索引提供了更高的可行版本，而版本比较是全局的、与来源无关。\n\n于是依赖混淆成立：内部索引里某个内部包是 1.2.0，公共索引上有人抢注同名包并发布 9.9.9，配置了附加索引的机器就会装上公共那份。攻击者不需要攻破内部索引，只要赢下版本号比较。这与包是否知名无关，只与命名空间是否重叠有关。\n\n配置本身有多层来源：命令行最高，其次是带固定前缀的环境变量，最后是配置文件按虚拟环境内、用户级、系统级逐级读取。流水线里常见事故是命令行覆盖与配置文件叠加，两者都生效但方向不同。查询工具会打印实际读取了哪些文件与每个键的最终值，这是排查第一步而不是猜。\n\n收敛风险有三种取舍。单源：只配一个内部索引，由它代理上游并缓存，版本比较只发生在一个池里。禁索引加本地链接：把可安装文件限定在本地目录或文件服务器，攻击面变成谁能写那个目录。双源加哈希锁定：清单里写死每个文件的哈希，候选被替换时下载失败，代价是每次升级都要同步更新哈希。验证：查询工具看生效值与来源文件；下载日志看实际请求的主机与最终链接。",
+        "source": null,
+        "pitfalls": [
+          "把附加索引当成主备关系，以为主源命中就不会再查备源，实际候选被合并后按版本取胜。",
+          "只配镜像而不限制索引数量，同名包在公共源有更高版本时被静默装走，事后无从察觉。",
+          "把索引凭证直接写进仓库里的配置文件或地址，凭证随代码一起扩散。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-01-06-o1",
+          "q": "主索引与附加索引同时配置时，两者的关系是什么？",
+          "options": [
+            "主备关系，主源命中后不再查询备源",
+            "覆盖关系，后者完全替换前者的候选列表",
+            "互斥关系，同时配置会导致安装直接失败",
+            "并集关系，两处候选合并后按版本统一挑选"
+          ],
+          "answer": 3,
+          "explain": "A 是流传最广的误解，安装器不做短路；B 与行为相反，附加索引是追加而非替换；C 编造了互斥限制，两者可以共存。D 对：候选池合并，胜负由版本决定。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-01-06-o2",
+          "q": "安装器从多个索引收集到同一包的候选后，按什么规则决定装哪一个？",
+          "options": [
+            "按配置文件中索引出现的先后，先出现的优先",
+            "按版本与平台标签排序，取满足约束的最高可行版本",
+            "按文件体积，优先选体积最小的可下载文件",
+            "按上传时间，优先选最早发布的稳定版本"
+          ],
+          "answer": 1,
+          "explain": "A 与并集语义矛盾，顺序不参与排序；C 编造了体积偏好；D 与解析目标相反，默认取最高版本而非最早。B 对：候选被统一排序，来源不进入比较。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-01-06-o3",
+          "q": "内部包在内部索引是 1.2.0，公共索引上有人抢注同名包并发布 9.0.0，机器又把公共源配成附加索引，安装会怎样？",
+          "options": [
+            "装 1.2.0，因为内部源写在主索引位置具有优先权",
+            "安装失败，同名包在多源出现会触发冲突保护",
+            "装 9.0.0，因为候选合并后公共源版本更高",
+            "随机选择，取决于安装器当次的请求顺序"
+          ],
+          "answer": 2,
+          "explain": "A 把配置位置当优先级，候选并不按来源排序；B 编造了不存在的保护机制；D 把确定性行为说成随机，解析结果可复现。C 对：版本比较决定胜负，这正是混淆攻击成立的原因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-01-06-o4",
+          "q": "查询配置时看到系统级文件里有主索引地址，环境变量里也有同名键，最终生效的是哪个？",
+          "options": [
+            "环境变量那份，环境变量层级高于配置文件",
+            "配置文件那份，系统级配置的层级最高",
+            "两者拼接成一个索引列表同时生效",
+            "报错退出，因为同一个键不能出现在两个来源"
+          ],
+          "answer": 0,
+          "explain": "B 把层级顺序弄反，系统级配置文件属于较低层级；C 混淆了单个键的覆盖与列表型键的追加；D 与事实不符，重叠的键会被覆盖而非报错。A 对：命令行为首，环境变量次之，配置文件最低。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-01-06-o5",
+          "q": "企业内部要保证只会装到内部制品库的包，同时仍能使用公共包，最稳的配置方式是什么？",
+          "options": [
+            "主索引指公共源，附加索引指内部源，靠内部版本号更高取胜",
+            "同时配置多个公共镜像，按延迟从低到高排列",
+            "只配一个内部索引并由它代理上游，或禁用索引改用受控链接",
+            "不限制索引，改为在构建后人工核对已装包的来源"
+          ],
+          "answer": 2,
+          "explain": "A 让公共源成为候选池的一部分，正是抢注攻击的目标形态；B 增加候选池数量，风险更高；D 把校验推到事后，此时恶意包已进入环境。C 对：把候选池收敛到一个可信来源。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-01-06-s1",
+          "task": "写脚本读取环境变量与配置文件里的索引设置，合并出最终生效的索引列表，并在索引数量大于一时给出候选池被合并的风险提示。",
+          "scaffold": "import configparser\nimport os\nimport sys\nfrom pathlib import Path\n\n\ndef read_config() -> dict[str, str]:\n    # 在这里补完：按平台定位配置文件并读取 global 段\n    raise NotImplementedError\n\n\ndef split_indexes(value: str) -> list[str]:\n    # 在这里补完：把可能含空白的多地址拆成列表\n    raise NotImplementedError\n\n\ndef main() -> int:\n    # 在这里补完：环境变量覆盖配置文件，输出索引与风险状态\n    return 0\n\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n",
+          "solution": "import configparser\nimport os\nimport sys\nfrom pathlib import Path\n\nENV_KEYS = {'PIP_INDEX_URL': 'index_url', 'PIP_EXTRA_INDEX_URL': 'extra_index_url'}\n\n\ndef config_candidates() -> list[Path]:\n    home = Path.home()\n    if sys.platform.startswith('win'):\n        appdata = Path(os.environ.get('APPDATA', home / 'AppData' / 'Roaming'))\n        return [appdata / 'pip' / 'pip.ini']\n    return [home / '.config' / 'pip' / 'pip.conf', Path('/etc/pip.conf')]\n\n\ndef read_config() -> dict[str, str]:\n    merged: dict[str, str] = {}\n    parser = configparser.ConfigParser()\n    for path in config_candidates():\n        if not path.is_file():\n            continue\n        parser.read(path, encoding='utf-8')\n        if parser.has_section('global'):\n            for key, value in parser.items('global'):\n                merged.setdefault(key.replace('-', '_'), value)\n    return merged\n\n\ndef split_indexes(value: str) -> list[str]:\n    return [item for item in value.replace('\\n', ' ').split() if item]\n\n\ndef main() -> int:\n    from_config = read_config()\n    from_env = {ENV_KEYS[key]: value for key, value in os.environ.items() if key in ENV_KEYS}\n    effective = {**from_config, **from_env}\n\n    primary = split_indexes(effective.get('index_url', 'https://pypi.org/simple'))\n    extras = split_indexes(effective.get('extra_index_url', ''))\n    total = primary + extras\n\n    print('生效来源:', '环境变量' if from_env else '配置文件或默认值')\n    print('主索引:', primary)\n    print('附加索引:', extras)\n    print('候选池大小:', len(total))\n    if len(total) > 1:\n        print('风险: 候选池由多个索引合并，同名包按版本取胜，需哈希锁定或收敛为单源')\n    else:\n        print('状态: 单一候选池，来源可控')\n    return 0\n\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n",
+          "checks": [
+            "是否区分了主索引与附加索引，并说明二者是候选并集",
+            "是否同时读取环境变量与配置文件，并体现前者覆盖后者",
+            "多索引时是否给出可执行的风险提示，而不是只打印配置",
+            "在没有配置文件的环境里脚本是否仍能正常输出"
+          ],
+          "hints": [
+            "先确定生效值从哪来，再讨论风险；层级搞错时结论会反。",
+            "索引数量大于一时，风险描述要点明版本比较决定胜负这一点。"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,741 @@
+{
+  "topicId": "07-03",
+  "leaves": {
+    "07-03-01": {
+      "concept": {
+        "oneLine": "把数据库查询结果放进内存副本，读先问缓存、未命中再回源，命中就省掉一次查询",
+        "points": [
+          "旁路缓存由业务代码控制读写顺序：读时缓存未命中就回源并回填，写时先落库再让缓存失效，缓存组件本身不感知数据库。",
+          "过期时间必须打散：同批写入的键若在同一秒集体失效，回源流量会在那一刻全部压到数据库，这就是缓存雪崩的成因。",
+          "空结果也要缓存但 TTL 要短，否则同一个不存在的 ID 会被反复穿透到数据库，缓存穿透与缓存雪崩的区别正在这里。",
+          "重建热点键时要加互斥或改成逻辑过期，避免大量并发同时回源同一个值，这是缓存击穿的两种主流解法。"
+        ],
+        "terms": [
+          {
+            "name": "旁路缓存",
+            "def": "业务代码自己读写数据库与缓存，缓存不参与数据加载，最常用，也最需要自己保证写入顺序。"
+          },
+          {
+            "name": "缓存穿透",
+            "def": "查询的键在缓存和数据库里都不存在，每次请求都穿过缓存直接打到数据库。"
+          },
+          {
+            "name": "缓存雪崩",
+            "def": "大量键在同一时间段集中过期，回源流量瞬间叠加并压垮数据库。"
+          },
+          {
+            "name": "缓存击穿",
+            "def": "单个热点键过期的那一瞬间，大量并发同时回源重建同一个值。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "旁路缓存的执行路径只有两条。读路径先查缓存，命中直接返回；未命中则查数据库，把结果回填缓存并设置 TTL，再返回。写路径先把新值写入数据库，然后删除对应缓存键，而不是把新值写进缓存。缓存层不订阅数据库变更，也不主动加载数据，所有顺序由业务代码决定，这正是它与读穿、写穿的分界：后两者把加载与回写下沉到缓存组件，一致性由组件负责，代价是组件必须知道数据源与序列化格式。\n\n为什么写路径选删除而不是更新？删除是幂等操作，重复执行结果相同；更新不是。两个并发写如果按「A 更新缓存、B 更新缓存」的顺序落地，而数据库的落地顺序是 B 之后 A，缓存就会长期保存 A 的旧值。删除把「缓存里应该是什么」的判断推迟到下一次读，读侧回源拿到的是当时的数据库值，天然收敛。代价是删除后第一次读必然未命中，命中率下降一次。\n\n失效边界有三处。第一，穿透：键在数据库里也不存在，缓存永远无法回填，每次请求都必须回源；解法是缓存空值并给短 TTL，或在入口用布隆过滤器挡掉必然不存在的键。第二，雪崩：同批键的 TTL 相同，过期时刻一致，回源流量在秒级内叠加；解法是给 TTL 加随机抖动，把过期时刻摊平到一个区间。第三，击穿：单个热点键过期，成千并发同时回源同一个值；解法是重建时加互斥，只放一个请求回源，其余短暂等待，或者改成逻辑过期，值里带过期时间，过期后由后台任务异步刷新，读侧先返回旧值。\n\n可验证结论：把 TTL 固定为 60 秒并批量写入 1000 个键，观察过期时刻的数据库 QPS 会呈现单峰；改成 60 秒加 0 到 30 秒随机抖动后，同一窗口的回源请求被摊到 30 秒内，峰值降到三十分之一以下。对单个热点键做并发压测，不加互斥时回源次数等于并发数，加互斥后等于 1。这两个数字足以判断抖动与互斥是否真正生效。",
+        "source": null,
+        "pitfalls": [
+          "把 TTL 统一设成同一个值后批量预热，过期时刻撞在一起，数据库会在那一秒被回源流量打满。",
+          "写路径用覆盖写把新值塞回缓存而不是删除，两个并发写按不同顺序落地，缓存会长期停在旧值。",
+          "给空结果也设长 TTL，数据后来真的创建了，用户仍然看到不存在，直到缓存自然过期才恢复。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-03-01-o1",
+          "q": "旁路缓存与读穿缓存在职责划分上的核心差别是什么？",
+          "options": [
+            "旁路由业务代码决定回源与回填，读穿把加载逻辑下沉给缓存组件",
+            "旁路只能存字符串，读穿可以存任意数据结构",
+            "旁路不需要设置过期时间，读穿必须设置过期时间",
+            "旁路只支持读操作，读穿同时支持读写"
+          ],
+          "answer": 0,
+          "explain": "B 把可存储的数据类型当成了模式差异，两种模式都能缓存序列化后的任意值；C 说反了，旁路恰恰最依赖 TTL 兜底，读穿也不是强制过期；D 不成立，旁路同样有完整的写路径。A 点出了真正的分工：谁负责回源、谁负责回填。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-03-01-o2",
+          "q": "给缓存键的过期时间加随机抖动，为什么能缓解雪崩？",
+          "options": [
+            "抖动让每个键的哈希值不同，减少哈希冲突",
+            "抖动把同批键的过期时刻摊开，回源流量不再集中在一瞬间",
+            "抖动让缓存占用内存更少，从而降低回源压力",
+            "抖动提高了命中率，避免键被提前淘汰"
+          ],
+          "answer": 1,
+          "explain": "A 把过期时间与键的哈希分布混为一谈，抖动不改变键本身；C 与内存占用无关，抖动不减少条目数量；D 方向相反，抖动会让命中率略微下降，收益在于削峰而不是提升命中。B 才是机制：把同时到期的键分散到一个时间区间。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-03-01-o3",
+          "q": "某服务把一万个商品键的 TTL 统一设成 3600 秒并同时预热，一小时后会出现什么现象，最合理的处置是什么？",
+          "options": [
+            "缓存全部命中，无需任何处置",
+            "内存占用瞬间翻倍，处置是缩小 TTL",
+            "键在同一秒集体过期，回源流量叠加打满数据库，处置是给 TTL 加随机抖动",
+            "键永不过期，处置是手动清理缓存"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了集体过期这个既定事实；B 把过期当成内存增长，实际是回源压力问题；D 与 TTL 语义相反，设了 TTL 就必然过期。C 描述了真实后果，正确处置是把过期时刻摊到一个时间区间里。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-03-01-o4",
+          "q": "下面这段 TTL 缓存代码执行后输出什么？\nclass TTLStore:\n    def __init__(self):\n        self.data = {}\n        self.hits = 0\n\n    def put(self, key, value, now, ttl=10):\n        self.data[key] = (value, now + ttl)\n\n    def get(self, key, now):\n        if key not in self.data:\n            return None\n        value, expire_at = self.data[key]\n        if expire_at > now:\n            self.hits += 1\n            return value\n        return None\n\ns = TTLStore()\ns.put('a', 'v1', now=0, ttl=10)\nprint(s.get('a', 9), s.get('a', 10), s.hits)",
+          "options": [
+            "v1 v1 2",
+            "None None 0",
+            "v1 None 2",
+            "v1 None 1"
+          ],
+          "answer": 3,
+          "explain": "A 漏掉了边界判断，expire_at 等于 now 时已经过期；B 忘了 now 为 9 时键还没到期；C 把命中计数算成两次，第二次没有命中不会增加 hits。D 正确：now 为 9 时 10 大于 9 命中一次，now 为 10 时条件不成立返回 None。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-03-01-o5",
+          "q": "商品详情页的热点键重新加载需要 800 毫秒，并发 2000 QPS，业务要求重建期间仍能返回旧数据。最该选哪种方案？",
+          "options": [
+            "逻辑过期加异步重建：值里存过期时间，过期后只让一个后台任务刷新，读侧先返回旧值",
+            "把 TTL 调到 24 小时，让键几乎不过期",
+            "关闭缓存，让所有请求直接查数据库",
+            "给每个请求加 800 毫秒等待，等重建完成再返回"
+          ],
+          "answer": 0,
+          "explain": "B 只是推迟问题，到期时仍会集中回源，且旧值会躺一整天；C 把 2000 QPS 全交给数据库，直接打穿；D 让每个请求都阻塞，延迟叠加到不可用。A 符合要求：读侧不阻塞、重建只由后台一个任务承担，代价是短暂返回旧值。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-03-01-s1",
+          "task": "实现一个本地缓存：支持 TTL、带抖动的过期时间、空值缓存与同键互斥重建，并用断言验证穿透与击穿两个场景都被挡住。",
+          "scaffold": "import random\nimport threading\n\n\nclass LocalCache:\n    '''带 TTL 抖动、空值缓存与互斥重建的本地缓存。'''\n\n    def __init__(self, ttl=60.0, jitter=10.0, empty_ttl=5.0, seed=0):\n        self.ttl = ttl\n        self.jitter = jitter\n        self.empty_ttl = empty_ttl\n        self._rng = random.Random(seed)\n        self._data = {}\n        self._locks = {}\n        self._guard = threading.Lock()\n        self.loads = 0\n        self.hits = 0\n\n    def _lock_for(self, key):\n        with self._guard:\n            return self._locks.setdefault(key, threading.Lock())\n\n    def _expire_at(self, now, ttl):\n        # 在这里补全：TTL 加随机抖动\n        ...\n\n    def get_or_load(self, key, loader, now):\n        # 在这里补全：命中返回；未命中时加锁回源，空值用更短的 TTL\n        ...",
+          "solution": "import random\nimport threading\n\n\nclass LocalCache:\n    '''带 TTL 抖动、空值缓存与互斥重建的本地缓存。'''\n\n    def __init__(self, ttl=60.0, jitter=10.0, empty_ttl=5.0, seed=0):\n        self.ttl = ttl\n        self.jitter = jitter\n        self.empty_ttl = empty_ttl\n        self._rng = random.Random(seed)\n        self._data = {}\n        self._locks = {}\n        self._guard = threading.Lock()\n        self.loads = 0\n        self.hits = 0\n\n    def _lock_for(self, key):\n        with self._guard:\n            return self._locks.setdefault(key, threading.Lock())\n\n    def _expire_at(self, now, ttl):\n        return now + ttl + self._rng.uniform(0, self.jitter)\n\n    def get_or_load(self, key, loader, now):\n        entry = self._data.get(key)\n        if entry is not None and entry[1] > now:\n            self.hits += 1\n            return entry[0]\n        with self._lock_for(key):\n            entry = self._data.get(key)\n            if entry is not None and entry[1] > now:\n                self.hits += 1\n                return entry[0]\n            value = loader(key)\n            self.loads += 1\n            ttl = self.empty_ttl if value is None else self.ttl\n            self._data[key] = (value, self._expire_at(now, ttl))\n            return value\n\n    def expire_at(self, key):\n        return self._data[key][1]\n\n\nif __name__ == '__main__':\n    cache = LocalCache(ttl=60.0, jitter=10.0, empty_ttl=5.0, seed=7)\n    calls = []\n\n    def loader(key):\n        calls.append(key)\n        return None if key == 'missing' else 'v-' + key\n\n    assert cache.get_or_load('missing', loader, now=0) is None\n    assert cache.loads == 1\n    for _ in range(10):\n        assert cache.get_or_load('missing', loader, now=1) is None\n    assert cache.loads == 1, '空值应被缓存，不能反复穿透'\n\n    threads = [threading.Thread(target=cache.get_or_load, args=('hot', loader, 100))\n               for _ in range(16)]\n    for t in threads:\n        t.start()\n    for t in threads:\n        t.join()\n    assert cache.loads == 2, '热点键只允许回源一次'\n\n    cache2 = LocalCache(seed=1)\n    for s in range(5):\n        cache2.get_or_load('a%d' % s, lambda k: k, now=0)\n    expiries = [cache2.expire_at('a%d' % s) for s in range(5)]\n    assert len(set(expiries)) > 1, '同批写入的键不应同时过期'\n    print('ok', cache.loads, sorted(round(e, 2) for e in expiries))",
+          "checks": [
+            "能否让同一个热点键在 16 线程并发下只回源一次，loads 计数为 1",
+            "能否在缓存空值后，连续 10 次请求都不再回源数据库",
+            "能否让批量写入的键拿到互不相同的过期时刻",
+            "能否在键过期后自动回源并覆盖旧值"
+          ],
+          "hints": [
+            "先在无锁路径上快速命中，再在锁内做第二次检查，否则并发下仍会重复回源。",
+            "空值与真实值要用不同的 TTL 分支，空值 TTL 必须比正常值短。",
+            "抖动用 random.Random 的实例而不是模块级函数，给定种子后行为可复现。"
+          ]
+        }
+      ]
+    },
+    "07-03-02": {
+      "concept": {
+        "oneLine": "请求只把消息投进队列就返回，worker 在进程外按序消费，响应时间与任务耗时彻底解绑",
+        "points": [
+          "投递方写入中间件后立即返回，消费方独立扩缩容，生产与消费的吞吐可以分别调节而不是绑在一起。",
+          "消息在确认之前必须留在队列里，worker 崩溃后消息会被重新投递，因此消费语义通常是至少一次。",
+          "任务参数必须可序列化且自带全部上下文，请求对象、数据库会话这类活引用不能跨进程传递。",
+          "失败要有重试上限与死信队列，否则一条坏消息会被无限重投，把整个队列的消费能力耗光。"
+        ],
+        "terms": [
+          {
+            "name": "中间件",
+            "def": "存放待处理消息的组件，负责持久化、投递、确认与重投。"
+          },
+          {
+            "name": "至少一次投递",
+            "def": "消息可能被重复投递但不允许丢失，消费端必须能承受重复执行。"
+          },
+          {
+            "name": "死信队列",
+            "def": "超过重试上限的消息被转移到旁路队列，供人工排查而不阻塞主线。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "异步队列把一次调用拆成三段。生产者在请求线程里把任务序列化成消息写入中间件后立即返回；中间件负责持久化与排队；消费者在自己的进程里拉取消息、执行任务、成功后确认，确认之前消息一直保留在队列中。确认的时机决定了可靠性语义：先确认再执行，worker 崩溃就永久丢消息；执行完再确认，崩溃时消息会被重新投递，于是同一条消息可能被执行两次。主流中间件默认给的是至少一次，恰好一次在跨进程场景要靠消费端幂等去模拟，而不是靠中间件承诺。\n\n这样设计的动因是切断响应时间与任务耗时的耦合。同步执行一个三分钟的导出任务，请求线程被占满，浏览器超时后用户重试，连接池被拖干；改为投递后立刻返回，队列长度就成为可观测的缓冲水位，worker 副本数可以按积压量独立扩缩。另一个动因是失败隔离：把不稳定的下游调用放进队列，重试与退避发生在消费侧，不影响主请求的成功率。\n\n失效边界集中在四处。一是上下文越界：任务参数被序列化到另一个进程，请求对象、会话、文件句柄一旦塞进消息，worker 里要么反序列化失败，要么拿着已关闭的资源报错；正确做法是只传标识，由 worker 重新建立上下文。二是重复执行：重投与重试叠加后同一任务可能跑多次，涉及写操作必须有幂等保护。三是重投风暴：一条必然失败的消息被无限重投，占满 worker，需要重试上限加死信队列。四是顺序：多 worker 并发消费时消息顺序不保证，依赖顺序的业务要用分区键把同一实体的消息路由到同一分区。\n\n可验证结论：把接口从同步执行三分钟改为投递，接口的 p95 从分钟级降到毫秒级，而队列积压量随投递速率线性上升；在任务执行中途杀掉 worker，恢复后同一条消息会被再次消费，说明确认语义确实是至少一次；给消费端加上幂等键后，重复消费的次数不变而业务副作用只发生一次。",
+        "source": null,
+        "pitfalls": [
+          "把请求对象或数据库会话塞进任务参数，worker 里反序列化即失败，或者访问已经关闭的连接。",
+          "失败消息既不设重试上限也不进死信队列，一条坏消息反复重投，把 worker 全部占满。",
+          "假定队列保证恰好一次，写操作没有做幂等，重投时同一笔业务被执行两遍。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-03-02-o1",
+          "q": "在 Web 服务里用请求内线程池执行后台任务，与投递到独立队列由 worker 消费，主要差别在哪？",
+          "options": [
+            "线程池随进程消亡且不跨机器，队列消息持久化后可由别的进程消费",
+            "线程池不能传参数，队列可以传任意参数",
+            "线程池是异步的，队列是同步的",
+            "线程池自带重试机制，队列没有重试"
+          ],
+          "answer": 0,
+          "explain": "B 不成立，线程池同样能传参，限制在于只能在同一个进程内传递；C 说反了，队列才是跨进程异步，投递即返回；D 也反了，确认与重投正是队列的重试基础，线程池没有这套语义。A 点出关键：生命周期与故障域是否跨进程。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-03-02-o2",
+          "q": "消费者为什么要在任务执行成功之后再发送确认，而不是拿到消息就先确认？",
+          "options": [
+            "先确认能减少网络往返，提高吞吐",
+            "先确认会让消息在执行前就被删除，worker 崩溃则任务永久丢失",
+            "先确认会导致消息被重复投递",
+            "先确认会让中间件内存占用翻倍"
+          ],
+          "answer": 1,
+          "explain": "A 把吞吐当成唯一目标，先确认确实少一次往返，代价是可靠性；C 情况相反，先确认恰恰不会重投，重投来自确认之前的崩溃；D 与内存占用没有因果关系。B 是核心：确认即删除，执行前删除就抹掉了消息的可靠性窗口。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-03-02-o3",
+          "q": "把 Web 框架的请求对象直接作为参数投递到后台任务里，worker 侧最可能出现什么后果？",
+          "options": [
+            "任务能正常执行，只是速度略慢",
+            "请求对象会被自动转成字典，字段全部保留",
+            "序列化失败，或反序列化后拿到失效对象，任务在 worker 里报错",
+            "中间件会自动替换成等价的请求快照"
+          ],
+          "answer": 2,
+          "explain": "A 低估了跨进程序列化的约束；B 不存在自动转换，请求对象含套接字与状态引用，无法被序列化成可传输结构；D 也没有这种替换机制。C 描述的是真实后果：活对象过不了序列化边界，勉强传过去也只会访问失效资源。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-03-02-o4",
+          "q": "下面这段内存队列代码执行后输出什么？\nfrom collections import deque\n\n\nclass Mini:\n    def __init__(self, fail_times=1):\n        self.q = deque()\n        self.done = []\n        self.attempts = {}\n        self.fail_times = fail_times\n\n    def put(self, x):\n        self.q.append(x)\n\n    def run(self):\n        while self.q:\n            x = self.q.popleft()\n            self.attempts[x] = self.attempts.get(x, 0) + 1\n            if x == 2 and self.attempts[x] <= self.fail_times:\n                self.q.append(x)\n                continue\n            self.done.append(x)\n\n\nm = Mini(fail_times=1)\nfor i in (1, 2, 3):\n    m.put(i)\nm.run()\nprint(m.done, m.attempts[2])",
+          "options": [
+            "[1, 2, 3] 1",
+            "[1, 3] 2",
+            "[1, 3, 2] 1",
+            "[1, 3, 2] 2"
+          ],
+          "answer": 3,
+          "explain": "A 假定一次就成功，忽略了 2 号消息的首次失败；B 把失败的消息丢掉了，实际它被重新入队；C 把尝试次数记成 1，但 2 号消息确实被消费了两次。D 正确：2 号首次失败被追加到队尾，处理完 3 号再重试成功，attempts 为 2。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-03-02-o5",
+          "q": "一个导出任务耗时三分钟、需要可重试且不能丢，另一个是 200 毫秒的站内通知。执行方式怎么分配最合适？",
+          "options": [
+            "两者都进持久化队列，通知走独立的小并发队列做隔离",
+            "两者都用请求内线程池，省去维护中间件的成本",
+            "导出用请求内线程池，通知投递到队列",
+            "两者都改成同步执行，让调用方感知耗时"
+          ],
+          "answer": 0,
+          "explain": "B 让三分钟的任务留在进程内，重启即丢并且长期占用线程；C 把长任务与短任务的位置放反了，导出恰恰最需要持久化与跨进程重试；D 把耗时暴露给调用方，正是要消除的问题。A 两者都进队列，并用独立队列隔离，避免长任务堵住通知的时效。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-03-02-s1",
+          "task": "实现一个至少一次语义的内存队列与 worker：执行成功才确认，失败重投、超过上限进死信队列，并用断言验证重投与死信两条路径。",
+          "scaffold": "from collections import deque\n\n\nclass Message:\n    def __init__(self, msg_id, payload):\n        self.msg_id = msg_id\n        self.payload = payload\n        self.attempts = 0\n\n\nclass Broker:\n    def __init__(self, max_attempts=3):\n        self.queue = deque()\n        self.dead = []\n        self.max_attempts = max_attempts\n        self.handled = 0\n\n    def publish(self, msg_id, payload):\n        # 在这里补全：构造消息并入队\n        ...\n\n    def consume_one(self, handler):\n        # 在这里补全：取一条、执行、按结果重投或进死信\n        ...\n\n    def run(self, handler):\n        # 在这里补全：反复消费直到队列为空\n        ...",
+          "solution": "from collections import deque\n\n\nclass Message:\n    def __init__(self, msg_id, payload):\n        self.msg_id = msg_id\n        self.payload = payload\n        self.attempts = 0\n\n\nclass Broker:\n    '''内存版至少一次队列：成功才出队，失败重投，超限进死信。'''\n\n    def __init__(self, max_attempts=3):\n        self.queue = deque()\n        self.dead = []\n        self.max_attempts = max_attempts\n        self.handled = 0\n\n    def publish(self, msg_id, payload):\n        self.queue.append(Message(msg_id, payload))\n\n    def consume_one(self, handler):\n        if not self.queue:\n            return False\n        msg = self.queue.popleft()\n        msg.attempts += 1\n        try:\n            ok = handler(msg)\n        except Exception:\n            ok = False\n        if ok:\n            self.handled += 1\n        elif msg.attempts >= self.max_attempts:\n            self.dead.append(msg)\n        else:\n            self.queue.append(msg)\n        return True\n\n    def run(self, handler):\n        while self.consume_one(handler):\n            pass\n\n\nif __name__ == '__main__':\n    seen = []\n\n    def handler(msg):\n        seen.append(msg.msg_id)\n        if msg.msg_id == 'bad':\n            return False\n        if msg.msg_id == 'flaky' and msg.attempts < 2:\n            return False\n        return True\n\n    broker = Broker(max_attempts=3)\n    broker.publish('ok', {'n': 1})\n    broker.publish('flaky', {'n': 2})\n    broker.publish('bad', {'n': 3})\n    broker.run(handler)\n\n    assert broker.handled == 2, broker.handled\n    assert [m.msg_id for m in broker.dead] == ['bad']\n    assert broker.dead[0].attempts == 3\n    assert seen.count('flaky') == 2, seen\n    assert seen.count('bad') == 3, seen\n    assert len(broker.queue) == 0\n    print('ok', broker.handled, [m.msg_id for m in broker.dead])",
+          "checks": [
+            "能否让执行成功的消息只被处理一次并计入 handled",
+            "能否让首次失败的消息重新入队并在下一次成功",
+            "能否让持续失败的消息在达到上限后进入死信队列，而不是无限重投",
+            "能否在队列为空时让 run 正常结束而不是空转"
+          ],
+          "hints": [
+            "消息出队后不要立刻丢弃，失败了要能重新入队，所以出队与删除是两件事。",
+            "重试计数记在消息自己身上，不要用外部字典，否则重投后计数会丢。",
+            "中断条件有两个：成功，或者尝试次数达到上限，两者都要能终止循环。"
+          ]
+        }
+      ]
+    },
+    "07-03-03": {
+      "concept": {
+        "oneLine": "让同一操作执行多次与执行一次得到相同结果，把重复的副作用挡在服务端而不是靠少调用",
+        "points": [
+          "幂等是结果约束而不是调用次数约束：重复请求可以到达服务端，但副作用只允许生效一次。",
+          "幂等键由调用方生成并随请求携带，服务端用唯一约束或状态机把重复请求识别出来并返回首次结果。",
+          "天然幂等的操作可以随意重试，例如覆盖写、按主键删除；累加、扣减、发送通知都不幂等。",
+          "重试要配退避与上限，且只针对可重试的错误；参数错误重试一万次也不会变成成功。"
+        ],
+        "terms": [
+          {
+            "name": "幂等键",
+            "def": "调用方为一次业务操作生成的唯一标识，服务端据此判断该请求是否已经处理过。"
+          },
+          {
+            "name": "至少一次语义",
+            "def": "任何重试机制默认带来的语义，操作可能成功多次，必须由服务端做幂等吸收。"
+          },
+          {
+            "name": "状态机幂等",
+            "def": "用只有某状态才能迁移到下一状态这类约束，让重复调用自然失效。"
+          },
+          {
+            "name": "重试放大",
+            "def": "没有上限的重试在下游故障时把请求量成倍放大，形成雪崩效应。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "幂等的定义落在结果上：同一操作被执行 N 次与执行 1 次，系统的可观测状态相同。它不是不重复调用，而是重复调用可被安全吸收。实现路径有三类。\n\n第一类是幂等键。调用方在发起请求前生成一个全局唯一值，随请求携带。服务端把幂等键与业务结果一起落库，键上有唯一约束；第一次请求插入成功并执行业务，重复请求插入时撞唯一约束，服务端转而去读已保存的结果直接返回。关键在于插入占位与业务执行要在同一个事务里，或者先占位到处理中状态、完成后再写结果，否则并发同键的两个请求会同时通过检查、同时执行，等于没做幂等。存储必须放在服务端并配有清理策略，窗口过期后同一个键再次出现就会被当成新请求。\n\n第二类是状态机幂等。把业务动作表达成只有当前状态是待支付才能迁移到已支付，重复调用时条件更新影响的行数为 0，天然只生效一次。这类做法不需要额外存储，适合有明确生命周期单据的场景。判断依据必须是条件更新的影响行数，不能先读状态再判断，那之间有并发窗口。\n\n第三类是利用操作本身的性质：覆盖写、按主键删除、把字段设成固定值都幂等；把余额减去一定数额不是，把余额设成某个值才是。凡属累加型的副作用都要改写成带条件的转移。\n\n设计动因在于网络的诚实性：请求发出后连接断开，客户端无法区分服务端没收到与服务端处理完但响应丢了，重试是唯一选择，而重试必然带来重复，幂等是把这种不确定性收口到服务端的手段，也是重试能够安全存在的前提。\n\n失效边界：幂等键只在保留窗口内有效；并发同键需要唯一约束或分布式锁兜底；存在不可逆外部副作用时，幂等表必须先写再调用；批量接口要为每条记录生成独立键，而不是整批共用一个。\n\n可验证结论：用同一个幂等键并发发起 50 次支付请求，正确实现下账户只被扣一次、50 次响应里的交易号完全相同；把唯一约束去掉后重跑，扣款次数会大于 1。这个对比能直接证明约束放在了正确的位置。",
+        "source": null,
+        "pitfalls": [
+          "先在代码里查幂等键是否存在，再执行写入，并发同键的两个请求都能通过检查，副作用执行两次。",
+          "幂等键在客户端内存里生成却不持久化，客户端换实例重试就换了个新键，去重完全失效。",
+          "对参数错误这类永久失败做无上限重试，请求量随故障时间线性堆积，把下游压死。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-03-03-o1",
+          "q": "下面哪一种说法准确描述了幂等这个约束？",
+          "options": [
+            "同一操作重复执行多次，系统最终状态与执行一次相同",
+            "同一操作只允许被调用一次，第二次直接拒绝服务",
+            "接口的响应时间不随调用次数变化",
+            "操作可以由任意多个线程并行执行而不需要加锁"
+          ],
+          "answer": 0,
+          "explain": "B 把幂等和禁止重复混为一谈，幂等允许请求重复到达，只要求副作用只生效一次；C 描述的是性能稳定性，与幂等无关；D 讲的是并发安全，需要锁或原子操作。A 才是定义本身：约束落在最终状态上。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-03-03-o2",
+          "q": "服务端用幂等键去重时，为什么必须在写入幂等键时就加唯一约束，而不能先查再写？",
+          "options": [
+            "唯一约束能让查询走索引，速度更快",
+            "查与写之间存在并发窗口，两个同键请求会同时查到不存在并都执行",
+            "唯一约束可以自动清理过期的幂等键",
+            "先查再写无法保存返回值，只能保存状态"
+          ],
+          "answer": 1,
+          "explain": "A 把唯一索引的作用缩小成性能优化，忽略了它的一致性职责；C 唯一约束不具备过期清理能力，清理要靠独立的保留策略；D 说反了，能不能保存返回值与检查方式无关。B 指出真正的缺陷：检查与写入不是原子动作，并发下两个请求都能通过。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-03-03-o3",
+          "q": "支付回调里写着把余额减去本次金额，重试机制打开后会出现什么后果，正确改法是什么？",
+          "options": [
+            "没有后果，数据库会自动去重",
+            "只会让日志重复，改法是给日志加去重",
+            "同一次回调被重试几次就扣几次款，改法是引入幂等键或条件状态迁移",
+            "只有并发才会出问题，串行重试绝对安全，不需要改法"
+          ],
+          "answer": 2,
+          "explain": "A 高估了数据库的能力，普通写入不会自动去重；B 只处理了日志表层，钱已经扣错；D 错误在于重试本身就是串行的重复执行，串行同样会重复扣款。C 说清了因果：累减不是幂等操作，必须靠幂等键或状态条件把重复请求吸收掉。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-03-03-o4",
+          "q": "下面这段带重试的扣款代码执行后输出什么？\ndef charge(balance, amount, attempts, ok_on):\n    for i in range(1, attempts + 1):\n        balance -= amount\n        if i == ok_on:\n            return balance\n    return balance\n\n\nprint(charge(100, 10, attempts=3, ok_on=3))",
+          "options": [
+            "100",
+            "90",
+            "80",
+            "70"
+          ],
+          "answer": 3,
+          "explain": "A 假定全部失败，实际第三次就返回了；B 是正确实现应有的结果，只扣一次，但这段代码每次循环都先扣款；C 少了最后一次扣款。D 正确：i 取 1、2、3 时各扣 10，第三次返回 70，暴露的正是重试之前没有做去重。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-03-03-o5",
+          "q": "第三方支付回调最多重试 5 次，且可能在 24 小时内任意时刻到达。防重复扣款最该选哪种方案？",
+          "options": [
+            "在客户端记录已发出的回调，收到重复就忽略",
+            "服务端用回调里的交易号做唯一索引，插入冲突即视为已处理",
+            "把重试次数限制为 1，避免重复",
+            "每次回调前先查一次订单状态，状态未变就再次扣款"
+          ],
+          "answer": 1,
+          "explain": "A 把去重放在不可控的一侧，回调由第三方发起，客户端不在链路上；C 无法约束对方的重试行为，次数是由上游决定的；D 的查询与扣款之间仍有并发窗口，状态检查挡不住已到达的重复。B 用上游提供的天然唯一值加唯一索引，判断与写入是同一个原子动作。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-03-03-s1",
+          "task": "实现一个服务端幂等执行器：以幂等键加请求指纹去重，重复请求返回首次结果，同键不同载荷要报冲突，并用断言覆盖串行重放与并发两种场景。",
+          "scaffold": "import threading\n\n\nclass IdempotencyConflict(Exception):\n    '''同一幂等键携带了不同的请求载荷。'''\n\n\nclass IdempotentExecutor:\n    def __init__(self):\n        self._records = {}\n        self._locks = {}\n        self._guard = threading.Lock()\n        self.executions = 0\n\n    def _lock_for(self, key):\n        with self._guard:\n            return self._locks.setdefault(key, threading.Lock())\n\n    def execute(self, key, fingerprint, action):\n        # 在这里补全：同键同指纹返回首次结果，同键异指纹抛冲突\n        ...",
+          "solution": "import threading\n\n\nclass IdempotencyConflict(Exception):\n    '''同一幂等键携带了不同的请求载荷。'''\n\n\nclass IdempotentExecutor:\n    '''基于幂等键的服务端去重执行器。'''\n\n    def __init__(self):\n        self._records = {}\n        self._locks = {}\n        self._guard = threading.Lock()\n        self.executions = 0\n\n    def _lock_for(self, key):\n        with self._guard:\n            return self._locks.setdefault(key, threading.Lock())\n\n    def execute(self, key, fingerprint, action):\n        with self._lock_for(key):\n            record = self._records.get(key)\n            if record is not None:\n                if record['fingerprint'] != fingerprint:\n                    raise IdempotencyConflict(key)\n                return record['result']\n            result = action()\n            self.executions += 1\n            self._records[key] = {'fingerprint': fingerprint, 'result': result}\n            return result\n\n\nif __name__ == '__main__':\n    executor = IdempotentExecutor()\n    calls = []\n\n    def pay():\n        calls.append(1)\n        return 'txn-1'\n\n    first = executor.execute('k-1', 'fp-a', pay)\n    second = executor.execute('k-1', 'fp-a', pay)\n    assert first == second == 'txn-1'\n    assert executor.executions == 1 and len(calls) == 1\n\n    try:\n        executor.execute('k-1', 'fp-b', pay)\n    except IdempotencyConflict:\n        pass\n    else:\n        raise AssertionError('同键不同载荷必须报冲突')\n\n    threads = [threading.Thread(target=executor.execute, args=('k-2', 'fp-c', pay))\n               for _ in range(16)]\n    for t in threads:\n        t.start()\n    for t in threads:\n        t.join()\n\n    assert executor.executions == 2, executor.executions\n    assert len(calls) == 2, len(calls)\n    print('ok', executor.executions, len(calls))",
+          "checks": [
+            "能否让同一幂等键加同一指纹的 16 次并发请求只执行一次业务动作",
+            "能否让重复请求拿到与首次完全相同的返回值",
+            "能否在同一个键携带不同载荷时抛出冲突异常而不是静默返回旧结果",
+            "能否让不同幂等键各自独立执行，互不影响"
+          ],
+          "hints": [
+            "把整段判断与执行都放进同一把按 key 的锁里，检查才有意义。",
+            "先检查记录再执行动作，成功之后才写记录；顺序反了会留下没有结果占位。",
+            "指纹用来区分同键不同载荷，只比键不载荷会吞掉真实的参数错误。"
+          ]
+        }
+      ]
+    },
+    "07-03-04": {
+      "concept": {
+        "oneLine": "三根支柱各管一件事：日志记单次事件、指标看聚合趋势、追踪量调用链耗时",
+        "points": [
+          "结构化日志把字段写成固定键值，检索与聚合靠字段而不是正则，机器可读是首要目标。",
+          "指标只保留可聚合的数值，标签基数一旦失控就会把时序存储打爆，用户 ID 不能当标签。",
+          "trace id 在入口生成并随调用链透传，日志与指标都带上它，才能在多实例下拼出完整链路。",
+          "异步与多线程场景要用上下文变量传 trace id，模块级全局变量会被并发请求互相覆盖。"
+        ],
+        "terms": [
+          {
+            "name": "trace id",
+            "def": "一次外部请求在整条调用链上的唯一标识，所有下游日志与时间片段都继承它。"
+          },
+          {
+            "name": "标签基数",
+            "def": "标签不同取值的数量，取值越多，时间序列数量与存储查询成本越高。"
+          },
+          {
+            "name": "时间片段",
+            "def": "追踪里的一个区间，记录一次调用或一次内部操作的开始、结束与耗时。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "三种信号解决三类问题，混用就两头不讨好。\n\n日志是事件流：每条记录一个带时间戳、确实发生过的事实，字段应当稳定且可机器解析。结构化日志的意义在于检索方式从正则匹配整行变成按字段过滤，一条带 event、order_id、amount 三个键的 JSON 行可以被直接聚合，而把订单号和金额拼进一句中文的日志只能靠人眼和模糊匹配，一旦想统计金额分布就无从下手。\n\n指标是数值聚合：计数器只增，瞬时值可升可降，直方图把观测值分桶，服务端可降采样。指标的价值在趋势与告警，成本在标签组合的空间。一个标签有 N 种取值，两个标签就是 N 乘 M 条时间序列，把用户 ID 或完整 URL 放进标签，序列数会随流量线性增长，最终打爆存储。所以标签只能是低基数维度：路由模板、状态码、上游服务名。\n\n追踪是因果关系：入口生成 trace id，每个跨进程调用记录一个时间片段，片段之间有父子关系与耗时。它回答的是这一百毫秒花在哪个服务、哪条查询上，日志与指标都回答不了。trace id 需要透传到下游，并在每一跳的日志里打出来，三者才能用同一个 ID 关联。\n\n失效边界集中在上下文传递。用模块级全局变量存 trace id，在同步单请求里看起来能用，但并发一开，请求 A 的 ID 会被请求 B 覆盖，日志里出现张冠李戴。正确做法是用 contextvars：每个线程与每个协程任务拥有自己的上下文副本，写入不影响别人。另一个边界是采样：全量追踪的成本不可接受，按比例采样又会让低频异常路径丢失，通常要按错误码强制采样、按关键路由提高采样率。\n\n可验证结论：起 100 个并发协程，每个在写入 trace id 之后让出一次控制权再打日志，用全局变量时会出现 ID 串台，同一条请求的 ID 出现在两个协程的输出里；换成上下文变量后 100 条日志全部自洽。把用户 ID 从指标标签改为日志字段后，时间序列数量从随用户数增长变为固定值。这两组对比能判断链路是否真的可拼。",
+        "source": null,
+        "pitfalls": [
+          "把用户 ID 与完整请求 URL 塞进指标标签，时间序列数量随用户增长，存储与查询一起被拖垮。",
+          "多线程下用模块级全局变量保存 trace id，并发请求互相覆盖，日志拼出来的链路是错的。",
+          "只打自由文本日志，线上想按订单号检索时只能对全量日志做模糊匹配，命中率极低。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-03-04-o1",
+          "q": "要回答过去一小时下单接口的百分之九十九分位延迟，最该用哪种信号？",
+          "options": [
+            "直方图指标，按分桶统计延迟分布",
+            "应用日志，统计每行日志的时间戳差值",
+            "分布式追踪的时间片段列表，逐条取最大值",
+            "错误率计数器，用错误数除以总请求数"
+          ],
+          "answer": 0,
+          "explain": "B 需要从海量日志行里重构请求边界，成本高且容易错；C 的时间片段只覆盖被采样的请求，不能代表整体分布，取最大值得到的也不是分位数；D 算的是错误率，与延迟无关。A 的分桶直接支持分位数计算，正是为这类问题设计的。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-03-04-o2",
+          "q": "在异步服务里保存当前请求的 trace id，为什么推荐上下文变量而不是模块级全局变量？",
+          "options": [
+            "全局变量的读写速度比上下文变量慢一个数量级",
+            "每个协程有独立的上下文副本，全局变量会被并发请求互相覆盖",
+            "上下文变量会把 trace id 自动写进日志文件",
+            "全局变量不能被其他模块访问"
+          ],
+          "answer": 1,
+          "explain": "A 讲反了性能关系，而且两者差距不是关键；C 不成立，上下文变量只负责存取，写日志要自己接入格式化器；D 也不对，全局变量恰恰到处可见。B 才是原因：协程切换时全局变量共享同一份，而上下文变量随任务隔离。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-03-04-o3",
+          "q": "把用户 ID 加进 HTTP 请求指标的标签里，线上最可能发生什么？",
+          "options": [
+            "指标更精确，存储成本基本不变",
+            "只会让仪表盘变慢，不影响写入",
+            "时间序列数量随用户数增长，写入与查询成本失控",
+            "用户 ID 会被自动哈希成固定数量的桶"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了标签基数与序列数的乘法关系；B 低估了影响，写入侧在打点时就先爆；D 不存在这种自动桶化，标签值原样进入维度。C 是真实后果：每多一个用户就多一条时间序列，基数增长直接压垮时序存储。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-03-04-o4",
+          "q": "下面这段代码执行后 out 的内容是什么？\nimport asyncio\nimport contextvars\n\ntrace = contextvars.ContextVar('trace', default='-')\nout = []\n\n\nasync def handle(name, tid):\n    trace.set(tid)\n    await asyncio.sleep(0)\n    out.append(f'{name}:{trace.get()}')\n\n\nasync def main():\n    await asyncio.gather(handle('a', 'T1'), handle('b', 'T2'))\n\n\nasyncio.run(main())\nprint(out)",
+          "options": [
+            "['a:T2', 'b:T2']",
+            "['a:-', 'b:-']",
+            "['a:T1', 'b:T1']",
+            "['a:T1', 'b:T2']"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都假定两个协程共享同一份上下文，那正是全局变量才会出现的串台；B 忽略了写入已经生效，默认值不会被保留。D 正确：gather 为每个协程创建独立任务，各自复制上下文，写入只在自身副本内生效。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-03-04-o5",
+          "q": "线上要排查某个订单创建慢的问题，需要在多实例、跨服务的条件下定位耗时占比。最合适的组合是什么？",
+          "options": [
+            "只加详细日志，每一步都打印耗时",
+            "入口生成 trace id 并透传，日志带上它，指标按路由模板记录延迟",
+            "把日志级别调到调试级，全量输出请求体",
+            "给每个用户单独建一套指标，按用户维度对比"
+          ],
+          "answer": 1,
+          "explain": "A 在跨服务场景下无法把多个进程的输出拼成一条链，逐条打印也没有父子关系；C 只是把日志量放大，仍然缺链路标识，全量请求体还有泄漏风险；D 会让标签基数随用户数膨胀，运维成本失控。B 把关联、检索与聚合三件事都覆盖了。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-03-04-s1",
+          "task": "实现一个极简可观测层：日志输出单行 JSON 并自带 trace id，按路由模板统计请求计数，并断言并发任务之间 trace id 不串台。",
+          "scaffold": "import contextvars\nimport json\nimport logging\nimport uuid\nfrom collections import Counter\n\n\ntrace_id_var = contextvars.ContextVar('trace_id', default='-')\n\n\nclass JsonFormatter(logging.Formatter):\n    def format(self, record):\n        # 在这里补全：输出含 level、event、trace_id 与业务字段的单行 JSON\n        ...\n\n\ndef new_trace_id():\n    # 在这里补全：生成一个短随机 id\n    ...",
+          "solution": "import asyncio\nimport contextvars\nimport io\nimport json\nimport logging\nimport uuid\nfrom collections import Counter\n\n\ntrace_id_var = contextvars.ContextVar('trace_id', default='-')\n\n\nclass JsonFormatter(logging.Formatter):\n    '''把日志记录渲染成单行 JSON，并带上当前上下文里的 trace id。'''\n\n    def format(self, record):\n        payload = {\n            'level': record.levelname,\n            'event': record.getMessage(),\n            'trace_id': trace_id_var.get(),\n        }\n        fields = getattr(record, 'fields', None)\n        if isinstance(fields, dict):\n            payload.update(fields)\n        return json.dumps(payload, ensure_ascii=False, sort_keys=True)\n\n\ndef new_trace_id():\n    return uuid.uuid4().hex[:12]\n\n\nclass Metrics:\n    '''按路由模板与状态码计数，标签只保留低基数维度。'''\n\n    def __init__(self):\n        self.counters = Counter()\n\n    def observe(self, route, status):\n        self.counters[(route, status)] += 1\n\n    def snapshot(self):\n        return {'%s:%d' % (route, status): n\n                for (route, status), n in self.counters.items()}\n\n\ndef make_logger(stream):\n    logger = logging.getLogger('demo')\n    logger.handlers.clear()\n    logger.setLevel(logging.INFO)\n    logger.propagate = False\n    handler = logging.StreamHandler(stream)\n    handler.setFormatter(JsonFormatter())\n    logger.addHandler(handler)\n    return logger\n\n\nasync def handle_requests(logger, metrics, route, count):\n    issued = []\n    for _ in range(count):\n        trace_id_var.set(new_trace_id())\n        await asyncio.sleep(0)\n        logger.info('request_done', extra={'fields': {'route': route, 'status': 200}})\n        metrics.observe(route, 200)\n        issued.append(trace_id_var.get())\n    return issued\n\n\nif __name__ == '__main__':\n    stream = io.StringIO()\n    logger = make_logger(stream)\n    metrics = Metrics()\n\n    async def main():\n        a, b = await asyncio.gather(\n            handle_requests(logger, metrics, '/orders', 10),\n            handle_requests(logger, metrics, '/items', 5),\n        )\n        return a, b\n\n    issued_a, issued_b = asyncio.run(main())\n\n    lines = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]\n    assert len(lines) == 15, len(lines)\n    seen = [item['trace_id'] for item in lines]\n    assert '-' not in seen\n    assert len(set(seen)) == 15, '并发任务之间 trace id 不得重复'\n    assert set(seen) == set(issued_a) | set(issued_b)\n\n    snap = metrics.snapshot()\n    assert snap['/orders:200'] == 10, snap\n    assert snap['/items:200'] == 5, snap\n    print('ok', len(lines), snap)",
+          "checks": [
+            "能否让每行日志都是可被 json.loads 解析的单行对象",
+            "能否让 15 个并发任务产出的 trace id 全部互不相同且没有一个落到默认值",
+            "能否按路由模板聚合出正确的请求计数",
+            "能否证明日志里的 trace id 与任务自己拿到的值一致，没有串台"
+          ],
+          "hints": [
+            "上下文变量要在每个任务内部写入，写在 gather 外面会被所有任务共享。",
+            "日志格式化器直接读上下文变量，不要给每条日志手工传参，避免漏传。",
+            "断言时把日志里的集合与任务返回的集合做相等比较，比对单个字段更能发现串台。"
+          ]
+        }
+      ]
+    },
+    "07-03-05": {
+      "concept": {
+        "oneLine": "库与缓存进不了同一个事务，只能靠写入顺序、失效补偿与过期兜底换取最终一致",
+        "points": [
+          "更新数据库与失效缓存不是原子动作，任何顺序都存在一个窗口让读者看到旧值。",
+          "写路径先落库再删缓存：删除幂等、重复无害，并把缓存该是什么的决定推迟到读的时候。",
+          "删缓存失败必须有补偿路径，例如重试队列或变更日志订阅，最后用过期时间兜住不会永久脏。",
+          "读请求回填与写请求删除如果交错，旧值会被写回缓存，要用版本号或延迟双删把窗口关掉。"
+        ],
+        "terms": [
+          {
+            "name": "最终一致",
+            "def": "允许短暂不一致，但在没有新写入之后，各处数据会收敛到同一个值。"
+          },
+          {
+            "name": "延迟双删",
+            "def": "写库后删一次缓存，延迟一小段时间再删一次，用来覆盖读请求回填旧值的窗口。"
+          },
+          {
+            "name": "版本号回填",
+            "def": "缓存值里带数据版本，回填时只有版本不低于现有值才允许写入。"
+          },
+          {
+            "name": "补偿任务",
+            "def": "把失败的失效操作记录下来重试的异步流程，避免缓存长期停在旧值。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "缓存与数据库是两个独立系统，没有跨存储的原子提交，所以写库成功且缓存已失效这个状态只能靠时序与补偿逼近，无法用一次事务保证。理解一致性就是理解每个时序下的读写交错。\n\n写路径的标准做法是先写库再删缓存。为什么是删不是更新？更新缓存要求写请求知道缓存里的完整结构，且两个并发写会按各自的顺序覆盖缓存，与库里的落地顺序可能相反；删除只表达这个键不再可信，重复删没有副作用，顺序颠倒也不产生新的错误。\n\n即便选了删除，仍有三类不一致窗口。\n\n其一，写库成功后删缓存失败。库里是新值，缓存里是旧值，读者会一直读到旧值直到过期。这就是必须有补偿路径的原因：把待删的键写进重试队列，或订阅变更日志在库提交后异步失效，最外层再用过期时间兜底。过期时间不是方案，它是最后一道防线。\n\n其二，读回填与写删除交错。读请求未命中，从库里读到旧值；此时写请求提交新值并删掉缓存；读请求拿着旧值回填。缓存从此停在旧值，而库里是新值，并且在过期之前不会自愈。这个窗口很窄但真实存在。改成先删缓存再写库更糟，因为它把窗口放大成整个写事务的时长。\n\n其三，主从延迟。写主库后立即删缓存，读请求落到从库，从库里还是旧值，读到的旧值同样会被回填。\n\n设计动因是可接受的成本与收益：强一致需要跨系统的分布式事务或全局锁，吞吐代价极高，而多数业务能容忍秒级的短暂不一致。最终一致把成本压到一次删除加一条补偿链路上。\n\n可验证结论：在本地模拟读请求先取库、写请求提交并删缓存、读请求随后回填的时序，缓存最终是旧值而库是新值；给缓存值加上版本号，回填时比较版本，旧版本的写入被拒绝，缓存保持新值。这个对比能证明版本号回填是否真正生效。",
+        "source": null,
+        "pitfalls": [
+          "先删缓存再写库，删除与写库之间的整段事务时长都成了不一致窗口，读请求会把旧值回填回去。",
+          "写库后删缓存失败只记一条日志就结束，缓存停在旧值直到过期，用户看到的价格是错的。",
+          "把过期时间当成一致性方案并设成一天，任何一次失效失败都会让错误数据存活一整天。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-03-05-o1",
+          "q": "旁路缓存的写路径为什么普遍选择删除缓存，而不是把新值写进缓存？",
+          "options": [
+            "删除是幂等且顺序无关的，更新会因并发写序不同而在缓存里留下旧值",
+            "写缓存会把数据库连接占满，删除不需要连接",
+            "删除的网络开销比写入小一个数量级",
+            "缓存不支持对已存在的键做覆盖写"
+          ],
+          "answer": 0,
+          "explain": "B 与连接占用无关，两种操作都要访问缓存；C 把结论建立在开销差异上，而真正的理由是正确性；D 不成立，缓存当然支持覆盖写，问题在覆盖的顺序。A 说清了因果：删除只声明失效，不引入新的顺序依赖。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-03-05-o2",
+          "q": "先写数据库再删缓存在并发场景下仍可能不一致，主要窗口来自哪里？",
+          "options": [
+            "数据库事务提交之前发生的脏读",
+            "读请求读到旧值后，在写请求删除缓存之后才把旧值回填",
+            "缓存键的哈希冲突导致不同键互相覆盖",
+            "写请求的响应在网络上丢失"
+          ],
+          "answer": 1,
+          "explain": "A 的脏读由隔离级别控制，与这里的时序无关；C 混淆了哈希冲突与业务覆盖，正常实现不会互踩；D 只影响调用方感知，不改变两侧数据状态。B 才是那个窄窗口：回填发生在删除之后，旧值被重新写进缓存。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-03-05-o3",
+          "q": "某服务把顺序改成先删缓存再写数据库，写库耗时 200 毫秒，会出现什么后果？",
+          "options": [
+            "完全一致，因为缓存已经被提前清空了",
+            "只是首次读会变慢，没有一致性风险",
+            "这 200 毫秒内的读请求都会回源并把旧值回填，缓存长期停在旧值",
+            "数据库会拒绝写入，因为缓存已被删除"
+          ],
+          "answer": 2,
+          "explain": "A 高估了清空的效果，清空之后旧值仍然能被读回来；B 忽略了回填会把旧值写回去，影响的不只是速度；D 不成立，两个系统之间没有这种联动约束。C 描述的正是被放大的窗口：整个写事务期间都可能发生旧值回填。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-03-05-o4",
+          "q": "下面这段时序代码执行后输出什么？\ncache = {}\ndb = {'k': 'v1'}\n\n\ndef write(k, v):\n    db[k] = v\n    cache.pop(k, None)\n\n\nstale = db['k']\nwrite('k', 'v2')\ncache['k'] = stale\nprint(cache['k'], db['k'])",
+          "options": [
+            "v2 v2",
+            "v1 v1",
+            "v2 v1",
+            "v1 v2"
+          ],
+          "answer": 3,
+          "explain": "A 假定回填拿到的是新值，但读请求在写之前就取到了旧值；B 把写请求当成没有生效，实际库里已经是新值；C 把两侧的顺序对调了。D 正确：缓存被旧值污染而库里是新值，正是回填晚于删除造成的不一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-03-05-o5",
+          "q": "写库成功但删缓存失败时，下面哪种处置最完整？",
+          "options": [
+            "忽略失败，等缓存自然过期即可",
+            "把待删键投入重试队列并设上限，同时用过期时间兜底，失败次数上报指标",
+            "立刻回滚数据库事务，把新值撤销",
+            "改成写库时同步更新缓存，绕开删除"
+          ],
+          "answer": 1,
+          "explain": "A 把过期当成方案，在过期之前用户一直读旧值，且失败完全不可见；C 已经提交的事务回滚不掉已生效的外部可见状态，代价也过高；D 把删除换成更新，重新引入了并发写序问题。B 才是完整处置：补偿、兜底、可观测三件都做了。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-03-05-s1",
+          "task": "实现带版本号校验的旁路缓存：先复现读回填覆盖新值的不一致，再加版本比较修复，并断言修复前后结果确实不同。",
+          "scaffold": "class VersionedCache:\n    def __init__(self):\n        self.cache = {}\n        self.db = {'k': (1, 'v1')}\n\n    def load_db(self, key):\n        return self.db[key]\n\n    def fill(self, key, version, value):\n        # 在这里补全：只有版本不低于现有版本才允许回填\n        ...\n\n    def read(self, key):\n        # 在这里补全：命中返回；未命中回源并回填\n        ...\n\n    def write(self, key, value):\n        # 在这里补全：版本自增写库，然后删除缓存\n        ...",
+          "solution": "class VersionedCache:\n    '''带版本号的旁路缓存，用来关掉读回填覆盖新值的窗口。'''\n\n    def __init__(self):\n        self.cache = {}\n        self.db = {'k': (1, 'v1')}\n\n    def load_db(self, key):\n        return self.db[key]\n\n    def fill(self, key, version, value):\n        current = self.cache.get(key)\n        if current is not None and current[0] > version:\n            return False\n        self.cache[key] = (version, value)\n        return True\n\n    def read(self, key):\n        hit = self.cache.get(key)\n        if hit is not None and hit[1] is not None:\n            return hit[1]\n        version, value = self.load_db(key)\n        self.fill(key, version, value)\n        return value\n\n    def write(self, key, value):\n        version, _ = self.db[key]\n        version += 1\n        self.db[key] = (version, value)\n        # 只留版本标记不留值：既让旧版本回填被拒，也让下一次读重新回源\n        self.cache[key] = (version, None)\n        return version\n\n\ndef naive_sequence():\n    naive = {}\n    db = {'k': 'v1'}\n    stale = db['k']\n    db['k'] = 'v2'\n    naive.pop('k', None)\n    naive['k'] = stale\n    return naive['k'], db['k']\n\n\nif __name__ == '__main__':\n    naive_cached, naive_db = naive_sequence()\n    assert (naive_cached, naive_db) == ('v1', 'v2')\n\n    store = VersionedCache()\n    old_version, stale = store.load_db('k')\n    new_version = store.write('k', 'v2')\n    accepted = store.fill('k', old_version, stale)\n\n    assert accepted is False, '旧版本回填必须被拒绝'\n    assert new_version == old_version + 1\n    assert store.cache['k'] == (new_version, None)\n    assert store.read('k') == 'v2'\n    assert store.cache['k'] == (new_version, 'v2')\n\n    later_version, later_value = store.load_db('k')\n    assert store.fill('k', later_version, later_value) is True\n    print('ok', naive_cached, naive_db, store.cache['k'])",
+          "checks": [
+            "能否复现读回填把旧值写回缓存、而库里已是新值的时序",
+            "能否让 fill 在版本更低时返回 False，并使缓存里的版本标记不被降级",
+            "能否让版本相等或更高的回填正常写入",
+            "能否让 write 之后版本号严格递增且缓存被清空"
+          ],
+          "hints": [
+            "把读库与回填拆成两步，中间插入写请求，才能构造出这个窗口。",
+            "比较对象是缓存里已存的版本，不是数据库里的版本。",
+            "先让朴素实现跑出不一致的结果，再用断言证明带版本的版本通过了同样的时序。"
+          ]
+        }
+      ]
+    },
+    "07-03-06": {
+      "concept": {
+        "oneLine": "用带过期时间的共享键表达限时所有权，持有者凭唯一凭证归还，超时自动作废",
+        "points": [
+          "加锁是一次原子的键不存在才设置，并同时带上过期时间，避免持有者崩溃后锁永久不释放。",
+          "锁的值必须是每次加锁随机生成的凭证，释放时先比对凭证，否则会删掉别人的锁。",
+          "比对与删除必须作为一个原子操作下发，先取再删之间锁可能已过期并被第三方重新持有。",
+          "过期时间只是租约：持有者停顿超过租约就失去所有权，业务侧仍需用单调递增令牌防越权写入。"
+        ],
+        "terms": [
+          {
+            "name": "租约",
+            "def": "带过期时间的所有权，到期自动释放，不依赖持有者主动归还。"
+          },
+          {
+            "name": "防越权令牌",
+            "def": "每次加锁分配的单调递增编号，下游按编号拒绝过期持有者的写入。"
+          },
+          {
+            "name": "续期",
+            "def": "在租约到期之前由持有者重新延长过期时间，续期失败应立即放弃写入。"
+          },
+          {
+            "name": "原子条件写",
+            "def": "键不存在才设置，一次调用同时完成判断与写入；键值存储里就是 SET 的 NX 与 PX 组合。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "分布式锁要解决跨进程的互斥，靠的是共享存储里的一次原子条件写。加锁就是键不存在才设置，同时指定过期时间这一条原子命令。分两步先判断存在性再设置，会让两个客户端同时通过判断、同时拿到锁，互斥当场失效；不设过期时间，持有者一旦崩溃锁就永久遗留，整条业务卡死。\n\n锁的值不是装饰。它必须是每次加锁时随机生成的凭证，因为释放动作是比对凭证再删除。如果所有客户端都用固定值，任何客户端都能删掉别人的锁。更隐蔽的是第二步：先读值判断、再单独发删除命令，这两次往返之间锁可能已经过期并被第三方重新持有，于是删除落在新持有者头上。所以比对与删除要作为一个原子脚本下发，让存储端在一次执行里完成。\n\n过期时间引出核心矛盾：租约长度必须在业务耗时与故障恢复速度之间取平衡。租约太短，业务还没跑完锁就到期，另一个持有者进入临界区，互斥被破坏；租约太长，持有者崩溃后要等很久别人才能拿到锁。真实系统里失效的原因不只是崩溃，还有进程被长时间暂停，例如垃圾回收、虚拟机迁移、宿主机换页。持有者并没有死，只是停止了，醒来后它认为自己还持锁并继续写共享数据，而锁早已易主。\n\n这暴露了分布式锁的边界：锁本身无法保证过期的旧持有者不再写。工程上的解法是防越权令牌：每次成功加锁拿到一个单调递增的编号，所有对下游的写请求都带上它，下游拒绝编号小于已见最大值的写入。这样即使旧持有者醒来，它的写入也会被挡在数据层。代价是下游要参与校验，不能只在获取锁的一侧做文章。\n\n可验证结论：把租约设成一秒，在临界区里停两秒，能观测到第二个客户端成功加锁，两个持有者同时在临界区；加入令牌校验后，旧持有者的写入被下游拒绝，重复写入的条数为零。这个实验能分别证明租约到期与令牌校验各自的作用，也能说明单靠加锁时长调大并不能解决问题。",
+        "source": null,
+        "pitfalls": [
+          "分两步先查键是否存在再设置，两个客户端同时通过检查并同时拿到锁，互斥形同虚设。",
+          "释放锁时先取值比对再单独删除，两次往返之间锁已过期被他人持有，删掉的是别人的锁。",
+          "租约只有几秒而业务要跑几十秒，进程被暂停后锁自动释放，第二个持有者进入临界区。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-03-06-o1",
+          "q": "分布式锁与进程内的线程锁最本质的差别是什么？",
+          "options": [
+            "互斥状态存在共享存储里，参与方是跨机器的进程，因而必须靠过期时间处理故障",
+            "分布式锁一定比本地锁慢，所以只在大并发时才使用",
+            "本地锁不支持超时，分布式锁支持超时",
+            "分布式锁可以嵌套获取，本地锁不能"
+          ],
+          "answer": 0,
+          "explain": "B 把性能当成定义，忽略了两者的分界在故障模型；C 不成立，本地锁也有带超时的获取方式，差异不在这里；D 也不是本质，可重入与否取决于实现而非是否分布式。A 指出真正区别：跨机器共享状态，因而无法感知持有者进程的存活。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-03-06-o2",
+          "q": "加锁时把值写成每次随机的凭证，并在释放前比对，主要是为了防止什么？",
+          "options": [
+            "防止锁的键名被其他业务误用",
+            "防止锁过期后新持有者拿到锁时，被旧持有者误删",
+            "防止过期时间被存储端改写",
+            "防止加锁命令被网络重放"
+          ],
+          "answer": 1,
+          "explain": "A 与键名规范有关，凭证解决不了命名冲突；C 过期时间由存储端管理，客户端凭证不参与；D 重放防护靠幂等键或时间戳，与锁凭证无关。B 才是目的：没有凭证任何客户端都能删掉当前锁，比对凭证后旧持有者只能删自己那把已失效的锁。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-03-06-o3",
+          "q": "释放锁写成先取值判断是否等于自己的凭证，再单独发送删除命令，风险是什么？",
+          "options": [
+            "没有风险，判断通过就说明锁还是自己的",
+            "只会多一次网络往返，功能完全正确",
+            "判断与删除之间存在窗口，锁可能过期并被他人持有，删除命令会删掉别人的锁",
+            "删除命令会失败，因为键已经被修改过"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了判断与删除之间的时间差，判断成立不代表删除时仍成立；B 只看到性能代价，没看到正确性被破坏；D 也不对，键存在时删除会成功，只是删错了对象。C 描述的是真实竞态：比对与删除必须原子完成。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-03-06-o4",
+          "q": "下面这段租约锁代码执行后输出什么？\nclass Lease:\n    def __init__(self):\n        self.owner = None\n        self.expire = 0\n\n    def acquire(self, token, ttl, now):\n        if self.owner is None or now >= self.expire:\n            self.owner = token\n            self.expire = now + ttl\n            return True\n        return False\n\n    def release(self, token):\n        if self.owner == token:\n            self.owner = None\n            return True\n        return False\n\n\nlk = Lease()\nprint(lk.acquire('A', 10, 0), lk.acquire('B', 10, 5), lk.acquire('B', 10, 12), lk.release('A'))",
+          "options": [
+            "True False False True",
+            "True True True False",
+            "True False True True",
+            "True False True False"
+          ],
+          "answer": 3,
+          "explain": "A 以为 12 秒时锁还没到期，但过期时刻是 10；B 忽略了 5 秒时 A 仍持有锁，B 拿不到；C 的最后一项错在 A 已经不是持有者，释放必须返回 False。D 正确：5 秒被拒，12 秒租约已过被 B 抢到，A 的释放因凭证不匹配失败。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-03-06-o5",
+          "q": "临界区里可能发生长时间的垃圾回收停顿，业务要求任何情况下都不能有两个持有者同时写。最该怎么做？",
+          "options": [
+            "把租约时间调到 24 小时，让锁几乎不过期",
+            "每次加锁分配单调递增的令牌，写请求带上令牌，由数据层拒绝更旧的令牌",
+            "在持有者里起一个线程定时检查锁是否还在",
+            "把锁的实现从共享存储换成本地文件锁"
+          ],
+          "answer": 1,
+          "explain": "A 只是延长故障恢复时间，停顿超过租约仍会失效，且崩溃后业务要等一整天；C 的检查本身也会被同一个停顿挂住；D 换掉了共享介质，本地文件锁无法跨机器互斥。B 用单调令牌把判断下沉到数据层，旧持有者的写会被直接拒绝。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-03-06-s1",
+          "task": "实现带随机凭证与续期的租约锁：加锁用原子条件设置、释放比对凭证，并模拟停顿导致租约过期，验证旧持有者的写入被单调令牌拦下。",
+          "scaffold": "import uuid\n\n\nclass LeaseLock:\n    def __init__(self, ttl=30):\n        self.ttl = ttl\n        self.owner = None\n        self.expire_at = 0\n        self.fencing = 0\n\n    def acquire(self, now):\n        # 在这里补全：原子条件设置，并递增单调令牌\n        ...\n\n    def renew(self, token, now):\n        # 在这里补全：只有仍持有且未过期才能续期\n        ...\n\n    def release(self, token):\n        # 在这里补全：比对凭证再释放\n        ...",
+          "solution": "import uuid\n\n\nclass LeaseLock:\n    '''单存储实现的租约锁：凭证区分持有者，单调令牌防旧持有者写入。'''\n\n    def __init__(self, ttl=30):\n        self.ttl = ttl\n        self.owner = None\n        self.expire_at = 0\n        self.fencing = 0\n\n    def acquire(self, now):\n        if self.owner is not None and now < self.expire_at:\n            return None\n        self.owner = uuid.uuid4().hex\n        self.expire_at = now + self.ttl\n        self.fencing += 1\n        return self.owner\n\n    def renew(self, token, now):\n        if self.owner != token or now >= self.expire_at:\n            return False\n        self.expire_at = now + self.ttl\n        return True\n\n    def release(self, token):\n        if self.owner != token:\n            return False\n        self.owner = None\n        return True\n\n\nclass Store:\n    '''下游数据层，按单调令牌拒绝更旧的持有者写入。'''\n\n    def __init__(self):\n        self.max_fencing = 0\n        self.rows = []\n\n    def write(self, fencing, value):\n        if fencing < self.max_fencing:\n            return False\n        self.max_fencing = fencing\n        self.rows.append(value)\n        return True\n\n\nif __name__ == '__main__':\n    lock = LeaseLock(ttl=10)\n    store = Store()\n\n    token_a = lock.acquire(now=0)\n    assert token_a is not None\n    fence_a = lock.fencing\n\n    assert lock.acquire(now=5) is None, '租约未到期时不得抢锁'\n    assert lock.renew(token_a, now=5) is True\n    assert lock.renew(token_a, now=20) is False, '过期后不得续期'\n\n    token_b = lock.acquire(now=16)\n    assert token_b is not None and token_b != token_a\n    fence_b = lock.fencing\n    assert fence_b == fence_a + 1\n\n    assert lock.release(token_a) is False, '旧持有者不得释放他人的锁'\n\n    assert store.write(fence_b, 'fresh') is True\n    assert store.write(fence_a, 'stale') is False, '旧令牌的写入必须被拒绝'\n    assert store.rows == ['fresh'], store.rows\n    print('ok', fence_a, fence_b, store.rows)",
+          "checks": [
+            "能否在租约未到期时拒绝第二个加锁请求",
+            "能否让每次成功加锁都拿到互不相同的随机凭证与递增令牌",
+            "能否在锁已过期易主后，让旧持有者的释放返回 False",
+            "能否让数据层拒绝旧令牌的写入而接受新令牌的写入"
+          ],
+          "hints": [
+            "判断是否过期要和当前时间比较，不要只看持有者是否为空。",
+            "令牌的递增发生在成功加锁时，失败不应改动它。",
+            "先让新持有者写一次，下游记住最大令牌，再让旧持有者写，才能看出拦截效果。"
+          ]
+        }
+      ]
+    }
+  }
+}

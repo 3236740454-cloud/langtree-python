@@ -1,0 +1,677 @@
+{
+  "topicId": "04-02",
+  "leaves": {
+    "04-02-01": {
+      "concept": {
+        "oneLine": "同一个对象准备两套文本：一套给人看，一套给调试与重建用",
+        "points": [
+          "repr() 与交互式回显走 __repr__，print 与 f-string 的默认转换走 __str__，两条通道互不替代",
+          "只定义 __repr__ 时 str() 会自动回退到它；只定义 __str__ 时 repr() 仍返回带内存地址的默认形式",
+          "容器打印会对元素逐个调用 repr，所以对象放进 list 或 dict 后，__str__ 根本不参与拼装",
+          "repr 的行业约定是尽量产出能被 eval 重建的表达式，但解释器不校验，写错不会在调用点报错"
+        ],
+        "terms": [
+          { "name": "__repr__", "def": "面向开发者的表示，目标是精确无歧义，通常写成构造函数调用的形式" },
+          { "name": "__str__", "def": "面向使用者的表示，目标是可读，允许丢掉引号、类型名与内部结构" },
+          { "name": "转换标志 !r 与 !s", "def": "f-string 里显式指定走哪条文本通道，不依赖默认回退" },
+          { "name": "默认对象表示", "def": "object.__repr__ 产出的尖括号形式，含模块名、类名与内存地址" }
+        ]
+      },
+      "principle": {
+        "body": "两条文本通道源于两个读者。repr 服务调试，必须让字符 1 与数字 1 在文本上可区分，所以字符串保留引号、对象写成可重建的构造调用；str 服务使用者，追求可读，可以丢掉引号与类型名。分工落在调用点：repr()、交互式回显、容器的 repr 取 __repr__；print 与 f-string 默认转换取 __str__。\n\n回退是单向的。object.__str__ 就是调用 __repr__，所以只写 __repr__ 的类 str() 也有用；反过来 object.__repr__ 不知道 __str__ 存在，只输出尖括号加地址。这解释了一个现象：写了漂亮的 __str__，print 单个对象正常，塞进列表再打印又是一串地址——list 的 __repr__ 逐元素调 repr。\n\n为什么不合成一个方法？两个目标互相伤害：str 要精确就得保留引号，日志变成符号堆；repr 要好看就得丢掉类型边界，调试时分辨不出字符串与数字。代价是两处输出长期不同步。\n\n边界可验证。两个方法都必须返回 str，否则抛 TypeError。!r 与 !s 是显式通道，能固定日志格式。可重建只是建议：解释器不检查 repr 结果能否 eval，写错了要等别人真去 eval 时才炸。自引用结构靠默认实现的省略写法兜住，自定义实现不加防护会递归到底。判据：只定义 __repr__ 时 str(obj) 等于 repr(obj)；只定义 __str__ 时 repr(obj) 仍是地址形式。",
+        "source": null,
+        "pitfalls": [
+          "只写了 __str__ 就以为打印无忧，把对象放进列表或字典后，输出全是带地址的默认形式，日志完全失去可读性",
+          "在 __repr__ 里做数据库查询或复杂计算，日志量一大就把服务拖慢，而这行代码通常被当成零成本",
+          "用 f-string 直接嵌对象却依赖默认回退，后来有人给类补了 __str__，日志字段格式静默变化，下游解析全部错位",
+          "自定义 __repr__ 对自引用结构不加防护，print 一个环状对象直接 RecursionError，把排查现场打断"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-02-01-o1",
+          "q": "关于 __repr__ 与 __str__ 的分工，下列哪一项描述是准确的？",
+          "options": [
+            "__str__ 供调试使用，__repr__ 供 print 使用，两者只是调用入口不同",
+            "两者都面向终端用户，区别只在是否允许包含换行与控制字符",
+            "__repr__ 面向开发者，要求无歧义且尽量可重建对象；__str__ 面向使用者，优先可读",
+            "__repr__ 必须返回能被 eval 执行的表达式，否则调用时立刻抛异常"
+          ],
+          "answer": 2,
+          "explain": "A 把两个方法的服务对象对调了，print 走的是 __str__ 而不是 __repr__；B 把差别压缩成排版细节，忽略了无歧义与可重建这两个核心诉求；D 把尽量可重建升级成强制校验，解释器并不检查返回值能否被 eval。C 才是这两套协议的准确定位。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-02-01-o2",
+          "q": "一个类只定义了 __repr__ 而没有定义 __str__，此时 str(obj) 实际取到什么？",
+          "options": [
+            "object.__str__ 回退去调用 __repr__，因此拿到与 repr(obj) 相同的文本",
+            "抛出 AttributeError，因为该类缺少 __str__ 方法",
+            "返回内置默认格式，即带模块名与内存地址的尖括号字符串",
+            "返回空字符串，因为 __str__ 缺失时被视为未实现"
+          ],
+          "answer": 0,
+          "explain": "B 以为缺失方法会抛属性错误，实际 object.__str__ 一直存在并负责兜底；C 描述的是 object.__repr__ 的默认产物，而本类已经覆盖了 __repr__，兜底不会走到那里；D 把未覆盖当成返回空串。A 才是真实的回退链。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-02-01-o3",
+          "q": "某个类只实现了 __str__，没有实现 __repr__。把它的实例放进列表后打印这个列表，会看到什么？",
+          "options": [
+            "列表里显示实例的 __str__ 结果，因为容器对元素同样调用 str",
+            "抛出 TypeError，提示元素缺少 __repr__ 实现",
+            "列表里显示实例的 __str__ 结果，只是外层方括号被省略",
+            "列表里显示默认的尖括号加地址形式，__str__ 完全不参与"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都假设容器逐元素调用 str，而 list 的 __str__ 内部对每个元素调的是 repr，这正是漏写 __repr__ 时列表打印成一串地址的原因；B 想多了，object.__repr__ 永远存在，不会因缺方法报错。D 描述的是真实输出。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-02-01-o4",
+          "q": "下面代码三次打印分别是什么？\nclass Money:\n    def __init__(self, amount):\n        self.amount = amount\n    def __repr__(self):\n        return f'Money({self.amount!r})'\n    def __str__(self):\n        return f'CNY {self.amount:.2f}'\n\nm = Money(3.5)\nprint(m)\nprint([m])\nprint(f'{m!r}')",
+          "options": [
+            "CNY 3.50 / [CNY 3.50] / Money(3.5)",
+            "CNY 3.50 / [Money(3.5)] / Money(3.5)",
+            "Money(3.5) / [Money(3.5)] / Money(3.5)",
+            "CNY 3.50 / [Money(3.5)] / CNY 3.50"
+          ],
+          "answer": 1,
+          "explain": "A 以为列表元素走 __str__，实际容器内部用 repr 拼装；C 把第一行也算成 repr，而 print 走的是 __str__；D 误解了 !r 的作用，显式转换标志会强制取 repr 通道。B 与逐行执行一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-02-01-o5",
+          "q": "排查一个把字符串 1 与整数 1 混在一起的配置问题时，日志里应该输出哪种表示，理由是什么？",
+          "options": [
+            "用 str()，因为它更短，日志体积小且可读性高",
+            "用 str()，因为它对嵌套容器会递归展开，能看到完整结构",
+            "用 repr()，它保留引号等类型边界，字符串与数字一眼可辨",
+            "两者等价，因为日志里的任何值最终都会被转成文本"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 只看体积和可读性，而 str 把字符串 1 与数字 1 都输出成同一个字符 1，类型信息被彻底抹掉；B 还把容器展开的功劳记错了，容器用的是 repr；D 混淆了输出成文本与保留类型边界两件事。C 才对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-02-01-s1",
+          "task": "实现一个 Money 值类，同时提供可重建形式的 __repr__ 与带币种前缀的 __str__；再写 render 函数用 !r 与 !s 两种转换标志输出，并用断言验证容器内嵌、显式转换与 eval 重建三条路径。",
+          "scaffold": "from decimal import Decimal\n\nSYMBOLS = {'CNY': 'CNY', 'USD': 'USD'}\n\n\nclass Money:\n    def __init__(self, amount, currency='CNY'):\n        # 保存金额与币种\n        pass\n\n    def __repr__(self):\n        # 返回可被 eval 重建的形式\n        pass\n\n    def __str__(self):\n        # 返回面向使用者的展示文本\n        pass\n\n\ndef render(value, as_repr=True):\n    pass\n\n\nif __name__ == '__main__':\n    print(Money('3.50'))",
+          "solution": "from decimal import Decimal\n\nSYMBOLS = {'CNY': 'CNY', 'USD': 'USD'}\n\n\nclass Money:\n    \"\"\"同时实现 repr 与 str：前者供调试与重建，后者供展示。\"\"\"\n\n    def __init__(self, amount, currency='CNY'):\n        self.amount = Decimal(str(amount))\n        self.currency = currency\n\n    def __repr__(self):\n        return f'Money({self.amount!r}, {self.currency!r})'\n\n    def __str__(self):\n        return f'{SYMBOLS.get(self.currency, self.currency)} {self.amount:.2f}'\n\n    def __eq__(self, other):\n        if not isinstance(other, Money):\n            return NotImplemented\n        return (self.amount, self.currency) == (other.amount, other.currency)\n\n    def __hash__(self):\n        return hash((self.amount, self.currency))\n\n\ndef render(value, as_repr=True):\n    \"\"\"用显式转换标志输出，避免依赖默认回退。\"\"\"\n    return f'{value!r}' if as_repr else f'{value!s}'\n\n\ndef main():\n    money = Money('3.50')\n    assert repr(money) == \"Money(Decimal('3.50'), 'CNY')\"\n    assert str(money) == 'CNY 3.50'\n    assert render(money) == repr(money)\n    assert render(money, as_repr=False) == str(money)\n\n    boxed = [money]\n    assert repr(boxed) == \"[Money(Decimal('3.50'), 'CNY')]\"\n    assert str(boxed) == \"[Money(Decimal('3.50'), 'CNY')]\", '容器内元素走 repr'\n\n    rebuilt = eval(repr(money), {'Money': Money, 'Decimal': Decimal})\n    assert rebuilt == money\n    assert str(rebuilt) == str(money)\n\n    assert str(Money('1')) == 'CNY 1.00'\n    assert repr(Money('1')) == \"Money(Decimal('1'), 'CNY')\"\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清为什么 print 单个对象正常、装进列表后却变成地址形式",
+            "repr(money) 的结果能否在给定命名空间里 eval 回一个相等的对象",
+            "render 的两种模式是否分别等于 repr 与 str，而不是靠默认回退碰巧一致",
+            "是否没有在 __repr__ 里塞入查询、IO 一类有副作用的操作"
+          ],
+          "hints": [
+            "先在纸上把 print(m)、print([m])、f'{m!r}' 各走哪条方法标出来，再动键盘",
+            "可重建要求 repr 里带够信息：数值用 repr 而不是 str，否则精度与类型都会丢"
+          ]
+        }
+      ]
+    },
+    "04-02-02": {
+      "concept": {
+        "oneLine": "判等改了口径，哈希就必须跟着改，否则容器里同一个值会裂成两份",
+        "points": [
+          "相等则哈希必须相等，这是必要条件；哈希相等只说明落进同一个桶，允许碰撞",
+          "类里定义 __eq__ 而不定义 __hash__ 时，解释器在类创建阶段把 __hash__ 置为 None，实例立刻不可哈希",
+          "把 __hash__ 接回基于身份的默认实现，会让相等对象落到不同桶，set 去重与 dict 查找同时失效",
+          "参与哈希的字段必须在对象生命周期内不变，否则键写进去就再也取不出来"
+        ],
+        "terms": [
+          { "name": "哈希契约", "def": "a 等于 b 则 hash(a) 必须等于 hash(b)，反向不要求成立" },
+          { "name": "桶", "def": "哈希表按哈希值定位的存储位置，碰撞时同一桶内挂多个条目" },
+          { "name": "不可哈希", "def": "类型上 __hash__ 为 None 的状态，对它调用 hash() 直接抛 TypeError" },
+          { "name": "值语义与身份语义", "def": "按字段判等叫值语义，按对象地址判等叫身份语义，两者的哈希必须配套" }
+        ]
+      },
+      "principle": {
+        "body": "dict 与 set 的查找分两步：先用哈希定位桶，再在桶内用相等比较确认是同一个键。这决定了契约的必然性——两个对象相等却哈希不同，就会被送进不同桶，比较没机会发生，容器同时存下两份看起来相同的值。\n\n默认实现是一对配套：object.__eq__ 比身份，object.__hash__ 由身份推导。覆盖 __eq__ 改成按字段比较后，身份哈希与新的相等语义脱节。语言的处理是在类创建阶段赋值：类自身定义了 __eq__ 而没有定义 __hash__，就把 __hash__ 置为 None。这是类创建期完成的，所以实例从出生起就不可哈希，hash(obj) 抛 TypeError: unhashable type。\n\n为什么禁用而不是给个能用的哈希？自动推导可能错，而错的哈希比没有哈希更难查：容器静默产生重复键。关掉默认，让问题在第一次放进 set 时以异常暴露，等于把隐患前移到最便宜的检测点。代价是要理解 dataclass 的组合规则：eq 为真而 frozen 为假时同样把 __hash__ 设为 None。\n\n边界有三条可验证判断。其一，写 __hash__ = object.__hash__ 后能 hash 了，但相等对象哈希不同，{a, b} 得到两个元素，不报错，因此最难查。其二，碰撞合法：哈希相同而对象不等只会让桶内链表变长。其三，可变对象当键后改掉参与哈希的字段，dict 里还缓存着插入时的哈希，用原对象查找会落空，键仍占着位置。可验证：A.__hash__ is None；hash(A()) 抛 TypeError。",
+        "source": null,
+        "pitfalls": [
+          "自定义 __eq__ 后忘了补 __hash__，对象第一次放进 set 就抛 TypeError，而这个错误往往在集成阶段才暴露",
+          "用 __hash__ = object.__hash__ 图省事，去重与查表全部静默失效，比直接报错难查得多",
+          "把可变对象当 dict 的键，之后改了参与哈希的字段，原键取不回来但条目还占着内存",
+          "在 __eq__ 里返回 False 而不是 NotImplemented，跨类型比较时切断了对方的反射回退，结果与预期不符"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-02-02-o1",
+          "q": "关于 __eq__ 与 __hash__ 之间的契约，下列哪一项表述是准确的？",
+          "options": [
+            "两个对象相等时哈希值必须相等；哈希值相等时两个对象必然相等",
+            "两个对象相等则哈希值必须相等；哈希值相等只是碰撞，不保证相等",
+            "哈希值只用于排序，与相等判断完全无关，可以各自独立实现",
+            "只要实现了 __eq__，Python 就会自动推导出一个与值语义一致的 __hash__"
+          ],
+          "answer": 1,
+          "explain": "A 把充分与必要搞反了，哈希相等只说明落进同一个桶，碰撞完全允许；C 切断了哈希与相等的联系，而 dict 先用哈希定位再用相等确认，两者必须协同；D 方向相反，定义 __eq__ 会让 __hash__ 变成 None 而不是被推导。B 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-02-02-o2",
+          "q": "在一个类里定义了 __eq__ 却没有定义 __hash__，为什么这个类的实例立刻就不能放进 set？",
+          "options": [
+            "set 检测到 __eq__ 存在，运行时会主动跳过哈希计算这一步",
+            "__eq__ 覆盖了 object 的同名方法，连带把 __hash__ 一起删除掉了",
+            "set 要求元素实现 __lt__，而 __eq__ 覆盖后比较链断在中间",
+            "类创建时解释器把 __hash__ 显式置为 None，hash() 直接抛 TypeError"
+          ],
+          "answer": 3,
+          "explain": "A 把结果当成过程，set 不会因为看到 __eq__ 就跳过哈希，它只是拿不到可用的哈希函数；B 以为覆盖 __eq__ 会牵连删除 __hash__，实际是被赋成 None 而不是消失；C 把 set 与排序混为一谈，set 不需要 __lt__。D 描述的类创建期赋值才是真实机制。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-02-02-o3",
+          "q": "为了能放进 set，有人写了 __hash__ = object.__hash__ 并保留按字段比较的 __eq__。后果是什么？",
+          "options": [
+            "字段完全相同的两个实例会被 set 当成不同元素，去重静默失效",
+            "字段完全相同的两个实例会被正常合并，因为 __eq__ 仍然生效",
+            "实例一放进 set 就抛 TypeError，因为两个协议互相冲突",
+            "set 会退回用 __eq__ 线性扫描，结果正确只是变慢"
+          ],
+          "answer": 0,
+          "explain": "B 假设 set 会忽略哈希只看相等，实际它先用哈希定位桶，桶不同就根本走不到 __eq__；C 想象的协议冲突并不存在，两个方法可以共存；D 把 set 说成线性扫描，那会丢掉哈希表的定位能力。A 才是这种错配的真实后果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-02-02-o4",
+          "q": "下面代码三段打印分别是什么？\nclass Tag:\n    def __init__(self, name):\n        self.name = name\n    def __eq__(self, other):\n        return isinstance(other, Tag) and self.name == other.name\n\na, b = Tag('x'), Tag('x')\nprint(a == b)\ntry:\n    print(len({a, b}))\nexcept TypeError:\n    print('TypeError')\nprint(Tag.__hash__)",
+          "options": [
+            "True / 1 / 一个可调用对象",
+            "True / 2 / None",
+            "True / TypeError / None",
+            "False / TypeError / None"
+          ],
+          "answer": 2,
+          "explain": "A 以为既相等又能去重，忽略了 __hash__ 被置 None 后集合构造阶段就失败；B 想当然认为集合能建成只是没合并，实际求值 {a, b} 时已经抛异常；D 把 __eq__ 的结果算错，同名字段比较为真。C 三段都对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-02-02-o5",
+          "q": "一个值对象要同时满足按字段判等和能作为 dict 的键，并且创建后不再修改，最稳妥的做法是？",
+          "options": [
+            "只定义 __eq__，需要做键时把对象临时转成 id(obj)",
+            "定义 __eq__ 按字段比较，同时把 __hash__ 设为继承来的身份版本",
+            "定义 __eq__，并用 __hash__ 返回每次调用都变化的随机值以保证分散",
+            "定义 __eq__，用同一组不可变字段计算 __hash__，并保证这些字段不再变"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都把身份哈希和值相等拼在一起，相等对象会落到不同桶，去重与查找同时失效；C 让哈希值随机变化，同一对象在不同时刻落到不同桶，键写进去就再也取不出来。D 才对：哈希与判等基于同一组字段，且字段生命周期内不变。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-02-02-s1",
+          "task": "实现按坐标判等、用同一组坐标计算哈希的 Point 类，验证它能作为 dict 键、能在 set 里去重；再写一个演示函数，复现把可变对象当键后修改字段、导致原键取不回来的现象。",
+          "scaffold": "class Point:\n    def __init__(self, x, y):\n        self.x = x\n        self.y = y\n\n    def __eq__(self, other):\n        pass\n\n    def __hash__(self):\n        pass\n\n\nclass MutableKey:\n    def __init__(self, name):\n        self.name = name\n\n    def __eq__(self, other):\n        pass\n\n    def __hash__(self):\n        pass\n\n\ndef mutable_key_demo():\n    pass\n\n\nif __name__ == '__main__':\n    print(Point(1, 2) == Point(1, 2))",
+          "solution": "class Point:\n    \"\"\"按坐标判等的值对象；构造后应视为不可变，否则哈希会失效。\"\"\"\n\n    def __init__(self, x, y):\n        self.x = x\n        self.y = y\n\n    def __eq__(self, other):\n        if not isinstance(other, Point):\n            return NotImplemented\n        return (self.x, self.y) == (other.x, other.y)\n\n    def __hash__(self):\n        return hash((self.x, self.y))\n\n    def __repr__(self):\n        return f'Point({self.x}, {self.y})'\n\n\nclass MutableKey:\n    \"\"\"故意允许改字段，用来复现哈希失效。\"\"\"\n\n    def __init__(self, name):\n        self.name = name\n\n    def __eq__(self, other):\n        if not isinstance(other, MutableKey):\n            return NotImplemented\n        return self.name == other.name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __repr__(self):\n        return f'MutableKey({self.name!r})'\n\n\ndef mutable_key_demo():\n    \"\"\"返回 (改字段后原对象能否查到, 表里条目数, 同值新对象能否查到)。\"\"\"\n    key = MutableKey('alpha')\n    table = {key: 1}\n    key.name = 'beta'\n    return (key in table, len(table), MutableKey('alpha') in table)\n\n\ndef main():\n    assert Point(1, 2) == Point(1, 2)\n    assert hash(Point(1, 2)) == hash(Point(1, 2))\n    assert len({Point(1, 2), Point(1, 2)}) == 1, '相等对象必须去重'\n    assert {Point(0, 0): 'origin'}[Point(0, 0)] == 'origin'\n\n    assert Point(1, 2) != Point(2, 1)\n    assert len({Point(1, 2), Point(2, 1)}) == 2\n    assert (Point(1, 2) == 'x') is False, '返回 NotImplemented 后应回退为不等'\n\n    found, size, again = mutable_key_demo()\n    assert found is False, '改掉参与哈希的字段后，原键已经定位不到'\n    assert size == 1, '条目仍留在表里，没有被清理'\n    assert again is False, '同值新对象也查不到，说明键已经失联'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清为什么相等对象哈希不同会让去重静默失效而不是报错",
+            "Point 放进 set 与 dict 后是否分别表现出去重与可查找",
+            "mutable_key_demo 是否证明改字段后原对象查不到而条目仍占位",
+            "是否理解 __eq__ 返回 NotImplemented 与返回 False 的行为差别"
+          ],
+          "hints": [
+            "先把契约写成两句话贴在旁边：相等则哈希相等；哈希相等不代表相等",
+            "想复现失效，就让 __hash__ 依赖一个可被改动的字段，改完再用原对象去查表"
+          ]
+        }
+      ]
+    },
+    "04-02-03": {
+      "concept": {
+        "oneLine": "把进入与离开绑成一对，离开时还能决定异常要不要继续往上传",
+        "points": [
+          "as 后面的名字绑定的是 __enter__ 的返回值，不是 with 表达式的对象本身",
+          "块内正常结束时 __exit__ 收到三个 None，其返回值被忽略；块内抛异常时返回值真假决定是否抑制",
+          "多个 with 项按从左到右进入、从右到左退出，等价于逐层嵌套，退出顺序由解释器保证",
+          "__enter__ 抛异常时 __exit__ 不会被调用，清理逻辑不能只压在退出路径上"
+        ],
+        "terms": [
+          { "name": "上下文管理器", "def": "同时实现 __enter__ 与 __exit__ 的对象，可被 with 语句驱动" },
+          { "name": "异常抑制", "def": "__exit__ 返回真值时原异常被吞掉，with 之后的语句继续执行" },
+          { "name": "进入退出配对", "def": "由协议而非人工保证的成对操作，块体无论怎么离开都会走退出路径" },
+          { "name": "抑制白名单", "def": "只对指定异常类型返回真值的写法，避免把所有故障一并吞掉" }
+        ]
+      },
+      "principle": {
+        "body": "with 的执行分四步。先求值 with 后面的表达式得到管理器；再调用 __enter__，把返回值绑定给 as 目标；执行块体；最后无论正常结束还是抛异常都调用 __exit__。关键在第二步：as 绑定的是 __enter__ 的结果，不是管理器本身。文件对象既是管理器又把自己交出来，掩盖了这个区别；自定义类忘记 return self，as 就是 None，块体第一行就崩。\n\n异常怎么走由 __exit__ 的返回值决定。正常结束时传入 (None, None, None)，返回值被丢弃；块体抛异常时传入类型、值、回溯，返回值按真假判断——真值表示已处理，异常不再传播；假值表示交回上一层。抑制不要求严格布尔，返回 1 与 True 等价。__exit__ 自身抛出的新异常会替换原异常，原始线索丢失。\n\n为什么用协议替换 try/finally？try 与 finally 分处两地，配对靠人维持；任何一处提前 return 都要重新推理。with 把配对编码进协议，块体怎么离开都必定走退出路径，还能表达要不要抑制——这是 try/finally 无法直接表达的。代价是退出逻辑的正确性完全依赖实现者，误返回真值没有编译期提示。\n\n可验证边界有三条。其一，__enter__ 抛异常时 __exit__ 不被调用，计数器能观察到只加一次。其二，__exit__ 返回真值会吞掉所有异常，包括键盘中断与进程退出信号，除非内部按类型过滤。其三，块体里的 return 会先触发 __exit__(None, None, None)，清理一定执行。",
+        "source": null,
+        "pitfalls": [
+          "__enter__ 忘了 return self，as 拿到 None，块体第一行就 AttributeError，而报错位置离真正的错因很远",
+          "__exit__ 一律返回 True 图省事，键盘中断与真实故障全被吞掉，出问题时现场什么都不剩",
+          "把清理逻辑全写在 __exit__，而资源在 __enter__ 中途就失败了，那条路径根本不走退出",
+          "多个资源用单层 with 包住，以为退出顺序可控，实际依赖进入顺序，重排一行就变成先关连接再关游标"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-02-03-o1",
+          "q": "在 with open(path) as f 这条语句里，名字 f 最终绑定的是哪个对象？",
+          "options": [
+            "with 后面那个表达式求值得到的上下文管理器本身",
+            "一个包含文件句柄与异常信息的二元组",
+            "__enter__ 的返回值，所以自定义类没写 return 时 f 就是 None",
+            "__exit__ 的返回值，用来判断块内是否发生过异常"
+          ],
+          "answer": 2,
+          "explain": "A 混淆了管理器与它交出的资源，文件对象恰好自己又是管理器，把这个区别掩盖了；B 编造了一个并不存在的二元组；D 把 as 与抑制语义接到一起，__exit__ 的返回值只决定异常去留。C 才准确：绑定的是 __enter__ 的返回。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-02-03-o2",
+          "q": "with 块内抛出异常时，__exit__ 收到三个参数并返回一个值。这个返回值真正决定什么？",
+          "options": [
+            "返回真值时异常被抑制，with 之后的语句继续执行；返回假值时异常继续向上传播",
+            "返回值被当作新的异常对象抛出，取代原来的那个异常",
+            "返回值只用于写日志，异常无论如何都会继续向上传播",
+            "返回真值时原异常被重新包装成一个 RuntimeError 再抛出"
+          ],
+          "answer": 0,
+          "explain": "B 把抑制信号当成异常替换，真正会替换原异常的是 __exit__ 自身抛出新异常；C 彻底否定了抑制机制，那 with 就无法表达可选容错；D 编造了一个包装规则，协议里没有这一层。A 才是协议定义：返回值真假决定抑制与否。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-02-03-o3",
+          "q": "某个 __exit__ 里写了 return True，作者想的是让异常不要打断流程。这个写法最危险的后果是什么？",
+          "options": [
+            "语法上不允许，__exit__ 里出现 return 会让类定义阶段就报错",
+            "抑制范围仅限当前函数内部，函数一返回异常照常抛出",
+            "抑制是无差别的，连键盘中断与进程退出信号都被吞掉，故障现场不留痕",
+            "__exit__ 返回之后 with 块会被重新执行一次，形成隐式重试"
+          ],
+          "answer": 2,
+          "explain": "A 站不住，方法体里写 return 完全合法，只是语义与预期相反；B 把抑制范围限制在函数内，而异常在 with 这一层就已经消失，外层无从感知；D 编造了重试语义，with 不会重跑块体。C 描述的连带吞掉中断才是最贵的代价。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-02-03-o4",
+          "q": "下面代码三段打印分别是什么？\nclass Guard:\n    def __init__(self):\n        self.log = []\n    def __enter__(self):\n        self.log.append('enter')\n        return 'res'\n    def __exit__(self, exc_type, exc, tb):\n        self.log.append(type(exc).__name__ if exc else 'clean')\n        return exc_type is ValueError\n\ng = Guard()\nwith g as value:\n    print(value)\n    raise ValueError('boom')\nprint(g.log)\nprint('after')",
+          "options": [
+            "res / ['enter', 'ValueError'] / 抛 ValueError 终止",
+            "res / ['enter', 'ValueError'] / after",
+            "res / ['enter', 'clean'] / after",
+            "res / ['enter'] / after"
+          ],
+          "answer": 1,
+          "explain": "A 忽略了 __exit__ 返回真值带来的抑制效果；C 把异常路径当成正常路径，exc 非空时记录的是异常类型名而不是 clean；D 漏掉 __exit__ 内部也往列表里写过一次。B 才是逐行执行的结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-02-03-o5",
+          "q": "需要在一个函数里同时持有一个数据库连接和由它派生的游标，且游标必须先于连接关闭。哪种写法最合适？",
+          "options": [
+            "用 try/finally 手工配对，先关连接再关游标，顺序由人保证",
+            "用单个 with 同时包住两者，退出顺序交给解释器自行决定",
+            "用 ExitStack 按需进入，但不在退出时指定任何顺序",
+            "把两者写成嵌套 with，先进入连接再进入游标，退出时自动逆序关闭"
+          ],
+          "answer": 3,
+          "explain": "A 依赖人记住顺序，一旦有人重排两行 finally 就变成先关连接再关游标；B 与 C 都丢掉了顺序保证，单层 with 无法表达谁先关；C 的按需进入也没有解决逆序这一层。D 靠嵌套把进入顺序记录下来，退出按栈逆序执行。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-02-03-s1",
+          "task": "实现 Timer 上下文管理器，记录块内耗时并把异常类型一并带出；再实现 suppress_if 管理器，只在异常类型命中白名单时抑制，其余照常抛出，并用断言覆盖正常、抑制、透传三条路径。",
+          "scaffold": "import time\n\n\nclass Timer:\n    def __init__(self, name):\n        self.name = name\n        self.elapsed = 0.0\n        self.error_type = None\n\n    def __enter__(self):\n        pass\n\n    def __exit__(self, exc_type, exc, tb):\n        pass\n\n\nclass suppress_if:\n    def __init__(self, *exc_types):\n        pass\n\n    def __enter__(self):\n        pass\n\n    def __exit__(self, exc_type, exc, tb):\n        pass\n\n\nif __name__ == '__main__':\n    with Timer('demo') as t:\n        pass\n    print(t.elapsed)",
+          "solution": "import time\n\n\nclass Timer:\n    \"\"\"记录块内耗时，并把异常类型一并带出。\"\"\"\n\n    def __init__(self, name):\n        self.name = name\n        self.elapsed = 0.0\n        self.error_type = None\n        self._start = 0.0\n\n    def __enter__(self):\n        self._start = time.perf_counter()\n        return self\n\n    def __exit__(self, exc_type, exc, tb):\n        self.elapsed = time.perf_counter() - self._start\n        self.error_type = exc_type.__name__ if exc_type else None\n        return False\n\n    def __repr__(self):\n        return f'Timer({self.name!r}, {self.elapsed:.4f}s)'\n\n\nclass suppress_if:\n    \"\"\"只抑制白名单内的异常类型，其它异常照常向上抛。\"\"\"\n\n    def __init__(self, *exc_types):\n        self._exc_types = exc_types\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, exc_type, exc, tb):\n        if exc_type is None:\n            return False\n        return issubclass(exc_type, self._exc_types)\n\n\ndef main():\n    with Timer('ok') as timer:\n        time.sleep(0.01)\n    assert timer.elapsed > 0\n    assert timer.error_type is None\n\n    state = {}\n    with suppress_if(ValueError) as manager:\n        state['entered'] = manager is not None\n        state['after'] = True\n        raise ValueError('预期被抑制')\n    assert state['entered'] is True\n    assert state['after'] is True, '白名单内的异常应被抑制'\n\n    try:\n        with suppress_if(ValueError):\n            raise KeyError('漏网')\n    except KeyError:\n        pass\n    else:\n        raise AssertionError('白名单外的异常必须继续传播')\n\n    try:\n        with Timer('boom') as boom:\n            raise RuntimeError('x')\n    except RuntimeError:\n        pass\n    assert boom.error_type == 'RuntimeError'\n    assert boom.elapsed > 0\n\n    seen = []\n\n    class Probe:\n        def __enter__(self):\n            seen.append('enter')\n            raise RuntimeError('进入即失败')\n\n        def __exit__(self, exc_type, exc, tb):\n            seen.append('exit')\n            return False\n\n    try:\n        with Probe():\n            seen.append('body')\n    except RuntimeError:\n        pass\n    assert seen == ['enter'], '__enter__ 抛异常时 __exit__ 不应被调用'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "Timer 在块内抛异常时是否仍然记录了耗时与异常类型",
+            "suppress_if 是否只抑制白名单类型，白名单外的异常确实抛到了外层",
+            "能否用计数器证明 __enter__ 失败时 __exit__ 没有被调用",
+            "是否理解了返回 False 与返回 None 在抑制语义上等价"
+          ],
+          "hints": [
+            "把 __exit__ 的三个参数当成判定依据：类型为 None 说明块体正常结束",
+            "白名单判断用 issubclass，这样传入父类异常也能匹配子类实例"
+          ]
+        }
+      ]
+    },
+    "04-02-04": {
+      "concept": {
+        "oneLine": "把中缀符号翻译成方法调用，让自定义类型借用内置类型的语法习惯",
+        "points": [
+          "a + b 先找左操作数类型的 __add__，返回 NotImplemented 才轮到右操作数的 __radd__，都没有则抛 TypeError",
+          "__len__ 必须返回非负整数，返回负数抛 ValueError；没有 __bool__ 时真值判断会回退到 __len__",
+          "__getitem__ 要同时处理整数与切片，越界必须抛 IndexError，否则旧式序列协议的遍历会当场中断",
+          "返回 NotImplemented 是让路给解释器继续尝试，抛 NotImplementedError 是把退路直接掐断，两者语义相反"
+        ],
+        "terms": [
+          { "name": "运算符协议", "def": "把 + - * [] len 等语法映射到类型上固定名字的方法调用" },
+          { "name": "反射方法", "def": "形如 __radd__ 的右操作数版本，在左侧返回 NotImplemented 时被尝试" },
+          { "name": "NotImplemented", "def": "表示本类型不处理该运算的单例哨兵，交回解释器继续寻找实现" },
+          { "name": "序列协议", "def": "由 __len__ 与 __getitem__ 组成的下标访问能力，切片与负索引由实现者负责" }
+        ]
+      },
+      "principle": {
+        "body": "运算符重载是一张固定映射表。a + b 变成 type(a).__add__(a, b)；若返回 NotImplemented 哨兵，解释器改试 type(b).__radd__(b, a)；两边都无可用实现才抛 TypeError。Python 3 多一条优先规则：右操作数类型是左操作数类型的子类且覆盖了反射方法时，反射方法先被调用，因此子类能覆盖父类的运算语义。\n\n容易混淆的是两个相近名字。NotImplemented 是单例对象，作用是让路；NotImplementedError 是异常，抛出去就中断，等于把反射回退堵死。返回 None 同样致命：解释器认为运算成功、结果就是 None，随后在使用处才炸。\n\n下标另有一套约定。__len__ 必须返回非负整数：负数抛 ValueError，其它类型抛 TypeError。__getitem__ 收到的不只是整数，切片进来时是 slice 对象，实现者要自己决定返回什么——朴素做法把 slice 原样转给内部序列，切片就返回 list；讲究做法识别 slice 分支并包装回同类对象。越界必须抛 IndexError，因为旧式序列协议的遍历靠它判断结尾，换成 KeyError 会让 for 第一轮就崩。\n\n设计动因是语法层可组合性：支持 + 就能进 sum、进排序；代价是符号含义被实现者重新定义，读代码不能只看符号还要看类型。失效边界可验证：__iadd__ 返回 None 会让 x += y 把名字绑成 None；返回 NotImplemented 且无反射实现时，TypeError 的措辞会列出双方类型。",
+        "source": null,
+        "pitfalls": [
+          "在 __add__ 里抛 NotImplementedError 而不是返回 NotImplemented，跨类型运算全变成硬错误，反射回退彻底失效",
+          "__getitem__ 只处理整数，切片进来时原样转给内部容器，结果返回了 list，调用方以为拿到同类型对象",
+          "越界时抛 KeyError 或返回 None，旧式序列协议的遍历收不到终止信号，for 在第一轮就中断",
+          "__iadd__ 忘了 return self，x += y 之后名字被绑成 None，后续所有操作在 None 上炸"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-02-04-o1",
+          "q": "__add__ 里应该返回 NotImplemented 还是抛 NotImplementedError，两者的区别是什么？",
+          "options": [
+            "返回 NotImplemented 让解释器去尝试右操作数的反射方法，抛异常则把这条退路直接掐断",
+            "两者等价，只是返回哨兵比抛异常少创建一个对象",
+            "NotImplemented 是布尔假值，返回它就相当于告诉解释器运算失败",
+            "NotImplementedError 用于抽象方法，运算符路径也必须抛它才会触发回退"
+          ],
+          "answer": 0,
+          "explain": "B 把让路的哨兵与报错的异常当成同一件事，前者是控制流信号，后者立刻中断；C 把它当布尔值用，条件判断里的真假与运算符回退无关；D 混淆了抽象方法约定与运算符回退规则。A 才说清了两者分工。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-02-04-o2",
+          "q": "执行 1 + MyInt(2)，其中 MyInt 继承 int 并覆盖了 __radd__。实际调用顺序是什么？",
+          "options": [
+            "先调 int.__add__，失败后才轮到 MyInt.__radd__",
+            "两者都不调，左操作数是内置类型时运算符不会跨类型回退",
+            "先调 MyInt.__radd__，因为右操作数类型是左操作数类型的子类且覆盖了反射方法",
+            "调 MyInt.__add__，因为右操作数在运算中总被优先处理"
+          ],
+          "answer": 2,
+          "explain": "A 用先左后右失败再退来描述普通情况，忽略了子类覆盖反射方法时的优先规则；B 否认了跨类型回退，而那正是 __radd__ 存在的理由；D 把反射方法写成 __add__，方向错位。C 描述的才是子类优先这条规则。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-02-04-o3",
+          "q": "自定义容器实现了 __len__ 与 __getitem__，但越界时抛的是 KeyError 而不是 IndexError。用 for 遍历它会怎样？",
+          "options": [
+            "正常遍历，for 会把任何异常都当成结束信号处理",
+            "首轮就抛 KeyError，旧式序列协议只认 IndexError 作为终止信号",
+            "遍历能跑完，只是元素顺序会被打乱",
+            "遍历正常，只是 len() 会返回 0"
+          ],
+          "answer": 1,
+          "explain": "A 把 for 的容错想得太宽，它只把 IndexError 与 StopIteration 这类没有更多信号的异常当作结尾；C 与 D 都假设遍历能跑完，而第一轮取值就越界报错。B 才对：旧式协议靠 IndexError 判断结尾，换成 KeyError 就变成真错误。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-02-04-o4",
+          "q": "下面代码的输出是什么？\nclass Bag:\n    def __init__(self, items):\n        self.items = list(items)\n    def __len__(self):\n        return len(self.items)\n    def __getitem__(self, index):\n        return self.items[index]\n    def __add__(self, other):\n        return Bag(self.items + other.items)\n\nb = Bag([1, 2]) + Bag([3])\nprint(len(b), b[0], b[-1], b[1:])",
+          "options": [
+            "3 1 3 一个 Bag 实例",
+            "3 1 2 一个列表",
+            "3 1 3 一个元组",
+            "3 1 3 一个列表"
+          ],
+          "answer": 3,
+          "explain": "A 假设切片会自动包装回 Bag，而 __getitem__ 只是把 slice 原样转给内部 list；B 把负索引算错，list 下标 -1 取最后一个元素也就是 3；C 把切片结果当成元组，list 切片仍是 list。D 与逐行执行一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-02-04-o5",
+          "q": "要让自定义的只读时间序列支持 len、下标、切片、for 遍历与 in 判断，且百万级数据下 in 要够快，最合适的组合是？",
+          "options": [
+            "只实现 __getitem__，其余能力全部由旧式序列协议自动获得",
+            "实现 __len__ 与 __getitem__，切片返回同类型，in 交给默认的迭代扫描",
+            "实现 __len__、__getitem__（切片返回同类型）、__iter__，并为有序数据补上二分查找的 __contains__",
+            "实现 __iter__ 与 __contains__，下标访问用 __getattr__ 转发给内部列表"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都让 in 走默认线性扫描，数据量大时每次判断都要走完整条序列；D 用 __getattr__ 转发下标会绕开切片与越界的显式处理，出错信息也退化成属性错误。C 把三件事分开：序列能力用长度与下标给出，遍历用独立迭代器，in 用二分降复杂度。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-02-04-s1",
+          "task": "实现只读的 TimeSeries 类，支持 len、整数与负下标、越界抛 IndexError、切片返回同类型对象、迭代，以及基于二分的 __contains__；再实现 __add__ 拼接两条序列并拒绝异类相加。",
+          "scaffold": "from bisect import bisect_left\n\n\nclass TimeSeries:\n    def __init__(self, values):\n        self._values = tuple(values)\n\n    def __len__(self):\n        pass\n\n    def __getitem__(self, index):\n        pass\n\n    def __iter__(self):\n        pass\n\n    def __contains__(self, value):\n        pass\n\n    def __add__(self, other):\n        pass\n\n\nif __name__ == '__main__':\n    print(len(TimeSeries([1, 2, 3])))",
+          "solution": "from bisect import bisect_left\n\n\nclass TimeSeries:\n    \"\"\"只读数值序列：构造时按值排序，因此成员判断可用二分。\"\"\"\n\n    def __init__(self, values):\n        self._values = tuple(sorted(values))\n\n    def __len__(self):\n        return len(self._values)\n\n    def __getitem__(self, index):\n        if isinstance(index, slice):\n            return TimeSeries(self._values[index])\n        try:\n            return self._values[index]\n        except IndexError as exc:\n            raise IndexError(f'下标 {index} 越界，长度为 {len(self)}') from exc\n\n    def __iter__(self):\n        return iter(self._values)\n\n    def __contains__(self, value):\n        position = bisect_left(self._values, value)\n        return position < len(self._values) and self._values[position] == value\n\n    def __add__(self, other):\n        if not isinstance(other, TimeSeries):\n            return NotImplemented\n        return TimeSeries(self._values + other._values)\n\n    def __repr__(self):\n        return f'TimeSeries({list(self._values)!r})'\n\n\ndef main():\n    series = TimeSeries([4, 1, 3])\n    assert len(series) == 3\n    assert list(series) == [1, 3, 4], '构造时应按值排好序'\n    assert series[0] == 1 and series[-1] == 4\n\n    part = series[1:]\n    assert isinstance(part, TimeSeries), '切片应返回同类型对象'\n    assert list(part) == [3, 4]\n\n    try:\n        series[9]\n    except IndexError as exc:\n        assert '越界' in str(exc)\n    else:\n        raise AssertionError('越界必须抛 IndexError')\n\n    assert 3 in series\n    assert 2 not in series\n    assert 99 not in series\n\n    joined = series + TimeSeries([5, 2])\n    assert isinstance(joined, TimeSeries)\n    assert list(joined) == [1, 2, 3, 4, 5]\n\n    try:\n        series + [1]\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('异类相加必须抛 TypeError')\n\n    empty = TimeSeries([])\n    assert len(empty) == 0 and 1 not in empty\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "切片是否返回 TimeSeries 而不是裸 list，且内容与下标一致",
+            "越界是否抛 IndexError 并带上可读信息，而不是让底层异常直接冒出来",
+            "in 是否真的走二分，而不是退化成从头遍历",
+            "异类相加是否因返回 NotImplemented 而得到 TypeError"
+          ],
+          "hints": [
+            "先判断 index 是不是 slice，两条分支分开处理，别指望内部容器替你包装",
+            "二分要求序列有序，所以排序应该发生在构造阶段，而不是在 __contains__ 里临时排"
+          ]
+        }
+      ]
+    },
+    "04-02-05": {
+      "concept": {
+        "oneLine": "成员判断先问容器自己的专用方法，问不到才退化成从头扫一遍",
+        "points": [
+          "x in obj 的查找顺序是 __contains__ 优先，其次 __iter__ 逐个比较，最后才是旧式下标协议",
+          "__contains__ 的返回值按真假判定，所以返回 None 或 0 会导致永远判不在，属于静默错误",
+          "字符串的 in 是子串匹配而不是元素匹配，'ab' in 'abc' 为真但 'ab' 不是其中的元素",
+          "缺少 __contains__ 时，in 会真的消费迭代器，对一次性对象判断成员会顺带吃掉前面的元素"
+        ],
+        "terms": [
+          { "name": "__contains__", "def": "专用于成员判断的协议方法，接收待查值并返回真假结果" },
+          { "name": "协议退化", "def": "专用方法缺失时改用迭代或下标逐个比较，复杂度从常数升到线性" },
+          { "name": "子串匹配", "def": "字符串成员判断的语义，检查一段连续字符是否出现在目标串中" },
+          { "name": "短路", "def": "一旦命中就停止继续比较，因此 in 在命中位置靠前时更快" }
+        ]
+      },
+      "principle": {
+        "body": "成员判断的价值在于容器可能知道更快的答案。set 靠哈希定位，有序序列靠二分，dict 查键是常数级；迭代退化只能从头比，命中越靠后越慢，未命中必然走完全部。协议顺序正为此服务：先看类型上有没有 __contains__，有就调用并把返回值真假当结论；没有才退到迭代，逐个用相等比较；连迭代都没有，最后才用旧式下标协议从 0 递增取值。\n\n两个细节容易漏。第一，返回值按真假判定，不要求严格布尔：返回 None、0、空容器都算假，in 永远给否；返回非空对象算真。这种错误不报异常，只让判断整体反向。第二，迭代路径会真的消耗迭代器：对生成器做 in 判断，命中之前的元素全被取走，之后再想完整遍历就少了一段。\n\n设计上为什么专用方法优先？因为能不能更快只有实现者知道。语言无法推断你的结构是否有序、是否建了索引，把这个判断交出去就把优化权下放给类型作者，同时保证没写这个方法时语义仍正确——退化成线性扫描只是慢，不会错。\n\n边界可验证。加了 __contains__ 后 in 不再触发 __iter__，计数器能观察到次数为 0。字符串的成员判断是子串匹配，当成字符序列推理会得出错结论。dict 的 in 查键不查值。缺 __contains__ 时 in 与 any(x == item for item in obj) 等价，包括消费一次性迭代器这个副作用。工程判断很简单：容器一大就把 __contains__ 补上。",
+        "source": null,
+        "pitfalls": [
+          "容器只实现 __iter__ 就在百万级数据上频繁用 in，每次判断都变成全量线性扫描，接口延迟随数据量线性上涨",
+          "__contains__ 忘了写 return，函数隐式返回 None 被判为假，成员判断恒为不在，业务逻辑整体反向而毫无异常",
+          "对一次性迭代器用 in 判断某个值是否存在，判断过程吃掉了前面的元素，后续遍历少了开头一段",
+          "把字符串当字符序列推理 in 的结果，忽略了它实现的是子串匹配，边界判断写错"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-02-05-o1",
+          "q": "对字符串执行 'ab' in 'xaby'，与把字符串当元素序列逐个比较，两者结果有何不同？",
+          "options": [
+            "两者都按元素比较，'ab' 不是单个字符，所以结果都是 False",
+            "字符串的 in 也走迭代，逐个字符与 'ab' 比，返回 True 只是巧合",
+            "字符串的 in 是子串匹配，返回 True；若按元素序列比较则是 False",
+            "字符串的 in 会把 'ab' 拆成字符，只要有一个字符匹配就返回 True"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都把字符串的成员判断当成逐元素比较，而它实现的是子串查找；D 编造了拆开任一字符命中的规则，那会让 'zab' in 'xaby' 也成立。C 才说清了子串匹配与元素匹配的差别。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-02-05-o2",
+          "q": "执行 x in obj 时，解释器按什么顺序决定用哪种方式判断成员关系？",
+          "options": [
+            "先找 __contains__，没有才退到 __iter__ 逐个比较，再没有才用旧式下标协议",
+            "总是先迭代一遍所有元素，把结果缓存起来再决定返回什么",
+            "先比较 len() 是否大于 0，再拿 == 与第一个元素比一次",
+            "优先调用 __getitem__，因为它能按索引直接定位到目标"
+          ],
+          "answer": 0,
+          "explain": "B 把惰性协议当成会预取缓存的实现，in 不会为一次判断遍历全部再缓存；C 只用首元素比较，连基本的成员语义都不成立；D 把下标协议放到最前，实际它只是最后的兜底。A 才是完整的查找链。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-02-05-o3",
+          "q": "一个保存百万条记录的容器只实现了 __iter__，代码里频繁用 in 判断成员是否存在。问题出在哪？",
+          "options": [
+            "语法上不允许，定义了 __iter__ 就必须同时定义 __contains__",
+            "in 会抛 TypeError，因为没有可用的成员判断方法",
+            "in 只比较第一个元素，命中率偏低导致结果不可靠",
+            "每次 in 都退化成线性迭代，百万级数据上单次判断就是百万次比较"
+          ],
+          "answer": 3,
+          "explain": "A 站不住，__contains__ 完全可选，缺了只是退化而不会报错；B 把退化当成失败，迭代路径能让语句跑通；C 把线性扫描说成只看首元素，低估了代价。D 描述的是真实后果：缺专用方法就失去用索引结构加速的机会。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-02-05-o4",
+          "q": "下面代码两段打印分别是什么？\nclass WithContains:\n    def __init__(self, data):\n        self.data = data\n        self.calls = 0\n    def __iter__(self):\n        self.calls += 1\n        return iter(self.data)\n    def __contains__(self, value):\n        return value in self.data\n\n\nclass IterOnly:\n    def __init__(self, data):\n        self.data = data\n        self.calls = 0\n    def __iter__(self):\n        self.calls += 1\n        return iter(self.data)\n\na = WithContains([1, 2, 3])\nb = IterOnly([1, 2, 3])\nprint(2 in a, a.calls)\nprint(2 in b, b.calls)",
+          "options": [
+            "True 1 与 True 1，两条路径都会走 __iter__",
+            "True 0 与 True 1，有 __contains__ 时不经过迭代",
+            "True 0 与 True 0，解释器会自动为 IterOnly 合成 __contains__",
+            "True 0 与 False 1，缺 __contains__ 时 in 恒为假"
+          ],
+          "answer": 1,
+          "explain": "A 以为 in 一定要经过迭代，忽略了 __contains__ 的优先权；C 编造了自动合成，缺方法时走的是迭代而不是补一个实现；D 把没有专用方法当成判假，实际迭代路径仍给出正确答案。B 与打点计数一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-02-05-o5",
+          "q": "一个有序的只读数值容器要在百万级数据上支持高频 in 判断，同时保留 for 遍历与下标访问。最合适的做法是？",
+          "options": [
+            "实现 __contains__ 用二分查找，并保留 __iter__ 与 __getitem__ 供遍历和索引使用",
+            "只实现 __iter__，让 in 走迭代，代码更少也更统一",
+            "只实现 __getitem__，靠旧式序列协议同时满足 in 与遍历",
+            "实现 __contains__ 但内部仍遍历全部元素，保持与其它路径一致的语义"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 都把成员判断交给线性扫描，百万级数据上每次判断都要走完整条序列；D 虽然加了方法外壳，内部仍是全遍历，复杂度没有任何改善。A 才用上有序这个前提，把判断降到对数级。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-02-05-s1",
+          "task": "实现 RecordSet 容器：内部用集合维护成员以支持常数级 in，同时按插入顺序支持遍历与下标；再用迭代计数器验证 in 不会触发 __iter__，并覆盖重复添加与越界两条边界。",
+          "scaffold": "class RecordSet:\n    def __init__(self, records=()):\n        self._order = []\n        self._index = set()\n        self.iter_count = 0\n\n    def add(self, record):\n        pass\n\n    def __contains__(self, record):\n        pass\n\n    def __iter__(self):\n        pass\n\n    def __len__(self):\n        pass\n\n    def __getitem__(self, index):\n        pass\n\n\nif __name__ == '__main__':\n    print(len(RecordSet(['a', 'b'])))",
+          "solution": "class RecordSet:\n    \"\"\"按插入顺序保存不重复记录；in 走集合，不做线性扫描。\"\"\"\n\n    def __init__(self, records=()):\n        self._order = []\n        self._index = set()\n        self.iter_count = 0\n        for record in records:\n            self.add(record)\n\n    def add(self, record):\n        if record in self._index:\n            return False\n        self._index.add(record)\n        self._order.append(record)\n        return True\n\n    def __contains__(self, record):\n        return record in self._index\n\n    def __iter__(self):\n        self.iter_count += 1\n        return iter(self._order)\n\n    def __len__(self):\n        return len(self._order)\n\n    def __getitem__(self, index):\n        return self._order[index]\n\n    def __repr__(self):\n        return f'RecordSet({self._order!r})'\n\n\ndef main():\n    records = RecordSet(['a', 'b', 'a', 'c'])\n    assert len(records) == 3, '重复记录只保留一份'\n    assert list(records) == ['a', 'b', 'c'], '遍历保持插入顺序'\n\n    records.iter_count = 0\n    assert 'b' in records\n    assert records.iter_count == 0, 'in 不应触发 __iter__'\n    assert 'z' not in records\n    assert records.iter_count == 0\n\n    assert records[0] == 'a' and records[-1] == 'c'\n\n    try:\n        records[9]\n    except IndexError:\n        pass\n    else:\n        raise AssertionError('越界必须抛 IndexError')\n\n    assert records.add('d') is True\n    assert records.add('d') is False\n    assert list(records) == ['a', 'b', 'c', 'd']\n\n    joined = RecordSet(list(records) + ['e'])\n    assert 'e' in joined and len(joined) == 5\n    assert 'a' in joined and 'zz' not in joined\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 iter_count 证明 in 走的是 __contains__ 而不是迭代",
+            "重复添加是否返回 False 且不改变顺序与长度",
+            "下标访问是否保持插入顺序，负索引与越界行为是否符合预期",
+            "能否说清为什么 membership 与遍历要分开处理"
+          ],
+          "hints": [
+            "把顺序列表与成员集合当成两个索引结构，写入时同步维护，读时各取所需",
+            "验证优先顺序的办法是打点：在 __iter__ 里计数，再执行一次 in"
+          ]
+        }
+      ]
+    },
+    "04-02-06": {
+      "concept": {
+        "oneLine": "实例挂上调用槽位就能像函数那样被调用，状态从此有地方存",
+        "points": [
+          "obj(...) 会调用类型上的 __call__，特殊方法查找绕过实例字典，所以在实例上临时赋值不生效",
+          "callable() 检查的是类型有没有调用槽位，判的是能否被调用而不是它是不是函数",
+          "与闭包相比，__call__ 把状态放成显式属性，可检查、可继承、可序列化，代价是多一个类",
+          "lambda 没有可导入的限定名，跨进程传递时序列化失败，用类实例能绕开这个限制"
+        ],
+        "terms": [
+          { "name": "__call__", "def": "类型上的调用协议方法，让实例支持 obj(...) 语法并携带自身状态" },
+          { "name": "可调用对象", "def": "类型实现了调用槽位的实例，函数、类、方法以及这类实例都算" },
+          { "name": "特殊方法查找", "def": "解释器在类型而非实例上查找双下划线方法，因此实例属性无法覆盖" },
+          { "name": "可序列化状态", "def": "状态是普通属性且类可被导入时，才能被序列化后跨进程搬运" }
+        ]
+      },
+      "principle": {
+        "body": "函数在 Python 里不是语法结构，而是协议。调用表达式 obj(...) 的实质是取 type(obj) 上的调用槽位并执行它，函数只是恰好实现了这个槽位的最常见类型。所以任何类只要定义 __call__，实例就能出现在回调位置、能被 map 消费、能当排序 key。\n\n一条容易踩的规则：特殊方法在类型上查找，不经过实例字典。给实例写 obj.__call__ = 某个函数，再执行 obj()，走的仍是类上那个方法。这保证协议行为一致，也解释了为什么不能在运行时给单个对象换掉协议方法——要让某个实例行为不同，应该在状态上区分。\n\n与闭包相比，差别在状态放哪里。闭包把变量装在单元格里，外部看不见也改不了，调试时只能看到一串单元格；类实例把状态放成属性，能在日志里打印、能断言、能被继承、能随对象一起序列化。代价是多写一个类。闭包胜在轻量：一次性逻辑、不打算复用状态时，写 lambda 比造类短。\n\n序列化是最硬的边界。lambda 的限定名带着尖括号，序列化时按名字回查模块属性必然失败，跨进程传递回调直接报错；类实例只要定义在模块顶层、状态字段可序列化，就能整体搬过去。可验证结论：定义 __call__ 后 callable(实例) 为 True；实例上赋 __call__ 不影响 obj() 行为；类实例序列化再反序列化，累计状态完整保留。",
+        "source": null,
+        "pitfalls": [
+          "想给单个实例换掉调用行为，直接在实例上赋 __call__，结果完全不生效，排查半天才发现查找走的是类型",
+          "用 lambda 保存累积状态，之后要把回调交给多进程或写进缓存，序列化阶段直接失败",
+          "在 __call__ 内部调用 self(...) 想复用逻辑，触发无限递归，栈溢出时错误信息毫无指向性",
+          "把有状态的可调用对象当无状态函数到处共享，多个调用方互相污染计数，结果随调用顺序变化"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-02-06-o1",
+          "q": "一个类实现了 __call__，它的实例与普通函数最本质的差别是什么？",
+          "options": [
+            "实例不能接收关键字参数，只有函数支持按名传参",
+            "实例把调用所需的状态存在自己身上，可被检查、继承与序列化",
+            "实例的调用不创建新的栈帧，因此完全没有调用开销",
+            "实例只能被调用一次，之后会自动失效并拒绝再次调用"
+          ],
+          "answer": 1,
+          "explain": "A 说错了，__call__ 的签名与普通函数一样支持关键字参数；C 声称不建栈帧，任何调用都要建帧，省下的只是语法层一点开销；D 编造了失效机制，可调用对象可以反复调用。B 才是关键：状态从隐式单元格变成显式属性。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-02-06-o2",
+          "q": "给一个实例动态赋值 obj.__call__ = 某个函数，然后执行 obj()，会发生什么？",
+          "options": [
+            "返回新函数的结果，实例属性优先于类方法",
+            "抛 AttributeError，实例不允许赋值 __call__ 这个名字",
+            "抛 RecursionError，因为调用被重定向回对象自身",
+            "仍然调用类上定义的 __call__，实例上那份被忽略"
+          ],
+          "answer": 3,
+          "explain": "A 把普通属性查找规则套到特殊方法上，而特殊方法绕过实例字典直接在类型上找；B 想多了，赋值本身合法只是不生效；C 把不生效误解成递归。D 才对，这也解释了为什么不能在实例上临时换掉协议方法。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-02-06-o3",
+          "q": "用 lambda 的闭包累积计数，之后要把这个回调交给多进程任务队列。会遇到什么问题？",
+          "options": [
+            "lambda 无法携带状态，计数永远是 0",
+            "闭包里的变量在每次调用时都会被重置成初值",
+            "lambda 无法被序列化，跨进程传递时直接抛序列化错误",
+            "多进程框架会自动把 lambda 改写成普通函数"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都低估了闭包，它确实能跨调用保留状态，问题不在状态而在传递；D 编造了自动改写，序列化层不会做这种翻译。C 才是真实障碍：lambda 没有可导入的限定名，序列化时按名字查不到它，换成模块顶层的类实例即可。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-02-06-o4",
+          "q": "下面代码两段打印分别是什么？\nclass Counter:\n    def __init__(self):\n        self.calls = 0\n    def __call__(self, step=1):\n        self.calls += step\n        return self.calls\n\nc = Counter()\nfirst = c()\nsecond = c(2)\nc.calls = 100\nthird = c()\nprint(first, second, third)\nprint(c.calls)",
+          "options": [
+            "1 3 101 然后 101",
+            "1 3 3 然后 3",
+            "1 3 3 然后 100",
+            "1 2 101 然后 101"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 都把计数当成只由调用次数决定，忽略了它就是一个普通实例属性，外部可以直接改写；D 算错第二次调用，step 为 2 让计数从 1 跳到 3。A 才对：状态存在属性上，改了就影响下一次调用。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-02-06-o5",
+          "q": "需要一个能被多个进程共享调用的回调，回调要保留上次处理到的位置，并且能在日志里看到当前状态。最合适的方案是？",
+          "options": [
+            "用 lambda 捕获一个列表当累加器，写起来最短",
+            "用 partial 固化起始位置，逻辑写在调用处",
+            "用全局变量保存位置，函数只负责计算",
+            "用模块顶层的类实现 __call__，把位置存成实例属性"
+          ],
+          "answer": 3,
+          "explain": "A 的 lambda 没有可导入的限定名，跨进程传递时序列化失败；B 的 partial 只能固化参数，无法承载跨调用的可变状态；C 用全局变量在子进程里各有一份副本，看着共享实际互不可见。D 才对：属性可读可查，类可被导入，序列化时状态一起走。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-02-06-s1",
+          "task": "实现可调用对象 Accumulator，调用时累加数值并记录次数，另提供 reset；用序列化往返验证状态被完整保留，再用断言证明 lambda 在序列化这一关上失败。",
+          "scaffold": "import pickle\n\n\nclass Accumulator:\n    def __init__(self, start=0):\n        self.total = start\n        self.calls = 0\n\n    def __call__(self, value):\n        pass\n\n    def reset(self):\n        pass\n\n\ndef roundtrip(obj):\n    pass\n\n\nif __name__ == '__main__':\n    acc = Accumulator(10)\n    print(acc(5))",
+          "solution": "import pickle\n\n\nclass Accumulator:\n    \"\"\"带状态的可调用对象：状态在实例上，因此可被检查与序列化。\"\"\"\n\n    def __init__(self, start=0):\n        self.total = start\n        self.calls = 0\n\n    def __call__(self, value):\n        self.total += value\n        self.calls += 1\n        return self.total\n\n    def reset(self):\n        self.total = 0\n        self.calls = 0\n\n    def __repr__(self):\n        return f'Accumulator(total={self.total}, calls={self.calls})'\n\n\ndef roundtrip(obj):\n    \"\"\"序列化再反序列化，验证状态是否被完整带过去。\"\"\"\n    return pickle.loads(pickle.dumps(obj))\n\n\ndef main():\n    acc = Accumulator(10)\n    assert acc(5) == 15\n    assert acc(5) == 20\n    assert acc.calls == 2\n\n    restored = roundtrip(acc)\n    assert restored.total == 20 and restored.calls == 2\n    assert restored(1) == 21, '反序列化后状态应继续累积'\n    assert acc.total == 20, '原对象不受反序列化副本影响'\n\n    acc.reset()\n    assert acc.total == 0 and acc.calls == 0\n    assert acc(3) == 3\n\n    try:\n        pickle.dumps(lambda value: value)\n    except (pickle.PicklingError, AttributeError):\n        pass\n    else:\n        raise AssertionError('lambda 不应能通过序列化')\n\n    callables = [Accumulator(), roundtrip(Accumulator(1))]\n    assert all(callable(item) for item in callables)\n    assert sorted(roundtrip(item).total for item in callables) == [0, 1]\n    assert callable(Accumulator), '类本身也是可调用的'\n\n    swapped = Accumulator()\n    swapped.__call__ = lambda value: 999\n    assert swapped(1) == 1, '实例上的赋值不会改变调用协议'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "序列化往返后 total 与 calls 是否与原来一致，且副本可继续累积",
+            "reset 是否把两个状态同时清零，而不是只清一个",
+            "能否解释实例上赋 __call__ 为何不生效，并用断言固定这个结论",
+            "lambda 序列化失败是否被捕获，而不是让异常冒到外面中断脚本"
+          ],
+          "hints": [
+            "先想清楚状态该放哪：要能被外部读到、能跨进程搬运，就只能放成实例属性",
+            "验证协议查找规则最省事的办法，就是在实例上赋值后立刻调用一次看结果"
+          ]
+        }
+      ]
+    }
+  }
+}

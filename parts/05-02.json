@@ -1,0 +1,689 @@
+{
+  "topicId": "05-02",
+  "leaves": {
+    "05-02-01": {
+      "concept": {
+        "oneLine": "把路径当成对象而不是字符串，拼接用运算符、属性直接查，平台差异由实现吸收",
+        "points": [
+          "Path('a') / 'b' 返回一个新对象，只做词法拼接，既不访问磁盘也不检查目标是否存在",
+          "name、stem、suffix、parent、parts 全是纯计算属性，文件不存在同样能取到值",
+          "字符串不能与 Path 相加，Path 也不能直接 join 字符串，混用要显式转换",
+          "iterdir、glob、rglob 返回生成器，目录再大也不会一次性全部列进内存",
+          "read_text、write_text、open 是带 encoding 参数的便捷封装，默认整文件读写"
+        ],
+        "terms": [
+          { "name": "PurePath", "def": "只负责路径词法运算、不接触文件系统的基类，PosixPath 与 WindowsPath 都从它派生" },
+          { "name": "词法规范化", "def": "只合并多余的点和分隔符、不查询文件系统的整理方式，与 resolve 的实质解析不同" },
+          { "name": "路径分隔符", "def": "平台相关的目录分隔字符，Windows 两种都接受，POSIX 只用正斜杠" },
+          { "name": "相对与绝对", "def": "以根开始的路径为绝对路径，否则按当前工作目录解析成绝对位置" }
+        ]
+      },
+      "principle": {
+        "body": "pathlib 把路径拆成两层。PurePath 只保存驱动器和切开的部件元组，所有运算都在这份元组上做字符串处理；Path 继承它，再加 is_file、stat、open 这些真正触碰文件系统的能力。/ 运算符背后是 __truediv__，它把右侧当成一段路径追加到现有部件之后，用 with_segments 造新对象返回，原对象不变。这一步不需要磁盘，也不检查目标是否存在。\n\n设计动因是消除字符串拼接的平台差异。os.path.join 参数顺序错了不报错而是静默拼错；pathlib 把路径变成可运算的值，配合类型注解就能在接口层声明收 Path 而不是 str。代价是多一层对象开销。\n\n拼接不等于规范化，这是最容易误判的边界。Path('data') / '..' / 'out.txt' 的部件里原样保留两个点，只有 resolve() 才会向文件系统查询并折叠它。也就是说运算符之后的路径在字面上可以指向父目录之外，做安全检查时必须在拼完之后 resolve，再判断结果是否仍落在基准目录之下。\n\nPath('q1.tar.gz').suffix 只取最后一个点号之后的部分，得到 '.gz'，全部后缀要用 suffixes；Path('.bashrc') 的 suffix 是空串，因为开头的点号是隐藏标记而非扩展名分隔符。\n\n可验证的行为：在 Windows 上 Path('A') == Path('a') 为真，POSIX 上为假；跨平台代码拿路径当字典键时，这条差异会改变分组结果。",
+        "source": null,
+        "pitfalls": [
+          "用加号拼路径，反斜杠在普通字符串里会被当成转义起点，路径里凭空多出制表符或换行，报错还指向一个不存在的文件",
+          "以为运算符会顺手折叠两个点，安全检查里直接比较字符串前缀，一路穿越到上级目录也判定通过",
+          "把 Path 当 str 传给只收字符串的老接口，或者对 Path 调 split，得到的是 AttributeError 而不是预期结果",
+          "用 glob('*') 指望列出隐藏文件，POSIX 下点号开头的文件默认不匹配，统计结果少一批"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-02-01-o1",
+          "q": "PurePath 与 Path 在职责上的分界线是什么？",
+          "options": [
+            "PurePath 只做路径词法运算，Path 在其上追加访问文件系统的能力",
+            "PurePath 是抽象基类无法实例化，只有 Path 能创建对象",
+            "PurePath 用于相对路径，Path 只接受绝对路径",
+            "两者完全等价，Path 只是 PurePath 的可读别名"
+          ],
+          "answer": 0,
+          "explain": "B 把抽象与实际搞反了，PurePath 可以直接实例化并参与拼接；C 编了一条不存在的分工，两者都能表示相对与绝对路径；D 忽略了 stat、open 这些方法只存在于 Path。A 才对：分界线就在是否触碰文件系统。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-02-01-o2",
+          "q": "执行 Path('logs') / 'app.log' 时，解释器实际做了什么？",
+          "options": [
+            "调用 os.path.join 拼接字符串，并立刻 stat 目标确认可写",
+            "调 __truediv__ 把右侧作为一段部件追加，用 with_segments 返回新 Path",
+            "原地修改左侧对象的分隔符与部件，并把自身返回给调用方",
+            "先把两侧都 resolve 成绝对路径，再做字符串连接"
+          ],
+          "answer": 1,
+          "explain": "A 把纯词法运算说成了带 IO 的检查，拼接阶段不会访问磁盘；C 错在可变性，Path 运算返回新对象而原对象不变；D 描述的 resolve 是单独一步，拼接本身不做规范化。B 才是实际路径。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-02-01-o3",
+          "q": "有人写 p = Path('data') / '..' / 'out.txt'，随后直接 open(p, 'w')，会发生什么？",
+          "options": [
+            "抛 ValueError，pathlib 在拼接时禁止出现两个点的部件",
+            "等价于 Path('data/out.txt')，斜杠运算符会自动折叠上级引用",
+            "得到 data/../out.txt，但 open 会拒绝含上级引用的路径",
+            "路径字面保留上级引用，实际写入的是 data 父目录下的 out.txt"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都假设存在一层守卫，实际 open 只把路径交给系统调用，不会检查部件；B 把 resolve 的折叠行为错安到了运算符上。D 才对：拼接不折叠，写出去的文件落在 data 的父目录。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-02-01-o4",
+          "q": "下面代码打印什么？\nfrom pathlib import Path\np = Path('reports/2024/q1.tar.gz')\nprint(p.name, p.stem, p.suffix, len(p.suffixes))",
+          "options": [
+            "q1.tar.gz q1 .tar.gz 2",
+            "q1.tar.gz q1.tar .gz 1",
+            "q1.tar.gz q1.tar .gz 2",
+            "q1.tar.gz q1 .gz 3"
+          ],
+          "answer": 2,
+          "explain": "A 与 D 都把 stem 当成去掉全部后缀，实际 stem 只去掉最后一个后缀；B 把 suffixes 的长度算成一，它按每个点号切一段，这里是两段。C 才对：名字完整、stem 为 q1.tar、suffix 为 .gz、后缀共两个。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-02-01-o5",
+          "q": "Web 服务要把用户传来的相对路径拼到上传根目录下，且不允许读到根目录之外的文件。哪种做法可靠？",
+          "options": [
+            "拼完用字符串 startswith 判断前缀是否为上传根目录",
+            "拼完 resolve 成绝对路径，再用 is_relative_to 判断是否落在根目录内",
+            "拼之前检查字符串里有没有连续两个点，有就拒绝",
+            "拼完用 normpath 整理，路径变短就说明发生了穿越"
+          ],
+          "answer": 1,
+          "explain": "A 的前缀比较会被同前缀的兄弟目录骗过；C 太粗，合法文件名里也可能出现两个点，符号链接还能绕过；D 用长度变化推断穿越，没有因果关系。B 才对：先把路径落到真实位置，再比包含关系。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-02-01-s1",
+          "task": "实现 safe_join(base, user_path) 与 top_files(root, n)：前者把用户给的相对路径拼到 base 下并拒绝逃逸，后者按体积列出目录里最大的 n 个文件；用断言覆盖上级目录逃逸、绝对路径重置与正常拼接三种情况。",
+          "scaffold": "from pathlib import Path\n\n\ndef safe_join(base, user_path):\n    # 返回解析后的绝对路径；越界时抛 ValueError\n    pass\n\n\ndef top_files(root, n=3):\n    # 返回 [(相对路径的 posix 形式, 字节数), ...]，按体积降序\n    pass\n\n\ndef main():\n    print(safe_join('data', 'a/b.txt'))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import tempfile\nfrom pathlib import Path\n\n\ndef safe_join(base, user_path):\n    \"\"\"把 user_path 拼到 base 下，解析后必须仍在 base 内部。\"\"\"\n    root = Path(base).resolve()\n    candidate = (root / user_path).resolve()\n    if candidate == root or root in candidate.parents:\n        return candidate\n    raise ValueError(f'path escapes base: {user_path}')\n\n\ndef top_files(root, n=3):\n    \"\"\"按文件体积降序列出最大的 n 个文件。\"\"\"\n    root = Path(root)\n    files = [p for p in root.rglob('*') if p.is_file()]\n    files.sort(key=lambda p: (p.stat().st_size, p.name), reverse=True)\n    return [(p.relative_to(root).as_posix(), p.stat().st_size) for p in files[:n]]\n\n\ndef main():\n    with tempfile.TemporaryDirectory() as tmp:\n        base = Path(tmp) / 'data'\n        (base / 'sub').mkdir(parents=True)\n        (base / 'sub' / 'a.txt').write_text('a' * 10, encoding='utf-8')\n        (base / 'b.txt').write_text('b' * 100, encoding='utf-8')\n        (base / 'skip').mkdir()\n\n        assert safe_join(base, 'sub/a.txt') == base / 'sub' / 'a.txt'\n        assert safe_join(base, 'sub/missing.txt').name == 'missing.txt'\n\n        try:\n            safe_join(base, '../evil.txt')\n        except ValueError:\n            pass\n        else:\n            raise AssertionError('应该拒绝上级目录逃逸')\n\n        outside = (Path(tmp) / 'x.txt').resolve()\n        try:\n            safe_join(base, str(outside))\n        except ValueError:\n            pass\n        else:\n            raise AssertionError('绝对路径会重置拼接，应被拒绝')\n\n        ranking = top_files(base, 1)\n        assert ranking == [('b.txt', 100)], ranking\n        print('ok', ranking)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清运算符只做词法拼接、resolve 才折叠上级引用这条分界",
+            "safe_join 对上级目录逃逸与绝对路径重置是否都抛 ValueError",
+            "top_files 返回的相对路径是否用 posix 形式，排序是否按字节数降序",
+            "是否验证了目标不存在时 resolve 也不会抛错"
+          ],
+          "hints": [
+            "先用 resolve() 把 base 和拼出来的路径都变成真实绝对路径，再判断包含关系",
+            "判断包含用 candidate == root or root in candidate.parents，比字符串前缀可靠",
+            "top_files 可以先 rglob 过滤 is_file，再用 stat().st_size 当排序键"
+          ]
+        }
+      ]
+    },
+    "05-02-02": {
+      "concept": {
+        "oneLine": "模式字母决定截断与读写方向，编码决定字节怎么变成字符，两个参数都该写全",
+        "points": [
+          "r 要求文件已存在，w 打开即截断，a 写到末尾，x 独占创建且目标存在就报错",
+          "b 与 t 互斥：二进制模式返回 bytes 且禁用 encoding，文本模式返回 str 并做编码",
+          "加号只叠加读写权限，不改变四个基础模式的截断与定位语义，r+ 可以边读边改",
+          "文本模式的默认编码取自平台与运行环境，同一份文件换台机器就可能解不开",
+          "文件对象要及时关闭，with 退出时关闭并刷新缓冲，异常路径也不会漏"
+        ],
+        "terms": [
+          { "name": "模式串", "def": "open 的第二个参数，由 r、w、a、x 之一叠加 b 或 t、再加可选加号组成的标志组合" },
+          { "name": "换行翻译", "def": "文本模式下把回车换行折算成单个换行符的读时行为，写时按平台反向转换" },
+          { "name": "errors 处理器", "def": "解码失败时的策略，strict 抛错、replace 塞替换字符、ignore 直接丢字节" },
+          { "name": "编码 cookie", "def": "文本模式 tell 返回的不透明位置标记，只能原样交给 seek 使用" }
+        ]
+      },
+      "principle": {
+        "body": "open 在文本模式下返回三层对象：最里面是操作文件描述符的原始层，中间是按块读写的缓冲层，最上面是负责编码与换行翻译的文本层。写字符串时，文本层先按 encoding 编成字节交给缓冲层，缓冲层攒够一块再交给操作系统；读的时候方向反过来，缓冲层一次从内核取一大块，文本层在块内增量解码。编码不是逐字符转换，而是按块转换，解码器必须处理块边界上被切断的多字节序列。\n\n这种分层解释了文本模式的一条硬限制：seek 不能随便给字节偏移。文本层解码时维护的状态让它无法从任意字节位置重新对齐，所以 tell 返回不透明 cookie，seek 只接受这个 cookie 或零。二进制模式跳过文本层，位置就是真实字节偏移，可以随意 seek。\n\n模式语义有几条容易想当然。w 在打开那一刻就截断文件，哪怕随后一行都不写；两个进程先后用 w 打开同一路径，后开的那次已经把前者的内容清空。a 在 POSIX 上以追加标志打开，每次写都定位到末尾，先 seek 再写也不改变落点。x 用独占创建实现，目标已存在就抛 FileExistsError。\n\n默认编码是最隐蔽的失效点。文本模式不写 encoding 时，编码由 locale 决定，同一份 UTF-8 文件在另一台机器上可能被当成本地编码解释，抛 UnicodeDecodeError，或者更糟，静默产出错字。\n\n可验证结论：用 w 打开后立刻关闭，文件长度变为零；a 模式下 seek(0) 再 write，内容仍追加在末尾；文本模式 tell 得到的数值与字节数不相等。",
+        "source": null,
+        "pitfalls": [
+          "拿 w 模式做读改写，打开瞬间原内容已被清空，再读只拿到空串，原有数据无法恢复",
+          "文本模式不写 encoding，换台机器或换个容器就解码失败，报错位置还指向无关的行",
+          "用追加加读的模式想既读又写，忘了追加时读指针也在末尾，read 立刻返回空字符串",
+          "二进制模式传 encoding，或文本模式写 bytes，都直接抛异常，报错信息却只说类型不对"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-02-02-o1",
+          "q": "r+ 与 w+ 都能读写，它们在打开文件时的差别是什么？",
+          "options": [
+            "r+ 不截断且要求文件存在，w+ 先清空内容再进入读写",
+            "r+ 只能读不能写，w+ 才是真正的读写模式",
+            "r+ 把写操作追加到末尾，w+ 从头覆盖",
+            "两者行为完全相同，只是错误提示文案不同"
+          ],
+          "answer": 0,
+          "explain": "B 把加号的作用看漏了，r+ 本身就可写；C 描述的是 a 系列的追加语义，r+ 的写落点在当前位置；D 忽略了打开瞬间是否截断这个关键差别。A 才对：一个保留原名内容，一个先清零。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-02-02-o2",
+          "q": "文本模式下为什么不能随意 seek 到一个字节偏移？",
+          "options": [
+            "可以随意 seek，文本模式内部就是按字节定位的",
+            "只有 UTF-8 编码可以，其它编码都需要先转码",
+            "文本层解码有状态，tell 返回的是不透明 cookie，seek 只认这种标记",
+            "只要把换行参数设成空串就解除限制"
+          ],
+          "answer": 2,
+          "explain": "A 把文本层当成透明外壳，忽略了编码与换行翻译带来的状态；B 编了一条与编码相关的规则，限制与具体编码无关；D 混淆了换行参数与定位能力。C 才对：cookie 是解码器对齐位置的唯一凭据。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-02-02-o3",
+          "q": "以 a 模式打开文件后先 seek(0) 再 write('xx')，写入位置在哪里？",
+          "options": [
+            "覆盖文件开头的两个字节，因为 seek 已经把位置移过去了",
+            "抛 OSError，追加模式禁止调用 seek",
+            "插在当前位置，后面的内容整体后移两个字节",
+            "仍然追加到文件末尾，seek 不改变追加落点"
+          ],
+          "answer": 3,
+          "explain": "A 用普通读写模式的行为去推追加模式；B 把限制说重了，追加模式允许 seek，只是写不认它；C 描述的是插入语义，普通文件系统不支持在中间插入。D 才对：追加标志让每次写都重新定位到末尾。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-02-02-o4",
+          "q": "下面代码执行后打印什么？\nfrom pathlib import Path\np = Path('demo.txt')\np.write_text('abc', encoding='utf-8')\nwith open(p, 'w', encoding='utf-8') as f:\n    f.write('x')\nprint(p.stat().st_size, repr(p.read_text(encoding='utf-8')))",
+          "options": [
+            "4 'xabc'",
+            "3 'abc'",
+            "1 'x'",
+            "抛 FileExistsError，因为目标已经存在"
+          ],
+          "answer": 2,
+          "explain": "A 把 w 当成追加，实际 w 不保留旧内容；B 假设第二次打开没有生效，但 w 已经截断过；D 混淆了 w 与 x，只有 x 才因目标存在而报错。C 才对：打开即截断，写入一个字符后文件长度为 1。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-02-02-o5",
+          "q": "要给一个可能已存在的日志文件持续追加记录，且不允许清空历史内容，应该用哪种打开方式？",
+          "options": [
+            "以 w 模式打开，每次写入前先读旧内容再一起写回",
+            "以 a 模式打开并显式指定编码与换行参数，只在末尾追加",
+            "以 x 模式打开，靠独占创建保证不与其他写者冲突",
+            "以 r+ 模式打开后手动 seek 到末尾再写"
+          ],
+          "answer": 1,
+          "explain": "A 用 w 打开瞬间就清空，读旧内容的时机已经太晚；C 在文件已存在时直接抛 FileExistsError，无法持续追加；D 依赖手动定位，多进程并发时容易互相覆盖。B 才对，追加由系统保证落点在末尾。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-02-02-s1",
+          "task": "实现 append_line(path, text) 与 tail(path, n)：前者以 UTF-8 追加一行，后者只保留最后 n 行；再用断言验证 w 会清空文件、x 在目标存在时抛 FileExistsError、中文写入读回完全一致。",
+          "scaffold": "from pathlib import Path\n\n\ndef append_line(path, text):\n    # 追加一行，编码固定为 utf-8\n    pass\n\n\ndef tail(path, n=3):\n    # 返回最后 n 行，去掉行尾换行\n    pass\n\n\ndef main():\n    append_line('log.txt', 'hello')\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import tempfile\nfrom collections import deque\nfrom pathlib import Path\n\n\ndef append_line(path, text):\n    \"\"\"以 utf-8 追加一行，不触碰已有内容。\"\"\"\n    with open(path, 'a', encoding='utf-8', newline='') as f:\n        print(text, file=f)\n\n\ndef tail(path, n=3):\n    \"\"\"只保留最后 n 行，内存占用与文件行数无关。\"\"\"\n    with open(path, 'r', encoding='utf-8', newline='') as f:\n        return [line.rstrip('\\r\\n') for line in deque(f, maxlen=n)]\n\n\ndef main():\n    with tempfile.TemporaryDirectory() as tmp:\n        log = Path(tmp) / 'app.log'\n        append_line(log, '第一行')\n        append_line(log, '第二行')\n        append_line(log, '第三行')\n        assert tail(log, 2) == ['第二行', '第三行']\n\n        with open(log, 'w', encoding='utf-8') as f:\n            f.write('x')\n        assert log.read_text(encoding='utf-8') == 'x'\n        assert log.stat().st_size == 1\n\n        try:\n            open(log, 'x', encoding='utf-8')\n        except FileExistsError:\n            pass\n        else:\n            raise AssertionError('x 模式在目标存在时应报错')\n\n        append_line(log, '恢复追加')\n        assert log.read_text(encoding='utf-8').splitlines() == ['x恢复追加']\n        print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 w 打开即截断、a 每次写到末尾这两条语义差别",
+            "append_line 是否固定 encoding 与 newline，避免平台差异",
+            "tail 是否用定长双端队列只保留最后 n 行，而不是读全文件再切片",
+            "x 模式在目标存在时是否真的抛 FileExistsError"
+          ],
+          "hints": [
+            "append_line 用 a 模式，不要用 r+ 再手动 seek 到末尾",
+            "只需最后 n 行时，给双端队列设 maxlen，它会边读边丢头部",
+            "想验证截断语义，写完一个字符后看 st_size 是不是 1"
+          ]
+        }
+      ]
+    },
+    "05-02-03": {
+      "concept": {
+        "oneLine": "同一份数据要过线，选哪种格式取决于对方是谁、数据可不可信",
+        "points": [
+          "json 只表达对象、数组、字符串、数字、布尔与空值，元组变数组、集合与日期要自己转",
+          "csv 是按行按分隔符切分的表格文本，读回来全是字符串，不做任何类型推断",
+          "pickle 记录类的模块路径与还原指令，反序列化会导入模块，等于让数据带上执行权",
+          "json 的 ensure_ascii 默认为真，中文被写成转义序列，文件变大但仍是合法 JSON",
+          "三者都只负责结构，不负责并发与原子性，写入路径仍要靠临时文件加替换"
+        ],
+        "terms": [
+          { "name": "序列化", "def": "把内存里的对象转成可存储或可传输的字节流，反序列化是逆过程" },
+          { "name": "default 钩子", "def": "json 编码的参数，遇到不认识的类型时被调用，返回可序列化的替身" },
+          { "name": "表格方言", "def": "csv 的一组格式约定，涵盖分隔符、引号字符、行终止符与转义规则" },
+          { "name": "白名单还原器", "def": "限制只放行声明过的类，用来收窄 pickle 反序列化可触达的范围" }
+        ]
+      },
+      "principle": {
+        "body": "json 的编码是一次递归下降：dumps 把对象按类型分派到六种 JSON 形态，字典的键必须先转成字符串，整数键与空值键都会变成字符串键；值类型不在这六种之内就抛 TypeError，除非给了 default 钩子。这套映射单向有损：元组编码成数组，解回来是列表，集合与日期根本没有对应形态。设计动因很直接，JSON 要跨语言可用，就不能携带任何 Python 特有语义。\n\ncsv 更薄，它只是按方言切分与引用文本。写入时字段里若出现分隔符、引号或换行，writer 会加引号并转义；读取时 reader 按同一套规则还原，所有字段都是字符串。它没有 schema，也没有类型，列对齐完全依赖两边约定一致。这既是优点，也是失效点：多行字段与错误的分隔符会让列数错位，而错位不会报错，只会静默搬移数据。\n\npickle 走的是另一条路。它不描述数据，而是描述如何重建对象：编码流里记录类的模块名与限定名，以及一串还原指令。加载时解释器按这些指令导入模块、取到类、调用它的还原方法，对象就这样被造出来。这意味着反序列化等于执行对方指定的构造代码，只要控制字节流就能触发任意调用。所以 pickle 只用于自己写自己读的文件，不是风格建议，而是执行模型推出的结论。\n\n最省事的判据是：跨语言或跨信任域用 json，给人看的表格用 csv，进程间传 Python 对象且通道可信才用 pickle。\n\n可验证结论：把元组编码再解码回来，类型已经从元组变成列表；整数键编码后变成字符串键；对一个匿名函数做 pickle 会直接抛 PicklingError。",
+        "source": null,
+        "pitfalls": [
+          "把 pickle 用在接收外部上传或跨服务传参上，反序列化瞬间就执行对方构造的还原指令",
+          "直接编码含日期或集合的对象，抛 TypeError 才发现要准备 default 钩子做转换",
+          "用 utf-8 打开带 BOM 的 json 文件再解析，抛 JSONDecodeError 提示 BOM 未处理",
+          "csv 读回来的数字是字符串，直接参与算术就报 TypeError，或悄悄做成了字符串拼接"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-02-03-o1",
+          "q": "json 与 pickle 在表达能力上的根本差异来自什么？",
+          "options": [
+            "json 是文本所以更慢，pickle 是二进制所以更快，能力相同",
+            "json 只表达六种通用类型，pickle 记录类路径因此绑定 Python 运行时",
+            "pickle 是二进制所以更安全，json 是文本所以容易被篡改",
+            "json 支持全部 Python 类型，pickle 只支持基础类型"
+          ],
+          "answer": 1,
+          "explain": "A 把速度差异当成了能力差异，两者可表达的类型集合根本不同；C 把二进制误当成安全，pickle 反而能触发代码执行；D 说反了，受限制的是 json。B 才对：通用格式必须放弃语言特有类型。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-02-03-o2",
+          "q": "为什么加载不可信的 pickle 数据可能导致代码执行？",
+          "options": [
+            "因为 pickle 文件里内嵌了一段可执行的机器码",
+            "因为 pickle 用 eval 解析字符串形式的表达式",
+            "因为还原对象时会导入记录的模块，并调用还原方法构造实例",
+            "因为 pickle 底层用 marshal 加载字节码并直接运行"
+          ],
+          "answer": 2,
+          "explain": "A 描述的像原生可执行文件，pickle 存的是还原指令而非机器码；B 混淆了 pickle 与 eval，它不走字符串求值；D 把 pickle 与 marshal 的职责搞混了。C 才对：导入加构造这条路径本身就是攻击面。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-02-03-o3",
+          "q": "执行 json.dumps({1: 'a', None: 'b'}) 的结果是什么？",
+          "options": [
+            "抛 TypeError，JSON 对象的键必须是字符串",
+            "原样输出，JSON 允许非字符串的键",
+            "抛 ValueError，空值不能出现在对象里",
+            "正常输出，两个键都被强制转成字符串"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都以为会报错，实际编码器对键做了强制转换；B 忽略了 JSON 规范要求键是字符串，输出里不会是裸的整数键。D 才对：键先转成字符串再编码，空值变成字面的 null 字符串。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-02-03-o4",
+          "q": "下面代码打印什么？\nimport json\ndata = {'tags': ('a', 'b'), 'score': 1}\nback = json.loads(json.dumps(data))\nprint(type(back['tags']).__name__, back['tags'] == ['a', 'b'])",
+          "options": [
+            "tuple True",
+            "list True",
+            "list False",
+            "抛 TypeError，元组无法序列化"
+          ],
+          "answer": 1,
+          "explain": "A 以为类型能原样保留，JSON 没有元组这种形态；C 判断相等时出了问题，元素与顺序都一致所以为真；D 误判了元组的处理方式，它会被当成数组编码。B 才对：解码回来是列表，内容相等。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-02-03-o5",
+          "q": "服务端要把一份含日期与集合的配置发给浏览器里的前端代码消费，应该怎么做？",
+          "options": [
+            "用 json.dumps 配 default 钩子，把日期转成 ISO 字符串、集合转成列表",
+            "用 pickle.dumps 输出二进制，让前端自己找库解析",
+            "用 repr 生成字符串，前端拿到后 eval 还原",
+            "用 str 直接传输，前端按普通文本处理"
+          ],
+          "answer": 0,
+          "explain": "B 行不通，浏览器没有 pickle 解码器，还会暴露内部类路径；C 依赖 eval，既脆弱又有注入风险；D 丢掉全部结构，前端无法还原字段。A 才对：通用格式加显式转换规则，两边都能解。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-02-03-s1",
+          "task": "实现 to_json 与 from_json（支持日期与集合的往返）、write_csv 与 read_csv（正确处理含逗号的字段），以及只放行内置类型的白名单还原器；用断言验证三者的往返与拦截效果。",
+          "scaffold": "import json\nimport pickle\n\n\ndef to_json(data):\n    # 把日期与集合转成可序列化形式\n    pass\n\n\ndef from_json(text):\n    # 把 to_json 的产物还原\n    pass\n\n\ndef main():\n    text = to_json({'when': __import__('datetime').date(2024, 1, 2)})\n    print(text)\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import csv\nimport io\nimport json\nimport pickle\nimport tempfile\nfrom datetime import date, datetime\nfrom pathlib import Path\n\nALLOWED = {\n    ('builtins', name)\n    for name in ('set', 'frozenset', 'list', 'dict', 'tuple',\n                 'int', 'float', 'str', 'bytes', 'bool', 'complex')\n}\n\n\ndef _default(obj):\n    if isinstance(obj, (datetime, date)):\n        return {'__type__': 'date', 'value': obj.isoformat()}\n    if isinstance(obj, (set, frozenset)):\n        return {'__type__': 'set', 'value': sorted(obj)}\n    raise TypeError(f'not serializable: {type(obj).__name__}')\n\n\ndef _hook(obj):\n    kind = obj.get('__type__')\n    if kind == 'date':\n        return datetime.fromisoformat(obj['value'])\n    if kind == 'set':\n        return set(obj['value'])\n    return obj\n\n\ndef to_json(data):\n    return json.dumps(data, default=_default, ensure_ascii=False, sort_keys=True)\n\n\ndef from_json(text):\n    return json.loads(text, object_hook=_hook)\n\n\ndef write_csv(path, rows):\n    with open(path, 'w', encoding='utf-8', newline='') as f:\n        csv.writer(f).writerows(rows)\n\n\ndef read_csv(path):\n    with open(path, 'r', encoding='utf-8', newline='') as f:\n        return list(csv.reader(f))\n\n\nclass SafeUnpickler(pickle.Unpickler):\n    def find_class(self, module, name):\n        if (module, name) in ALLOWED:\n            return super().find_class(module, name)\n        raise pickle.UnpicklingError(f'blocked: {module}.{name}')\n\n\ndef safe_loads(blob):\n    return SafeUnpickler(io.BytesIO(blob)).load()\n\n\ndef main():\n    payload = {'when': date(2024, 1, 2), 'tags': {'b', 'a'}}\n    restored = from_json(to_json(payload))\n    assert restored['when'] == datetime(2024, 1, 2, 0, 0)\n    assert restored['tags'] == {'a', 'b'}\n\n    with tempfile.TemporaryDirectory() as tmp:\n        table = Path(tmp) / 't.csv'\n        write_csv(table, [['名字', '备注'], ['甲', '含,逗号'], ['乙', '普通']])\n        rows = read_csv(table)\n        assert rows[0] == ['名字', '备注']\n        assert rows[1][1] == '含,逗号'\n        assert len(rows) == 3\n\n    assert safe_loads(pickle.dumps({'a': {1, 2}})) == {'a': {1, 2}}\n\n    blob = pickle.dumps(Path('/tmp/evil'))\n    try:\n        safe_loads(blob)\n    except pickle.UnpicklingError:\n        pass\n    else:\n        raise AssertionError('白名单应拦住 pathlib 的具体类')\n\n    try:\n        to_json({'x': object()})\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('未知类型应被拒绝')\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "to_json 与 from_json 是否把日期与集合完整往返，且没有留下 __type__ 残留键",
+            "含逗号的字段是否被 csv 正确加引号并原样读回",
+            "白名单还原器是否拦住了 pathlib 的具体类，同时放行了字典与集合",
+            "对无法序列化的未知类型，to_json 是否明确抛 TypeError"
+          ],
+          "hints": [
+            "json 的 default 在遇到不认识的类型时被调用，返回的对象会继续被编码",
+            "csv 必须用 newline 为空串的方式打开文件，否则 Windows 上会多出空行",
+            "自己实现的还原器只要覆盖 find_class 就能做成白名单"
+          ]
+        }
+      ]
+    },
+    "05-02-04": {
+      "concept": {
+        "oneLine": "文件是字节流，处理时只推进一个窗口，内存占用就不随文件变大",
+        "points": [
+          "文本文件对象本身可迭代，逐行循环每次只推进一行，不会预读整个文件",
+          "read(n) 只取 n 个字符或字节，read() 不带参数才把剩余内容全部读进内存",
+          "分块读适合没有换行的大文件，块大小要与缓冲和磁盘特性匹配才有吞吐",
+          "迭代、read、tell 共用同一个读指针，混用会静默丢数据或直接报错",
+          "处理链要整条流式：逐块读、逐块算、只聚合结果，中间不要生成全量列表"
+        ],
+        "terms": [
+          { "name": "流式处理", "def": "边读边算，任意时刻内存里只有一个数据窗口，与总数据量无关" },
+          { "name": "分块读取", "def": "反复按固定大小读取片段，直到拿到空值表示已经读完" },
+          { "name": "背压", "def": "消费端处理不过来时让生产端暂停推进，防止缓冲无限堆积" },
+          { "name": "惰性迭代", "def": "内容在请求下一个元素时才产生，构造迭代器本身不消耗数据内存" }
+        ]
+      },
+      "principle": {
+        "body": "打开一个文本文件，得到的对象由文件描述符、缓冲层和文本层组成。逐行迭代走的是迭代协议：每次取下一项先问缓冲层要数据，缓冲层从内核读一块，文本层在块内找换行符，切出完整的一行交出去。所以迭代的内存占用取决于最长的一行加上缓冲块，而不是文件总长度。这是行迭代能处理超大文件的机制原因。\n\nread(n) 是另一种推进方式。文本模式下 n 是字符数，内部要保证 n 个字符完整解码，因此可能多读几个字节；二进制模式下 n 就是字节数，边界清晰。read() 不带参数意味着读到文件末尾，缓冲层会不断扩容并累积全部剩余数据，这一步把内存占用直接绑到文件大小上。判断标准很直接：只要代码里出现了没有参数的 read，它就不可能流式。\n\n设计动因是把每次读多少交给缓冲层，避免调用方每读几字节就进一次内核。代价是缓冲占一份内存，并且行切分要求行边界可识别。这就带出一条硬边界：没有换行的巨型单行文件会让行迭代退化成读满整个文件才能返回一行，此时必须改成按块读，自己处理块边界上的半个记录。\n\n指针共享是另一个失效点。文件对象内部只有一个位置，迭代器为了切行会预读，tell 因此失去可靠含义；解释器在迭代之后调用 tell 会直接抛 OSError，把位置不可信这件事变成显式错误，而不是返回一个错的值。同理，在逐行循环里再调 read 会让两个消费者抢同一个指针，读到的是被跳过之后的内容。\n\n可验证结论：对一个远超内存的文件做计数，逐行迭代能跑完且峰值内存恒定；同一文件一次全读会直接耗尽内存；迭代一行后调 tell 抛 OSError。",
+        "source": null,
+        "pitfalls": [
+          "用不带参数的 read 读整个大文件再切分，峰值内存是文件大小加上全部行字符串的开销",
+          "在逐行循环体里又调 read，两个消费者共享指针，数据被静默跳过却看不出错",
+          "日志压成单行 JSON 后仍用行迭代，一行就是整个文件，耗尽内存时还以为是泄漏",
+          "把逐块产出的生成器存进变量想复用，第二次遍历时什么也拿不到"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-02-04-o1",
+          "q": "对一个大文本文件执行逐行循环，内存占用由什么决定？",
+          "options": [
+            "文件总大小，因为迭代前会先把内容全部载入",
+            "最长的一行加缓冲块，与文件总字节数无关",
+            "行数，因为要先建立行索引才能迭代",
+            "只有在二进制模式下才与文件大小无关"
+          ],
+          "answer": 1,
+          "explain": "A 把迭代当成一次性读入，实际是惰性推进；C 描述的是随机访问需要的索引，行迭代不会建索引；D 把模式差异说成了必要条件，文本与二进制都支持惰性读取。B 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-02-04-o2",
+          "q": "文件对象底下的缓冲层在整个读取链路里起什么作用？",
+          "options": [
+            "把数据加密后暂存，避免明文落在磁盘上",
+            "让每次迭代都触发一次系统调用，保证读到最新内容",
+            "把多次小块请求合并成较大的系统调用，减少内核往返，代价是多占一份内存",
+            "为文本模式提供随机访问能力，使 seek 可以落在任意字节"
+          ],
+          "answer": 2,
+          "explain": "A 与安全无关，缓冲不改变落盘内容；B 说反了，缓冲的目的正是减少系统调用次数；D 把文本模式的定位限制说没了，缓冲并不能让它支持任意字节 seek。C 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-02-04-o3",
+          "q": "下面代码先迭代一行再用 tell 取位置，会有什么结果？\nwith open(path) as f:\n    next(f)\n    f.tell()",
+          "options": [
+            "正常返回当前字节偏移，迭代不影响位置",
+            "返回 0，因为缓冲还没有刷到磁盘",
+            "返回已读的行号，不是字节偏移",
+            "抛 OSError，迭代后位置追踪已被禁用"
+          ],
+          "answer": 3,
+          "explain": "A 假设迭代不预读，实际它会让位置失去可靠含义；B 把刷新缓冲与取位置混为一谈；C 编了一个行号语义，tell 从不返回行号。D 才对：解释器用异常把这条边界显式化。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-02-04-o4",
+          "q": "文件内容为十个小写字母 a 加换行、再加二十个字母 b 加换行，下面代码打印什么？\nwith open(path, 'rb') as f:\n    first = f.read(3)\n    rest = f.read()\nprint(first, len(rest))",
+          "options": [
+            "b'aaa' 27",
+            "b'a' 29",
+            "b'aaa' 29",
+            "b'aaa' 30"
+          ],
+          "answer": 2,
+          "explain": "A 在剩余长度上算多了，第一次已经消耗三个字节；B 把读取长度当成了字符数，二进制模式按字节算；D 忘了 read(3) 已经推进指针。C 才对：总长 32 字节，剩余 29。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-02-04-o5",
+          "q": "机器只有 4GB 内存，要统计一个 8GB 访问日志里每个状态码出现的次数，哪种做法可行？",
+          "options": [
+            "逐行迭代，用字典累加计数，内存只与状态码种类数有关",
+            "先一次全读进来，切分成行之后再遍历统计",
+            "用 json 模块把整份日志一次性载入内存",
+            "用 pickle 反序列化成一棵对象树再遍历"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 都会把 8GB 内容放进内存，直接超过可用量；D 更糟，反序列化后的对象树通常比原始字节还大；只有 A 让内存与日志体积解耦。A 才对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-02-04-s1",
+          "task": "实现 iter_chunks(path, size) 分块读取与 count_status(path) 逐行统计状态码，要求内存占用与文件大小无关；用断言验证分块拼接结果等于原文，统计结果与一次性读取一致。",
+          "scaffold": "from pathlib import Path\n\n\ndef iter_chunks(path, size=1 << 20):\n    # 按 size 字节反复读取，逐块产出 bytes\n    pass\n\n\ndef count_status(path):\n    # 返回 {状态码: 次数}\n    pass\n\n\ndef main():\n    print(sum(len(c) for c in iter_chunks('access.log')))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import tempfile\nfrom collections import Counter\nfrom pathlib import Path\n\nCHUNK = 1 << 16\n\n\ndef iter_chunks(path, size=CHUNK):\n    \"\"\"按固定字节数分块产出，任意时刻只持有一块。\"\"\"\n    with open(path, 'rb') as f:\n        while True:\n            chunk = f.read(size)\n            if not chunk:\n                return\n            yield chunk\n\n\ndef count_status(path):\n    \"\"\"逐行解析每行的首个字段，只累加计数。\"\"\"\n    counter = Counter()\n    with open(path, 'r', encoding='utf-8') as f:\n        for line in f:\n            parts = line.split()\n            if parts:\n                counter[parts[0]] += 1\n    return counter\n\n\ndef main():\n    with tempfile.TemporaryDirectory() as tmp:\n        log = Path(tmp) / 'access.log'\n        lines = ['200 /index', '404 /missing', '200 /about', '500 /boom', '200 /x']\n        with open(log, 'w', encoding='utf-8') as f:\n            for line in lines:\n                print(line, file=f)\n\n        raw = log.read_bytes()\n        assert b''.join(iter_chunks(log, size=7)) == raw\n        assert b''.join(iter_chunks(log, size=len(raw))) == raw\n        assert list(iter_chunks(log, size=1)) == [raw[i:i + 1] for i in range(len(raw))]\n\n        counts = count_status(log)\n        assert counts['200'] == 3\n        assert counts['404'] == 1\n        assert counts['500'] == 1\n        assert sum(counts.values()) == len(lines)\n\n        biggest = max(len(c) for c in iter_chunks(log, size=7))\n        assert biggest <= 7, '分块读取不应超过块大小'\n        print('ok', dict(counts))\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清逐行迭代的峰值内存由最长行加缓冲决定，与文件总量无关",
+            "iter_chunks 是否在读到空块时正常结束，且每块不超过给定大小",
+            "分块拼接的结果是否与原文件逐字节相同",
+            "count_status 是否逐行累加而不保留全部行"
+          ],
+          "hints": [
+            "分块读用循环加 read(size)，拿到空块就是结束信号",
+            "统计类任务只需要一个计数器，不需要把行存起来",
+            "验证块大小可以直接对每块长度取最大值再比较"
+          ]
+        }
+      ]
+    },
+    "05-02-05": {
+      "concept": {
+        "oneLine": "先写同目录临时文件、落盘后再改名，读者永远看不到写了一半的内容",
+        "points": [
+          "改名在同一文件系统内只改目录项指向，是原子操作，这是替换语义的基础",
+          "临时文件必须建在目标目录里，跨文件系统改名会失败或退化成复制",
+          "write 只进页缓存，要抗掉电还得同步文件，改名后再同步所在目录",
+          "替换接口覆盖已存在目标是原子的，早期改名接口在部分平台会拒绝覆盖",
+          "并发写同一目标时结果完整但只保留最后一次，原子性不解决丢失更新"
+        ],
+        "terms": [
+          { "name": "原子替换", "def": "目标路径要么是旧内容要么是新内容，不存在中间状态的一种替换方式" },
+          { "name": "fsync", "def": "把文件数据与元数据从页缓存刷到持久介质，调用返回才算真正落盘" },
+          { "name": "目录项", "def": "文件系统里名字到数据节点的映射，改名操作改的就是这条映射" },
+          { "name": "独占创建", "def": "带独占标志的创建调用，目标已存在就失败，可用来抢占初始化权" }
+        ]
+      },
+      "principle": {
+        "body": "普通写入的路径是：打开拿到文件描述符，写调用把字节交给内核页缓存后立刻返回，真正落盘由内核择机完成。这意味着写了一半这个状态在磁盘上真实存在，任何在此时读文件的进程都会拿到残缺内容。原子替换换了一条路：先把新内容完整写进另一个名字，然后调用改名把目录项指向新文件。目录项切换是元数据操作，文件系统保证它要么发生要么不发生，于是读方看到的路径永远指向一份完整文件。\n\n要让这条路径成立，临时文件必须和目标在同一挂载点。改名不能跨文件系统搬数据节点，跨设备会直接报错；不少上层库捕获这个错误后退化成先读旧内容再写新内容，于是原子性悄悄消失。把临时文件建在目标目录里就能避开这个问题，同时也继承了目标的目录权限和配额。\n\n顺序还有细节。写完之后内容只在页缓存，此时改名，断电后可能出现名字是新的、内容是旧的或空的。要抗掉电，必须写、刷新、同步文件、改名、再同步目录。代价是每次写都要等一次磁盘同步，吞吐下降一个数量级，所以默认不做，只在配置、证书、账本这类不能出错的场景才加。\n\n边界有三条。Windows 上目标文件被别的进程打开时，替换会抛 PermissionError；临时文件句柄没关闭时同样失败，需要先关闭再替换。多个进程同时写同一目标时，各自写各自的临时文件，最终生效的是最后完成替换的那个，结果完整但更新会丢。网络文件系统上改名的原子性依赖服务端实现，不能假设与本地一致。\n\n可验证结论：同目录临时文件替换后，目标的数据节点编号与替换前不同；而用覆盖模式直接写时该编号不变。这条差异正好对应换了一份文件与改了一份文件。",
+        "source": null,
+        "pitfalls": [
+          "把临时文件建在系统临时目录，目标在别的分区，改名失败后被静默降级成复制",
+          "写完不同步就改名，断电后目标是空文件，日志里只看到启动失败没有别的线索",
+          "Windows 上临时文件句柄没关就去替换，直接抛 PermissionError，排查方向还容易跑偏",
+          "以为原子替换能解决并发写冲突，实际上两个写者只是互相覆盖，后到的赢"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-02-05-o1",
+          "q": "原子替换这个语义具体保证了什么？",
+          "options": [
+            "保证内容不丢，掉电之后也不会损坏",
+            "保证读方看到的要么是旧内容要么是新内容，不会看到中间态",
+            "保证写入比直接覆写更快",
+            "保证多个写者能安全并发写同一目标"
+          ],
+          "answer": 1,
+          "explain": "A 把持久性混了进来，抗掉电还要额外同步；C 说反了，多一次改名通常更慢；D 混淆了原子性与互斥，两个写者仍会互相覆盖。B 才对：这条保证只针对可见性。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-02-05-o2",
+          "q": "为什么写临时文件时必须把它放在目标文件所在目录？",
+          "options": [
+            "因为改名只在同一文件系统内原子，跨设备会失败或退化成复制",
+            "因为只有同目录才能继承目标文件的权限位",
+            "因为系统会定期清理其它目录里的临时文件",
+            "因为替换接口要求两个路径的字符串前缀相同"
+          ],
+          "answer": 0,
+          "explain": "B 把权限继承当成必要条件，权限可以在创建时显式指定；C 描述的是临时目录清理策略，与原子性无关；D 说错了判断依据，要求是同一文件系统而不是字符串前缀。A 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-02-05-o3",
+          "q": "写完临时文件就直接改名替换，中间没有做持久化同步，会有什么风险？",
+          "options": [
+            "没有风险，改名本身已经保证内容持久",
+            "会立刻抛异常，替换之前必须先同步",
+            "进程崩溃或掉电时可能改名已生效而数据还在缓存，目标是空文件",
+            "只会丢失文件的权限位，内容不受影响"
+          ],
+          "answer": 2,
+          "explain": "A 把改名的原子性当成了持久性，两者是不同层次的保证；B 描述了一个不存在的强制检查；D 混淆了元数据与数据内容的风险。C 才对：名字换了但数据没落盘，读到的就是空文件。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-02-05-o4",
+          "q": "下面代码在 POSIX 上打印什么？\nimport os\ntarget.write_text('old', encoding='utf-8')\nbefore = target.stat().st_ino\ntmp.write_text('new', encoding='utf-8')\nos.replace(tmp, target)\nprint(target.read_text(encoding='utf-8'), tmp.exists(), target.stat().st_ino == before)",
+          "options": [
+            "new True True",
+            "old False False",
+            "new False False",
+            "new False True"
+          ],
+          "answer": 2,
+          "explain": "A 以为临时文件还在，改名后旧名字已经不存在；B 以为替换没生效，读到的应是新内容；D 忽略了数据节点变化，替换换的是整份文件。C 才对：内容是 new，临时名消失，节点编号变成临时文件的。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-02-05-o5",
+          "q": "一个配置文件会被多个进程持续读取，另一个进程定期更新它，要求读方绝不解析到半截 JSON。应该怎么更新？",
+          "options": [
+            "用覆盖模式直接打开目标写入，写完就返回",
+            "先把旧文件改名备份，再新建同名文件写入",
+            "用追加模式不断追加新版本，读方自己取最后一段",
+            "写同目录临时文件，同步后用替换接口换掉目标"
+          ],
+          "answer": 3,
+          "explain": "A 覆写期间文件处于半截状态，读方必然撞上；B 的备份与新建之间有窗口期，目标甚至不存在；C 让文件无限增长，读方还得自己解析边界。D 才对：替换是原子的，读方要么旧版要么新版。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-02-05-s1",
+          "task": "实现 atomic_write_text(path, text) 与 atomic_write_json(path, data)：要求同目录临时文件、写入后同步、再用替换接口换掉目标，异常路径清理临时文件；用断言验证内容完整、无临时文件残留、连续覆盖后读到最新值。",
+          "scaffold": "import json\nimport os\nimport tempfile\nfrom pathlib import Path\n\n\ndef atomic_write_text(path, text):\n    # 同目录临时文件 + 同步 + 原子替换\n    pass\n\n\ndef main():\n    atomic_write_text('config.txt', 'v1')\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import json\nimport os\nimport tempfile\nfrom pathlib import Path\n\n\ndef _fsync_dir(directory):\n    \"\"\"让目录项变更落盘；Windows 不支持对目录同步，直接跳过。\"\"\"\n    if not hasattr(os, 'O_DIRECTORY'):\n        return\n    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)\n    try:\n        os.fsync(fd)\n    finally:\n        os.close(fd)\n\n\ndef atomic_write_text(path, text, encoding='utf-8'):\n    \"\"\"同目录临时文件落盘后原子替换，读者不会看到半截内容。\"\"\"\n    target = Path(path)\n    target.parent.mkdir(parents=True, exist_ok=True)\n    fd, tmp_name = tempfile.mkstemp(\n        dir=target.parent, prefix=target.name + '.', suffix='.tmp'\n    )\n    tmp_path = Path(tmp_name)\n    try:\n        with os.fdopen(fd, 'w', encoding=encoding, newline='') as f:\n            f.write(text)\n            f.flush()\n            os.fsync(f.fileno())\n        os.replace(tmp_path, target)\n    except BaseException:\n        tmp_path.unlink(missing_ok=True)\n        raise\n    _fsync_dir(target.parent)\n    return target\n\n\ndef atomic_write_json(path, data):\n    text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)\n    return atomic_write_text(path, text)\n\n\ndef main():\n    with tempfile.TemporaryDirectory() as tmp:\n        target = Path(tmp) / 'config.json'\n\n        atomic_write_text(target, 'v1')\n        assert target.read_text(encoding='utf-8') == 'v1'\n\n        before = target.stat().st_ino\n        atomic_write_text(target, 'v2')\n        assert target.read_text(encoding='utf-8') == 'v2'\n        if os.name == 'posix':\n            assert target.stat().st_ino != before, '替换应换掉数据节点'\n\n        leftovers = [p.name for p in Path(tmp).iterdir() if p.name != 'config.json']\n        assert leftovers == [], leftovers\n\n        atomic_write_json(target, {'版本': 2, '启用': True})\n        assert json.loads(target.read_text(encoding='utf-8')) == {'版本': 2, '启用': True}\n\n        nested = Path(tmp) / 'sub' / 'deep' / 'a.txt'\n        atomic_write_text(nested, 'ok')\n        assert nested.read_text(encoding='utf-8') == 'ok'\n        print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "临时文件是否建在目标目录内，而不是系统临时目录",
+            "写入后是否先刷新再同步文件，改名后是否尝试同步目录",
+            "异常路径上临时文件是否被删除，不留临时文件残骸",
+            "在 POSIX 上能否用数据节点编号的变化证明发生的是替换而非原地覆写"
+          ],
+          "hints": [
+            "创建临时文件时把目录参数指向目标目录，就能保证同一文件系统",
+            "拿到文件描述符后包成文本流，写完先刷新再同步",
+            "判断是否替换，可以在替换前后各取一次数据节点编号"
+          ]
+        }
+      ]
+    },
+    "05-02-06": {
+      "concept": {
+        "oneLine": "BOM 是文件开头的一段零宽标记，检测只能给候选，编码该由来源方声明",
+        "points": [
+          "UTF-8 的 BOM 是三个固定字节，解码后变成一个零宽字符，肉眼不可见但占字符位",
+          "utf-8-sig 是带 BOM 处理的变体：读时剥掉开头标记，写时补上，其余与 UTF-8 相同",
+          "UTF-16 的 BOM 同时声明字节序，缺了它就得在大小端之间猜",
+          "检测库按字节分布给概率，纯 ASCII 内容在多个编码下都合法，结果无法唯一",
+          "errors 参数决定解不开时是报错还是替换，替换会永久丢掉原始字节信息"
+        ],
+        "terms": [
+          { "name": "BOM", "def": "文件开头的字节顺序标记，UTF-8 下是固定三字节，本身不携带字符内容" },
+          { "name": "utf-8-sig", "def": "编码名，写入时补标记、读取时剥离标记的 UTF-8 变体" },
+          { "name": "编码嗅探", "def": "按字节频率与合法序列比例推断编码的启发式方法，输出是候选而非结论" },
+          { "name": "替换字符", "def": "解码失败时填入的占位字符，用替换策略时静默产生，原字节无法还原" }
+        ]
+      },
+      "principle": {
+        "body": "编码不是文件的自描述属性。文件里只有字节，同一串字节在不同编码下可以解出完全不同的字符，而且往往都解得出：GBK 的双字节区间与 UTF-8 的多字节结构有重叠，Latin-1 更是把每个字节都映射成一个字符，永远不会失败。解码失败反而是好消息，静默解错才是灾难。\n\nBOM 是少数能提供确定信息的东西。UTF-8 本身是单字节序编码，理论上不需要字节序标记，但一些工具会在开头写入固定三字节，用来提示这是 UTF-8。用 utf-8 解码时这三个字节变成一个零宽字符，它占据字符串的第一个位置，于是读表头再按逗号切分，得到的第一段前面多了一个不可见字符，与预期的列名比较必然不等。utf-8-sig 把这件事包了进去：解码时若开头是这三个字节就跳过，编码时补上，其余行为与 utf-8 一致。\n\nUTF-16 的 BOM 承担真实职责。同样的字符在 UTF-16 里按小端或大端排列，字节序列完全不同，开头的标记就是端序声明。不带 BOM 的 UTF-16 只能靠外部约定。\n\n检测库做的是统计推断：统计字节二元组的频率、合法多字节序列的比例，与已知编码的分布比对，给出候选和置信度。它对长文本效果尚可，对纯 ASCII 内容基本无能为力，因为那些字节在所有兼容编码下都合法，不携带区分信息。\n\n可验证结论：把两个汉字按带标记方式编码，总长度是九；用 utf-8 解出来字符数是三，用 utf-8-sig 解出来是二；把带标记的字符串直接交给 json 解析会抛 JSONDecodeError 并提示改用 utf-8-sig。",
+        "source": null,
+        "pitfalls": [
+          "用 utf-8 读带 BOM 的 CSV，第一列表头带上不可见字符，按键取值全部落空",
+          "把 utf-8-sig 读出的文本再按带标记方式写回，文件头出现两个标记",
+          "拿检测库的输出当结论，GBK 与 UTF-8 都能解的短文本被误判，中文变乱码",
+          "用忽略错误的策略掩盖解码失败，字符被静默丢弃，统计结果偏小却查不出原因"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-02-06-o1",
+          "q": "utf-8-sig 与 utf-8 的关系是什么？",
+          "options": [
+            "utf-8-sig 是带标记处理的 UTF-8，读时剥离开头标记，写时补上",
+            "utf-8-sig 是另一种多字节编码，与 UTF-8 的字节不兼容",
+            "两者完全等价，utf-8-sig 只是 utf-8 的别名",
+            "utf-8-sig 只能用于 Windows 换行风格的文件"
+          ],
+          "answer": 0,
+          "explain": "B 把变体说成了另一种编码，字符内容的编码方式完全相同；C 忽略了标记处理这层差异，读带标记文件时结果不同；D 编了一条与换行相关的限制。A 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-02-06-o2",
+          "q": "为什么纯 ASCII 内容的文件无法靠检测确定编码？",
+          "options": [
+            "因为检测库只处理含有非 ASCII 字节的文件",
+            "因为 ASCII 范围的字节在 UTF-8、GBK、Latin-1 下都是合法序列",
+            "因为缺少标记时解释器拒绝解码",
+            "因为 ASCII 必须先转成 UTF-16 才能被检测"
+          ],
+          "answer": 1,
+          "explain": "A 把工具能力当成了限制原因，检测库照样会处理纯 ASCII；C 描述了解码器的行为，实际没有标记也能解码；D 编了一条转换前提。B 才对：多种编码在 ASCII 区间重叠，字节本身不携带区分信息。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-02-06-o3",
+          "q": "把带 UTF-8 标记的字节直接解码成字符串再交给 json 解析，会发生什么？",
+          "options": [
+            "正常解析，json 会自动跳过标记",
+            "解析成功，但键名前面多一个不可见字符",
+            "抛 JSONDecodeError，提示 Unexpected UTF-8 BOM",
+            "抛 UnicodeDecodeError，必须先用 GBK 解码"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都假设 json 容忍标记，规范明确不允许；D 混淆了编码错误与格式错误，字节本身是合法 UTF-8。C 才对：那个零宽字符留在字符串里，解析器在第一处非空白位置就失败。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-02-06-o4",
+          "q": "下面代码打印什么？\nraw = '中文'.encode('utf-8-sig')\nprint(len(raw), len(raw.decode('utf-8')), raw.decode('utf-8-sig') == '中文')",
+          "options": [
+            "9 2 True",
+            "6 2 True",
+            "9 3 False",
+            "9 3 True"
+          ],
+          "answer": 3,
+          "explain": "A 把标记当成不占字符，实际它解码后占一个字符位；B 漏算了标记的三个字节，总长应为九；C 以为剥掉标记后内容对不上，utf-8-sig 正是为此存在。D 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-02-06-o5",
+          "q": "收到一批来源不明的 CSV，有的带 UTF-8 标记，有的是 GBK，入库时既要尽量读对又不能静默损坏。应该怎么做？",
+          "options": [
+            "一律用 utf-8 读，报错的文件直接跳过",
+            "先用带标记的 utf-8 读，失败再试 gbk，都失败就显式报错并记录来源",
+            "一律用 latin-1 读，保证任何字节都能解出来",
+            "用 utf-8 配忽略错误的策略，保证每个文件都能读完"
+          ],
+          "answer": 1,
+          "explain": "A 会让 GBK 文件整体丢失，且跳过时没有记录；C 永远不报错但把中文解成乱码，比失败更危险；D 静默删掉无法解码的字节，数据损坏不可逆。B 才对：带标记的先剥标记，再按候选顺序试。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-02-06-s1",
+          "task": "实现 sniff_text(raw) 与 read_table(path)：前者按标记优先、再按候选编码尝试，返回文本与实际命中的编码名；后者用它读 CSV 并保证首个表头干净；用断言验证带标记、GBK、无法解码三种情况。",
+          "scaffold": "def sniff_text(raw):\n    # 返回 (text, encoding)\n    pass\n\n\ndef main():\n    print(sniff_text('中文'.encode('utf-8-sig')))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import csv\nimport json\nimport tempfile\nfrom pathlib import Path\n\nBOM_TABLE = (\n    (bytes.fromhex('efbbbf'), 'utf-8-sig'),\n    (bytes.fromhex('fffe'), 'utf-16'),\n    (bytes.fromhex('feff'), 'utf-16'),\n)\n\nCANDIDATES = ('utf-8', 'gbk')\n\n\ndef sniff_text(raw):\n    \"\"\"按标记优先、再按候选顺序解码，返回文本与实际命中的编码名。\"\"\"\n    for bom, encoding in BOM_TABLE:\n        if raw.startswith(bom):\n            return raw.decode(encoding), encoding\n    for encoding in CANDIDATES:\n        try:\n            return raw.decode(encoding), encoding\n        except UnicodeDecodeError:\n            continue\n    raise ValueError('无法确定编码，请让数据来源方声明')\n\n\ndef read_table(path):\n    raw = Path(path).read_bytes()\n    text, encoding = sniff_text(raw)\n    return list(csv.reader(text.splitlines())), encoding\n\n\ndef main():\n    text, encoding = sniff_text('中文,1'.encode('utf-8-sig'))\n    assert encoding == 'utf-8-sig'\n    assert text == '中文,1'\n    assert text.split(',')[0] == '中文'\n\n    text, encoding = sniff_text('中文,1'.encode('gbk'))\n    assert encoding == 'gbk'\n    assert text.split(',')[0] == '中文'\n\n    try:\n        sniff_text(bytes.fromhex('ff'))\n    except ValueError:\n        pass\n    else:\n        raise AssertionError('无法解码时应显式报错')\n\n    with tempfile.TemporaryDirectory() as tmp:\n        table = Path(tmp) / 'a.csv'\n        with open(table, 'w', encoding='utf-8-sig', newline='') as f:\n            csv.writer(f).writerows([['编号', '名称'], ['1', '甲']])\n        rows, encoding = read_table(table)\n        assert encoding == 'utf-8-sig'\n        assert rows[0] == ['编号', '名称']\n        assert rows[1] == ['1', '甲']\n\n    try:\n        json.loads(chr(0xFEFF) + '{}')\n    except json.JSONDecodeError:\n        pass\n    else:\n        raise AssertionError('JSON 不应容忍标记')\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "sniff_text 是否先按标记判断，再回落到候选编码链",
+            "无法解码时是否抛 ValueError 而不是静默返回空串",
+            "read_table 读带标记的文件后，首列表头是否不含零宽字符",
+            "能否说清 json 为什么拒绝开头的标记"
+          ],
+          "hints": [
+            "字节串开头是不是标记，用 startswith 对比固定字节序列即可",
+            "候选编码用循环逐个尝试，捕获解码错误后继续下一个",
+            "验证表头干净，可以检查首字符的码位是否等于预期"
+          ]
+        }
+      ]
+    }
+  }
+}

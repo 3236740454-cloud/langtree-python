@@ -1,0 +1,761 @@
+{
+  "topicId": "07-02",
+  "leaves": {
+    "07-02-01": {
+      "concept": {
+        "oneLine": "签名里的类型注解被编译成校验器，请求进入边界时先过模型再进业务代码",
+        "points": [
+          "参数从哪来由注解与默认值决定：路径参数、查询参数、请求体、依赖注入四类各有识别规则，认错来源会收到 422 而不是预期数据。",
+          "Field 携带长度、范围、正则等约束，约束由 pydantic-core 在校验流程里执行，失败时收集成错误列表而不是遇到第一个就中断。",
+          "模型默认是宽松模式：能无损转换的字符串会被转成数字，要拒绝这种转换必须显式开 strict 或改用 Strict 系列类型。",
+          "同一份注解同时产出 OpenAPI schema 与 /docs，文档与校验不会各自漂移，但文档只表达结构，表达不了业务语义。",
+          "响应模型是另一道边界：出参用 response_model 声明后，多余字段会被裁掉，避免把内部字段顺手带给调用方。"
+        ],
+        "terms": [
+          {
+            "name": "Pydantic 模型",
+            "def": "用类型注解声明字段、并用运行期校验器实例化对象的数据类"
+          },
+          {
+            "name": "宽松模式",
+            "def": "允许在损失可控时把字符串等输入先转成目标类型再校验的默认行为"
+          },
+          {
+            "name": "422",
+            "def": "参数或请求体不满足模型契约时返回的状态码，detail 里带字段定位路径"
+          },
+          {
+            "name": "OpenAPI schema",
+            "def": "由注解生成的接口契约描述，供文档页渲染与客户端代码生成"
+          }
+        ]
+      },
+      "principle": {
+        "body": "路由注册期，框架读取处理函数的签名，逐个参数判断来源，把注解交给模型工厂生成字段定义，最终编译成 pydantic-core 的校验器；这一步在启动前完成，只做一次。请求进来时路径、查询串与请求体先被解析成字典，再交给校验器：校验与类型转换在同一遍里完成，成功得到对象注入函数，失败把错误列表交给 422 处理器。遍历字段的是编译好的校验器，不是每次重建模型，单字段成本远低于手写一串 if 判断。\n\n设计动因是让类型声明、运行期校验、接口文档共用一份真相。替代方案是手写 schema 校验或另接一层序列化，代价是代码与文档两份定义必然漂移。用注解的代价是校验只发生在边界：函数内部再改对象不会被复查。\n\n失效边界集中在三个默认值上。模型默认忽略未知字段，客户端把下划线字段写成驼峰时字段静默丢失并回落到默认值，接口仍返回 200，只有把 extra 设为 forbid 才能拦住。宽松模式会把字符串 123 转成整数 123，在类型即语义的字段上等于把脏数据洗成合法数据，要拒绝必须按入口分别开严格模式，因为表单与查询串天然是字符串。约束与校验器的顺序也容易踩：pattern 在 after 型校验器之前执行，想先归一化大小写只能用 before 型。\n\n可验证结论：查询参数加下界约束后传 0，返回 422 且 detail 首项的 loc 是 query 与字段名，错误类型是超出下界；把字符串 5 传给整型参数返回 200 且函数里拿到 int；把旧版配置键留在新版本项目里，模型能定义成功，只发一条键已改名的警告，但构造时抛输入类型错误，报错文案指向输入不是字典。",
+        "source": null,
+        "pitfalls": [
+          "把 v1 的 class Config 与 orm_mode 留在 v2 项目里：警告被日志淹没，线上从 ORM 实例构造时抛 model_type 错误，报错文案还会把排查方向引到输入类型上。",
+          "模型默认忽略未知字段，客户端把字段名写错时该字段静默丢失并回落到默认值，接口返回 200 却写入了错误数据，只能靠 extra=forbid 拦住。",
+          "以为注解会在函数体内复查：入参通过校验后若被原地改成别的类型，后续逻辑拿到的对象不再受任何约束，注解也不会报错。",
+          "把长度约束只写进 Field 却忘了在文档里说明，客户端按 schema 生成代码时拿到的是结构而不是业务规则，超限后才在 422 里发现。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-02-01-o1",
+          "q": "FastAPI 里「类型注解即校验」真正发生的位置在哪一步？",
+          "options": [
+            "调用处理函数时逐个参数做 isinstance 检查，检查代码由框架生成在函数体内",
+            "注册路由时把签名编译成 Pydantic 模型，请求进入边界时由模型校验并注入",
+            "由 mypy 在启动前做静态检查，未通过类型检查的应用无法启动",
+            "只用于生成 OpenAPI 文档，运行期校验由开发者手写在函数体里"
+          ],
+          "answer": 1,
+          "explain": "A 把校验放进了函数体，框架不会在业务代码里插 isinstance 分支；C 混淆静态检查与运行时校验，mypy 不参与请求处理；D 说反了，文档只是校验模型的副产品。B 描述的才是注册期编译模型、请求期校验注入这条链。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-02-01-o2",
+          "q": "同一个字段上既写 Field(pattern=...) 又写 mode=after 的 field_validator，小写输入会怎样？",
+          "options": [
+            "先跑校验器，小写被转成大写后再通过 pattern 校验",
+            "两者执行顺序由字段在类中的书写位置决定，无法预测",
+            "pattern 会把校验器的返回值再校验一次，结果取决于字段缓存",
+            "Field 约束先执行，小写未通过 pattern 直接报错，归一化必须改成 mode=before"
+          ],
+          "answer": 3,
+          "explain": "A 把顺序说反了，after 型校验器拿到的已经是通过约束的值；B 编造了按书写位置决定顺序的规则；C 把校验说成带缓存的二次处理。D 正确：约束在字段校验流程里先跑，想在 pattern 之前改值只能用 before 型。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-02-01-o3",
+          "q": "项目从 Pydantic v1 升级到 v2 后，模型里仍留着 class Config 与 orm_mode = True，从 ORM 实例构造模型时会发生什么？",
+          "options": [
+            "模型能定义成功，只收到键已改名的警告，但该配置不再生效，构造时抛 model_type 错误",
+            "类定义阶段直接抛 TypeError，服务无法启动",
+            "v2 完整兼容 v1 的配置键，行为与升级之前一致",
+            "只会让 OpenAPI 文档缺少示例，运行期取值不受影响"
+          ],
+          "answer": 0,
+          "explain": "B 高估了严格性，v2 对旧式 Config 走兼容路径，定义期不会失败；C 与事实相反，orm_mode 已改名为 from_attributes；D 把影响缩小到文档层面。A 才是实情：警告容易被忽略，运行期才炸，且报错文案指向输入类型。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-02-01-o4",
+          "q": "路由写成 def q(n: int = Query(gt=0)) 并返回 n，请求 /q?n=0 会得到什么？",
+          "options": [
+            "200，n 回退成默认值继续执行",
+            "500，因为函数内部随后出现除零",
+            "422，detail 首项的 loc 是 query 与 n，错误类型是 greater_than",
+            "400，响应体是纯文本的 bad request"
+          ],
+          "answer": 2,
+          "explain": "A 以为越界会回退默认值，模型不会兜底；B 把校验失败当成运行时异常；D 混淆了 400 与校验失败的状态码。C 正确：约束挂在查询参数模型上，失败进 422，detail 精确定位到来源段与字段名。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-02-01-o5",
+          "q": "同一个用户模型既要接收注册请求、又要作为响应返回，而响应里必须不含 password 字段，最稳的做法是？",
+          "options": [
+            "响应时直接返回完整模型，由前端忽略 password 字段",
+            "拆成 UserIn 与 UserOut 两个模型，出参用 response_model 声明为 UserOut",
+            "在路由函数里手动 del 掉字典里的 password 键",
+            "每次序列化时临时传 exclude 参数排除 password"
+          ],
+          "answer": 1,
+          "explain": "A 把安全责任推给客户端，字段仍在响应体里；C 依赖每个调用点都记得删，漏一处就泄漏；D 要在所有返回路径重复传参，同样会漏。B 让出参结构由模型固定，漏字段在类型层面就暴露。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-02-01-s1",
+          "task": "实现订单接口：订单模型用 Field 约束数量与单价，用 before 型校验器归一化 sku，查询接口用 Query 限制 limit 范围，并用 TestClient 断言 422 的 loc 定位与宽松模式下的类型转换。",
+          "scaffold": "\"\"\"订单接口骨架：补全校验与查询参数约束。\"\"\"\n\nfrom fastapi import FastAPI, Query\nfrom fastapi.testclient import TestClient\nfrom pydantic import BaseModel, ConfigDict, Field, field_validator\n\napp = FastAPI()\n\n\nclass OrderItem(BaseModel):\n    # 在这里补全：sku 的长度与 pattern、quantity 的范围、unit_price 的下界\n    ...\n\n\nclass OrderIn(BaseModel):\n    # 在这里补全：customer_id 的下界、items 的最小长度、禁止未知字段\n    ...\n\n\n@app.post(\"/orders\", status_code=201)\ndef create_order(order: OrderIn) -> dict:\n    # 在这里补全：返回 customer_id、total、lines\n    ...\n\n\n@app.get(\"/orders/search\")\ndef search(keyword: str, limit: int):\n    # 在这里补全：keyword 的长度约束、limit 的取值范围与类型注解\n    ...\n\n\ndef main() -> None:\n    client = TestClient(app)\n    # 在这里补全：合法请求、数量越界、多余字段、空列表、limit 边界各一条断言\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "solution": "\"\"\"FastAPI + Pydantic v2：用注解同时生成校验与文档。\n\n运行: python sol_01.py\n\"\"\"\n\nfrom fastapi import FastAPI, Query\nfrom fastapi.testclient import TestClient\nfrom pydantic import BaseModel, ConfigDict, Field, field_validator\n\n\nclass OrderItem(BaseModel):\n    \"\"\"单行订单：约束写成 Field，跨字段逻辑写成 validator。\"\"\"\n\n    model_config = ConfigDict(extra=\"forbid\", str_strip_whitespace=True)\n\n    sku: str = Field(min_length=3, max_length=32, pattern=r\"^[A-Z0-9-]+$\")\n    quantity: int = Field(ge=1, le=999)\n    unit_price: float = Field(gt=0)\n\n    @field_validator(\"sku\", mode=\"before\")\n    @classmethod\n    def normalize_sku(cls, value: object) -> object:\n        # mode=\"before\" 才能在 pattern 校验之前把大小写归一。\n        if isinstance(value, str):\n            return value.strip().upper()\n        return value\n\n\nclass OrderIn(BaseModel):\n    model_config = ConfigDict(extra=\"forbid\")\n\n    customer_id: int = Field(gt=0)\n    items: list[OrderItem] = Field(min_length=1)\n\n    @property\n    def total(self) -> float:\n        return round(sum(i.quantity * i.unit_price for i in self.items), 2)\n\n\napp = FastAPI(title=\"orders\")\n\n\n@app.post(\"/orders\", status_code=201)\ndef create_order(order: OrderIn) -> dict[str, object]:\n    return {\n        \"customer_id\": order.customer_id,\n        \"total\": order.total,\n        \"lines\": len(order.items),\n    }\n\n\n@app.get(\"/orders/search\")\ndef search(\n    keyword: str = Query(min_length=2, max_length=20),\n    limit: int = Query(default=20, ge=1, le=100),\n) -> dict[str, object]:\n    return {\"keyword\": keyword, \"limit\": limit, \"limit_type\": type(limit).__name__}\n\n\ndef main() -> None:\n    client = TestClient(app)\n\n    ok = client.post(\n        \"/orders\",\n        json={\"customer_id\": 7, \"items\": [{\"sku\": \"abc-1\", \"quantity\": \"2\", \"unit_price\": 9.5}]},\n    )\n    assert ok.status_code == 201, ok.text\n    assert ok.json() == {\"customer_id\": 7, \"total\": 19.0, \"lines\": 1}, ok.json()\n    assert isinstance(ok.json()[\"total\"], float)\n\n    bad_qty = client.post(\n        \"/orders\",\n        json={\"customer_id\": 7, \"items\": [{\"sku\": \"AB-1\", \"quantity\": 0, \"unit_price\": 1}]},\n    )\n    assert bad_qty.status_code == 422, bad_qty.text\n    loc = bad_qty.json()[\"detail\"][0][\"loc\"]\n    assert loc == [\"body\", \"items\", 0, \"quantity\"], loc\n\n    extra = client.post(\n        \"/orders\",\n        json={\"customer_id\": 7, \"extra\": 1, \"items\": [{\"sku\": \"AB-1\", \"quantity\": 1, \"unit_price\": 1}]},\n    )\n    assert extra.status_code == 422, extra.text\n    assert extra.json()[\"detail\"][0][\"type\"] == \"extra_forbidden\"\n\n    empty = client.post(\"/orders\", json={\"customer_id\": 7, \"items\": []})\n    assert empty.status_code == 422, empty.text\n\n    found = client.get(\"/orders/search\", params={\"keyword\": \"ab\", \"limit\": \"30\"})\n    assert found.status_code == 200, found.text\n    assert found.json()[\"limit\"] == 30\n    assert found.json()[\"limit_type\"] == \"int\"  # 字符串按宽松模式转成了 int\n\n    too_small = client.get(\"/orders/search\", params={\"keyword\": \"ab\", \"limit\": 0})\n    assert too_small.status_code == 422, too_small.text\n    assert too_small.json()[\"detail\"][0][\"type\"] == \"greater_than_equal\"\n\n    too_long = client.get(\"/orders/search\", params={\"keyword\": \"a\" * 21})\n    assert too_long.status_code == 422, too_long.text\n\n    openapi = client.get(\"/openapi.json\").json()\n    schema = openapi[\"components\"][\"schemas\"][\"OrderItem\"]\n    assert schema[\"required\"] == [\"sku\", \"quantity\", \"unit_price\"], schema[\"required\"]\n    assert schema[\"properties\"][\"quantity\"][\"maximum\"] == 999\n\n    print(\"sol_01 ok: 校验、类型转换、422 结构、OpenAPI 同源\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否让 sku 用大写输入与小写输入都得到同一份归一化结果，并说明为什么必须用 before 型校验器",
+            "能否让 quantity 传 0 时返回 422，且能从 detail 里读出 items 第 0 项 quantity 的定位路径",
+            "能否让多余的顶层字段触发 extra_forbidden 而不是被静默丢弃",
+            "能否证明 limit 传字符串 30 时被转成 int，以及传 0 时返回 422",
+            "能否从 openapi.json 里读出同一个模型的 required 列表与上界约束"
+          ],
+          "hints": [
+            "先只写模型并用 model_validate 单独验证约束，确认错误类型再挂到路由上。",
+            "注意 pattern 与校验器的执行顺序：想把小写转大写，必须让校验器跑在约束之前。",
+            "断言 422 时不要只判断状态码，把 detail 首项的 loc 与 type 一起断言，才能定位到具体字段。"
+          ]
+        }
+      ]
+    },
+    "07-02-02": {
+      "concept": {
+        "oneLine": "Depends 把可复用逻辑编成声明式依赖图，中间件在更外层包住整个请求",
+        "points": [
+          "依赖是声明式的：处理函数只写「我需要什么」，框架在调用前按拓扑序求解并注入，顺序与嵌套层级由签名决定。",
+          "同一请求内同一个依赖定义只求值一次，结果进入请求级缓存；不同请求之间不共享，所以依赖里不要放跨请求状态。",
+          "yield 依赖把准备与清理写在同一个函数里，清理排在响应发出之后执行，适合管连接、事务与临时目录。",
+          "中间件包在路由外层，能改请求与响应头、能统计耗时，但拿不到依赖解析后的对象，也享受不到参数校验。",
+          "分层边界决定错误语义：路由层抛出的 HTTPException 有统一处理器接，中间件里抛的走不到那一层。"
+        ],
+        "terms": [
+          {
+            "name": "依赖图",
+            "def": "由 Depends 嵌套关系构成的树，求解顺序就是它的拓扑序"
+          },
+          {
+            "name": "请求级缓存",
+            "def": "以依赖定义与安全作用域为键、只活在单次请求里的结果缓存"
+          },
+          {
+            "name": "横切关注点",
+            "def": "日志、耗时、追踪这类与业务无关但每个请求都要经过的逻辑"
+          },
+          {
+            "name": "yield 依赖",
+            "def": "用生成器写的依赖，yield 之前做准备、之后做清理"
+          }
+        ]
+      },
+      "principle": {
+        "body": "注册期把每个依赖声明编译成依赖节点，记录子依赖与是否参与缓存；请求期从叶子往上按拓扑序调用，结果写进请求作用域的缓存字典，键是依赖的可调用对象与安全作用域。因此两个互不相干的依赖声明同一个子依赖时，它只跑一次，实测计数为 1，两个依赖还拿到同一份返回对象。这层缓存只在单次请求内有效，第二个请求会重新求值，计数变 2。\n\nyield 依赖走异步上下文栈：yield 之前的代码在处理函数之前执行，之后的代码注册成退出回调，在响应发出后按与进入相反的顺序执行。清理晚于响应，意味着连接与事务的持有时间被拉长到整个响应周期。\n\n中间件是 ASGI 层的一层包装：请求先穿中间件再进路由，响应反向穿出。它能覆盖未匹配路由，实测访问不存在的路径时中间件仍然执行并写入响应头；但入参只有原始请求对象，拿不到依赖注入产出的用户对象，也不能用注解做参数校验。反过来，在中间件里抛 HTTPException 不会被异常处理器接住，那一层挂在路由层，实测结果是 500。\n\n设计动因是把可复用与可横切拆成两层：依赖解决需要哪些前置数据，中间件解决每个请求都要过的管道。代价是两层各有一套错误语义，混用会得到与预期不符的状态码。\n\n失效边界：依赖里做远程调用等于每请求付一次成本，请求级缓存只保证不重复，不保证便宜；会话做成模块级单例会跨请求共享，并在多线程下互相踩事务。",
+        "source": null,
+        "pitfalls": [
+          "把数据库会话做成模块级全局对象当单例，每个请求共用同一条连接，并发下互相踩事务，报错还指向连接已被关闭。",
+          "在依赖里读配置中心或做远程鉴权，一次请求被多层依赖引用时只省掉重复调用，单次成本仍在，并发一高就把下游打满。",
+          "以为中间件能拿到 Depends 解析出的用户对象，于是在中间件里重新解析一遍令牌，两份逻辑逐渐不一致。",
+          "把 HTTPException 抛在中间件里，期待拿到 401，实际被最外层兜成 500，前端按 401 跳登录的分支永远不触发。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-02-02-o1",
+          "q": "Depends 与 @app.middleware(\"http\") 在 FastAPI 里的分工，哪种描述准确？",
+          "options": [
+            "两者等价，中间件只是 Depends 的语法糖，选哪个都行",
+            "Depends 只能用于认证，中间件只能用于记录日志",
+            "Depends 参与签名声明、可嵌套并共享请求级结果；中间件包在 ASGI 外层，拿不到解析后的参数",
+            "中间件里也能声明 Pydantic 参数并用 Depends，校验规则与路由一致"
+          ],
+          "answer": 2,
+          "explain": "A 把两层当成一件事，作用范围与能力完全不同；B 用使用场景代替机制，两者都不受这种限制；D 说反了，中间件只拿到原始 Request，没有参数模型。C 才是分界：一层在路由内，一层在路由外。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-02-02-o2",
+          "q": "两个互不相干的依赖函数都写了 Depends(get_settings)，一次请求内 get_settings 会被调用几次？",
+          "options": [
+            "一次，结果按依赖定义缓存到本次请求里，两个依赖拿到同一对象",
+            "两次，每个 Depends 都独立求值，彼此不知情",
+            "零次，框架会在启动时预加载所有依赖结果",
+            "取决于处理函数是同步还是异步，异步路径会调用两次"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了请求级缓存这一层；C 把请求期行为说成启动期，依赖可能读请求头，不可能预加载；D 编造了与协程相关的差异。A 正确：缓存键就是依赖定义，同一请求内命中即复用。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-02-02-o3",
+          "q": "在 HTTP 中间件里 raise HTTPException(status_code=401)，客户端最终收到什么？",
+          "options": [
+            "401，响应体与在路由里抛出的完全一致",
+            "401，但 detail 被替换成框架默认文案",
+            "422，因为异常被当成参数校验失败",
+            "500，中间件位于异常处理层之外，异常冒到最外层由服务器兜底"
+          ],
+          "answer": 3,
+          "explain": "A 假设中间件与路由共享同一套异常映射，实际并不共享；B 状态码说对了但机制错；C 把任意异常都归成校验失败。D 描述的是实测结果：HTTPException 的处理器挂在路由层，中间件抛出的异常走不到那里。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-02-02-o4",
+          "q": "依赖用 yield 在 finally 里打点、处理函数里给 BackgroundTasks 加了任务，一次请求内的打点顺序是？",
+          "options": [
+            "依赖进入、处理函数、依赖清理、后台任务",
+            "依赖进入、依赖清理、处理函数、后台任务",
+            "依赖进入、处理函数、后台任务、依赖清理",
+            "依赖进入、处理函数、依赖清理，后台任务不会执行"
+          ],
+          "answer": 2,
+          "explain": "A 把清理排在后台任务之前，与实测相反；B 让清理跑在处理函数之前，资源当场失效；D 直接否认后台任务会执行。C 才对：响应发出后先跑后台任务，退出回调最后执行。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-02-02-o5",
+          "q": "要统计每请求耗时并透传 request-id，同时要在业务里拿到解析后的当前用户，怎么分层最合理？",
+          "options": [
+            "全部放进一个中间件，在中间件里手动解析令牌再塞进请求状态",
+            "耗时与 request-id 放中间件，用户解析放依赖，依赖只做认证不做重活",
+            "全部放进依赖，用 ContextVar 把耗时结果传给中间件",
+            "在每个路由函数体里各写一遍，保证各路由行为一致"
+          ],
+          "answer": 1,
+          "explain": "A 让中间件承担鉴权，等于把两套解析逻辑并列维护；C 方向错了，中间件在依赖之外，读不到依赖阶段的产物；D 靠复制粘贴保证一致，新增路由就会漏。B 按管道与前置数据切开，各自只做擅长的事。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-02-02-s1",
+          "task": "实现一组可复用的依赖：配置依赖被分页依赖与用户依赖共同引用，用中间件注入 request-id 并覆盖未匹配路由，最后用 TestClient 断言子依赖在一次请求里只求值一次、跨请求会重新求值。",
+          "scaffold": "\"\"\"依赖与中间件骨架。\"\"\"\n\nfrom uuid import uuid4\n\nfrom fastapi import Depends, FastAPI, Request\nfrom fastapi.testclient import TestClient\n\napp = FastAPI()\ncalls = {\"settings\": 0}\n\n\ndef get_settings() -> dict:\n    # 在这里补全：计数自增，返回一份每请求唯一的标记\n    ...\n\n\ndef get_pagination(settings: dict = Depends(get_settings)) -> dict:\n    # 在这里补全：从配置里取每页条数，并带上标记\n    ...\n\n\ndef get_current_user(settings: dict = Depends(get_settings)) -> dict:\n    # 在这里补全：同样依赖 get_settings，返回用户名与标记\n    ...\n\n\n@app.middleware(\"http\")\nasync def tag_request(request: Request, call_next):\n    # 在这里补全：读取或生成 request-id，回写到响应头\n    ...\n\n\n@app.get(\"/feed\")\ndef feed(page: dict = Depends(get_pagination), user: dict = Depends(get_current_user)) -> dict:\n    # 在这里补全：返回每页条数、两个依赖是否拿到同一份配置、用户名\n    ...\n\n\ndef main() -> None:\n    client = TestClient(app)\n    # 在这里补全：断言子依赖每请求只求值一次、第二个请求重新求值、404 也带 request-id\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "solution": "\"\"\"Depends 组合、同请求内子依赖缓存、中间件做横切。\n\n运行: python sol_02.py\n\"\"\"\n\nfrom uuid import uuid4\n\nfrom fastapi import Depends, FastAPI, Request\nfrom fastapi.testclient import TestClient\n\napp = FastAPI()\n\ncalls = {\"settings\": 0}\n\n\ndef get_settings() -> dict[str, object]:\n    \"\"\"模拟读配置：成本不低，同一请求内应该只跑一次。\"\"\"\n    calls[\"settings\"] += 1\n    return {\"page_size\": 20, \"request_marker\": uuid4().hex}\n\n\ndef get_pagination(settings: dict = Depends(get_settings)) -> dict[str, object]:\n    return {\"page_size\": settings[\"page_size\"], \"marker\": settings[\"request_marker\"]}\n\n\ndef get_current_user(settings: dict = Depends(get_settings)) -> dict[str, object]:\n    return {\"name\": \"demo\", \"marker\": settings[\"request_marker\"]}\n\n\n@app.middleware(\"http\")\nasync def tag_request(request: Request, call_next):\n    request_id = request.headers.get(\"x-request-id\") or uuid4().hex[:12]\n    response = await call_next(request)\n    response.headers[\"x-request-id\"] = request_id\n    return response\n\n\n@app.get(\"/feed\")\ndef feed(\n    page: dict = Depends(get_pagination),\n    user: dict = Depends(get_current_user),\n) -> dict[str, object]:\n    return {\n        \"page_size\": page[\"page_size\"],\n        \"same_settings_object\": page[\"marker\"] == user[\"marker\"],\n        \"user\": user[\"name\"],\n    }\n\n\ndef main() -> None:\n    client = TestClient(app)\n\n    first = client.get(\"/feed\")\n    assert first.status_code == 200, first.text\n    body = first.json()\n    assert body[\"same_settings_object\"] is True, body\n    assert body[\"page_size\"] == 20\n    assert calls[\"settings\"] == 1, f\"子依赖应每请求求值一次，实得 {calls['settings']}\"\n\n    second = client.get(\"/feed\", headers={\"x-request-id\": \"fixed-1\"})\n    assert calls[\"settings\"] == 2, \"第二个请求应重新求值，不能跨请求缓存\"\n    assert second.headers[\"x-request-id\"] == \"fixed-1\"\n\n    missing = client.get(\"/no-such-route\")\n    assert missing.status_code == 404\n    assert missing.headers.get(\"x-request-id\"), \"中间件必须对未匹配路由也生效\"\n\n    generated = client.get(\"/feed\")\n    assert generated.headers[\"x-request-id\"] != \"fixed-1\"\n\n    print(\"sol_02 ok: 同请求缓存一次、跨请求不复用、中间件覆盖 404\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否让两个互不相干的依赖共享同一个子依赖，并用调用计数证明它每请求只跑一次",
+            "能否证明第二个请求会重新求值，说明缓存不跨请求",
+            "能否让中间件对不存在的路径也写入响应头，证明它包在路由外层",
+            "能否让请求显式传入的 request-id 被原样回写，而不是被新生成的值覆盖"
+          ],
+          "hints": [
+            "先把 get_settings 写成带计数的函数，用计数而不是日志来断言，结果才可重复。",
+            "标记字段取一个每请求唯一的值（例如随机串），用它判断两个依赖拿到的是不是同一份结果。",
+            "中间件里要用传入的 request-id，没有才生成，这一步决定「透传」是否真的成立。"
+          ]
+        }
+      ]
+    },
+    "07-02-03": {
+      "concept": {
+        "oneLine": "把内部异常收敛成一套可编程的响应契约，状态码只表达调用方能采取的行动",
+        "points": [
+          "状态码是给调用方分支用的：401 缺凭证、403 有凭证但无权、404 资源不存在、409 状态冲突、422 结构不合法、429 限流，混用会让客户端无法自动处理。",
+          "统一封套的价值在于结构稳定：客户端只写一套解析逻辑，新增错误码不必改客户端，只改分支表。",
+          "异常处理器按类型分派，越具体的类型优先；注册 Exception 兜底会接管所有未分类异常，必须同时记日志。",
+          "响应体不能带内部细节：栈、SQL、连接串、文件路径都会成为攻击面，trace_id 是唯一该外泄的关联线索。"
+        ],
+        "terms": [
+          {
+            "name": "异常处理器",
+            "def": "把某类异常映射成 Response 的注册函数，按异常类型匹配"
+          },
+          {
+            "name": "错误封套",
+            "def": "所有错误响应共用的字段结构，常见为 code、message、detail、trace_id"
+          },
+          {
+            "name": "trace_id",
+            "def": "贯穿日志与响应的关联标识，用于把客户端投诉对回服务端记录"
+          },
+          {
+            "name": "422",
+            "def": "请求结构或语义不满足契约时返回的状态码，正文里带字段定位"
+          }
+        ]
+      },
+      "principle": {
+        "body": "框架里的异常分三条路走。第一条是 HTTPException 及其子类：在路由、依赖、处理函数里抛出，被挂载的处理器接住，默认输出 detail 与指定状态码。第二条是请求校验错误：参数在进入函数之前就失败，走独立处理器，默认 422 并把每个字段的错误塞进 detail 数组。第三条是其余异常：它们冒到最外层的服务器错误中间件，返回 500 并只写一句通用文案，栈只进日志。\n\n分层决定几个事实。中间件里抛 HTTPException 不会变成 401：处理器挂在路由层，中间件在它外面，实测结果是 500。注册针对 Exception 的处理器能接管第三条路，但必须自己记日志。处理器必须返回 Response：返回普通字典或忘记设状态码，客户端会收到 200 并把失败当成功。\n\n设计动因是客户端要能编程处理。调用方不读文案，只读状态码与业务码做分支；文案改了不影响调用方，状态码改了就是破坏性变更。所以状态码按调用方该做什么分配：凭证缺失是 401，凭证有效但无权是 403，资源不存在是 404，版本冲突是 409，结构不合法是 422，依赖暂时不可用是 503。\n\n失效边界：把 detail 设成异常的字符串形式，一旦异常来自数据库驱动，连接串与语句就会跟着进响应；处理器内部再抛异常，连接会得不到响应，比 500 更难排查。\n\n可验证结论：注册基类与两个子类后，404、409、401、422、500 五个响应的字段集合完全一致；把异常消息写成含连接串的文本，500 响应体里既搜不到该串也搜不到栈字样。",
+        "source": null,
+        "pitfalls": [
+          "把内部异常消息直接塞进 detail 返回，驱动报错会连带泄漏连接串与表名，等于把架构图送给攻击者。",
+          "注册 Exception 兜底却不加日志，线上只剩一句内部错误，trace_id 也没写进日志，问题无法回溯。",
+          "只在路由函数里 try/except 包住业务代码，依赖阶段与参数校验阶段的失败不走这条路，错误结构出现两套。",
+          "处理器里忘记返回 Response 或忘记设状态码，客户端收到 200 并把失败当成功，前端按成功路径继续用空数据。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-02-03-o1",
+          "q": "关于 401 与 403 的分工，哪种说法符合 HTTP 语义？",
+          "options": [
+            "401 是缺少或无效凭证，通常要带 WWW-Authenticate；403 是凭证有效但权限不足",
+            "401 表示密码错误，403 表示账号被禁用，两者靠业务自定义",
+            "两者可以互换，客户端都会弹登录框，按团队习惯选即可",
+            "401 属于服务端错误，403 属于客户端错误"
+          ],
+          "answer": 0,
+          "explain": "B 把状态码降级成业务约定，抹掉了标准语义；C 说可互换，会让客户端对「该重新登录还是该申请权限」判断错；D 分类错误，两个都属于 4xx。A 描述的是标准分工与附带响应头。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-02-03-o2",
+          "q": "未捕获异常默认返回 500 且响应体不含栈，这个行为的原因是什么？",
+          "options": [
+            "Python 不允许把异常栈序列化成文本",
+            "异常在最外层服务器错误中间件被兜住，生产语义要求不向客户端泄漏实现细节",
+            "框架会把未捕获异常统一转成 422 校验错误",
+            "因为响应已经发出，此时无法再写入内容"
+          ],
+          "answer": 1,
+          "explain": "A 与事实相反，栈可以格式化；C 混淆了校验失败与运行时异常；D 只在流式响应场景成立，普通异常发生时响应还没发出。B 才是机制：兜底在中间件层，栈写日志不写响应体。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-02-03-o3",
+          "q": "下面哪一处写法最容易把数据库连接串泄漏给客户端？",
+          "options": [
+            "错误封套里 message 用固定文案，detail 只放字段定位",
+            "把 detail 设成异常的字符串形式，而异常来自数据库驱动",
+            "用统一处理器为校验错误只返回字段定位与错误类型",
+            "记日志时开启 exc_info，把完整栈写进日志"
+          ],
+          "answer": 1,
+          "explain": "A 用固定文案，响应里没有变量内容；C 把校验错误裁剪到定位信息；D 的栈只进日志不进响应。B 会把驱动抛出的原始消息直接回传，其中常带主机、库名与账号，正是泄漏路径。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-02-03-o4",
+          "q": "注册了针对请求校验错误的处理器并返回自定义封套之后，参数校验失败的响应变成什么？",
+          "options": [
+            "仍然是默认的 detail 数组，校验错误不经过自定义处理器",
+            "变成 500，因为处理器签名与框架期望不符",
+            "变成自定义封套且状态码仍是 422，默认结构被覆盖",
+            "变成 200，处理器返回的字典被当成正常结果"
+          ],
+          "answer": 2,
+          "explain": "A 否认了处理器注册的优先级；B 把签名问题当成必然，签名正确就不会失败；D 忽略了响应对象构造时显式指定的 422。C 正确：返回响应对象并指定状态码后，默认 422 结构被替换。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-02-03-o5",
+          "q": "下单接口调用支付网关超时、订单无法完成，返回什么最合适？",
+          "options": [
+            "一律 500，让客户端自己重试，反正服务端确实出错了",
+            "一律 400，因为这次请求没有成功完成",
+            "仍返回 200 并在正文里写支付失败，避免客户端报错",
+            "返回 502 或 503，按依赖不可用表达，502 表示上游给了坏响应、503 表示暂时不可用并可带重试建议"
+          ],
+          "answer": 3,
+          "explain": "A 抹掉了「是谁出错」的信息，客户端会无脑重试并把压力回灌；B 把服务端问题归因给请求；C 用 200 掩盖失败，客户端无法自动分支。D 既表达依赖故障，又给出可重试的语义。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-02-03-s1",
+          "task": "实现一套统一错误封套：定义可带状态码与业务码的异常基类及两个子类，为业务异常、参数校验失败、未捕获异常各注册一个处理器，并用 TestClient 断言五种错误响应的字段集合完全一致、500 不泄漏内部连接串。",
+          "scaffold": "\"\"\"异常封套骨架。\"\"\"\n\nfrom uuid import uuid4\n\nfrom fastapi import FastAPI, Request\nfrom fastapi.exceptions import RequestValidationError\nfrom fastapi.responses import JSONResponse\nfrom fastapi.testclient import TestClient\n\n\nclass AppError(Exception):\n    status_code = 500\n    code = \"INTERNAL\"\n\n    def __init__(self, message: str, *, detail: object = None) -> None:\n        super().__init__(message)\n        self.message = message\n        self.detail = detail\n\n\nclass NotFound(AppError):\n    # 在这里补全：补上 status_code 与 code\n    ...\n\n\nclass Conflict(AppError):\n    # 在这里补全：补上 status_code 与 code\n    ...\n\n\napp = FastAPI()\n\n\ndef envelope(code: str, message: str, status_code: int, detail: object = None) -> JSONResponse:\n    # 在这里补全：四个固定字段，trace_id 每次新生成\n    ...\n\n\n@app.exception_handler(AppError)\nasync def handle_app_error(request: Request, exc: AppError) -> JSONResponse:\n    ...\n\n\n@app.exception_handler(RequestValidationError)\nasync def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:\n    ...\n\n\n@app.exception_handler(Exception)\nasync def handle_unexpected(request: Request, exc: Exception) -> JSONResponse:\n    ...\n\n\n@app.get(\"/items/{item_id}\")\ndef get_item(item_id: int) -> dict:\n    ...\n\n\n@app.get(\"/crash\")\ndef crash() -> dict:\n    ...\n\n\ndef main() -> None:\n    client = TestClient(app, raise_server_exceptions=False)\n    # 在这里补全：断言几个错误响应的字段集合一致，且 500 不含内部连接串\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "solution": "\"\"\"统一异常映射：内部异常收敛成稳定响应结构，状态码表达语义。\n\n运行: python sol_03.py\n\"\"\"\n\nfrom uuid import uuid4\n\nfrom fastapi import FastAPI, Request\nfrom fastapi.exceptions import RequestValidationError\nfrom fastapi.responses import JSONResponse\nfrom fastapi.testclient import TestClient\n\n\nclass AppError(Exception):\n    status_code = 500\n    code = \"INTERNAL\"\n\n    def __init__(self, message: str, *, detail: object = None) -> None:\n        super().__init__(message)\n        self.message = message\n        self.detail = detail\n\n\nclass NotFound(AppError):\n    status_code = 404\n    code = \"NOT_FOUND\"\n\n\nclass Conflict(AppError):\n    status_code = 409\n    code = \"CONFLICT\"\n\n\nclass Unauthorized(AppError):\n    status_code = 401\n    code = \"UNAUTHORIZED\"\n\n\napp = FastAPI()\n\n\ndef envelope(code: str, message: str, status_code: int, detail: object = None) -> JSONResponse:\n    return JSONResponse(\n        status_code=status_code,\n        content={\n            \"code\": code,\n            \"message\": message,\n            \"detail\": detail,\n            \"trace_id\": uuid4().hex[:12],\n        },\n    )\n\n\n@app.exception_handler(AppError)\nasync def handle_app_error(request: Request, exc: AppError) -> JSONResponse:\n    return envelope(exc.code, exc.message, exc.status_code, exc.detail)\n\n\n@app.exception_handler(RequestValidationError)\nasync def handle_validation_error(\n    request: Request, exc: RequestValidationError\n) -> JSONResponse:\n    first = exc.errors()[0]\n    detail = {\"loc\": first[\"loc\"], \"type\": first[\"type\"]}\n    return envelope(\"INVALID_PARAM\", \"请求参数不合法\", 422, detail)\n\n\n@app.exception_handler(Exception)\nasync def handle_unexpected(request: Request, exc: Exception) -> JSONResponse:\n    # 不把栈和内部信息写进响应，只留 trace_id 供日志关联。\n    return envelope(\"INTERNAL\", \"服务器内部错误\", 500)\n\n\n@app.get(\"/items/{item_id}\")\ndef get_item(item_id: int) -> dict[str, object]:\n    if item_id == 0:\n        raise NotFound(f\"item {item_id} 不存在\")\n    if item_id < 0:\n        raise Conflict(\"item 已被占用\")\n    return {\"item_id\": item_id}\n\n\n@app.get(\"/whoami\")\ndef whoami(token: str = \"\") -> dict[str, str]:\n    if not token:\n        raise Unauthorized(\"缺少凭证\")\n    return {\"token\": token}\n\n\n@app.get(\"/crash\")\ndef crash() -> dict[str, str]:\n    raise ValueError(\"dsn=postgres://user:pw@internal-db:5432/prod\")\n\n\ndef main() -> None:\n    client = TestClient(app, raise_server_exceptions=False)\n\n    ok = client.get(\"/items/3\")\n    assert ok.status_code == 200 and ok.json() == {\"item_id\": 3}\n\n    nf = client.get(\"/items/0\")\n    assert nf.status_code == 404, nf.text\n    assert nf.json()[\"code\"] == \"NOT_FOUND\", nf.json()\n    assert nf.json()[\"trace_id\"]\n\n    cf = client.get(\"/items/-1\")\n    assert cf.status_code == 409 and cf.json()[\"code\"] == \"CONFLICT\"\n\n    ua = client.get(\"/whoami\")\n    assert ua.status_code == 401 and ua.json()[\"code\"] == \"UNAUTHORIZED\"\n\n    bad = client.get(\"/items/abc\")\n    assert bad.status_code == 422, bad.text\n    assert bad.json()[\"code\"] == \"INVALID_PARAM\"\n    assert bad.json()[\"detail\"][\"loc\"] == [\"path\", \"item_id\"]\n\n    crash = client.get(\"/crash\")\n    assert crash.status_code == 500, crash.text\n    assert crash.json()[\"code\"] == \"INTERNAL\"\n    assert \"postgres\" not in crash.text, \"内部连接串不能泄漏到响应\"\n    assert \"Traceback\" not in crash.text\n\n    shapes = {tuple(sorted(r.keys())) for r in\n              (nf.json(), cf.json(), ua.json(), bad.json(), crash.json())}\n    assert len(shapes) == 1, f\"五个错误响应结构必须一致，实得 {shapes}\"\n\n    print(\"sol_03 ok: 404/409/401/422/500 同一封套，且不泄漏内部栈\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否让 404、409、401、422、500 五种错误响应的顶层字段集合完全相同",
+            "能否让参数校验失败也走自定义封套，同时保留字段定位信息",
+            "能否证明未捕获异常的响应体里既没有栈字样也没有内部连接串",
+            "能否说明为什么每个错误响应都要带 trace_id，以及它应该和日志里的哪个字段一致"
+          ],
+          "hints": [
+            "先写一个统一的构造函数，让所有响应都从同一处生成，字段集合自然一致。",
+            "校验错误的定位信息在异常对象里，取第一条即可，不要把整份输入回传。",
+            "验证泄漏时用一段带主机与库名的假连接串，断言响应文本里搜不到它。"
+          ]
+        }
+      ]
+    },
+    "07-02-04": {
+      "concept": {
+        "oneLine": "先认证出主体，再按主体计数；令牌校验与限流都挂在依赖链上而不是裸中间件",
+        "points": [
+          "认证回答「你是谁」，授权回答「你能做什么」，限流回答「你能来多快」，三件事的主体必须同一个，否则计数对象会漂移。",
+          "限流键要选稳定且不可伪造的维度：用户 id、租户 id、接口密钥；IP 只在未登录流量上做兜底，因为地址转换会让大量用户共享一个出口。",
+          "令牌校验必须同时覆盖签名、有效期与受众，只验签名等于接受任何同密钥签出的过期令牌。",
+          "分布式部署下限流计数必须放共享存储，进程内计数在多副本时会把限额放大成副本数倍。",
+          "限流响应要带重试建议与剩余额度，否则客户端只能盲目重试，把限流变成自激振荡。"
+        ],
+        "terms": [
+          {
+            "name": "主体",
+            "def": "认证后得到的身份标识，是授权的输入也是限流计数的键"
+          },
+          {
+            "name": "令牌桶",
+            "def": "按固定速率补充令牌、用桶容量限制瞬时突发的限流算法"
+          },
+          {
+            "name": "固定窗口",
+            "def": "按时间片计数、窗口到期清零的限流算法，边界处允许双倍突发"
+          },
+          {
+            "name": "地址转换",
+            "def": "把多个内网客户端映射到同一个对外地址，使它们看起来来源相同"
+          }
+        ]
+      },
+      "principle": {
+        "body": "认证与限流在请求链上的顺序不是风格问题，而是因果问题。认证的产物是主体标识，限流的键必须来自这个标识；放在认证之前，只能按地址这类未经认证的维度计数，于是同一出口后的整片用户共用一个桶，一个人跑批就把别人的额度吃光。放到认证之后，才能做到同一主体的第 N 次请求被拒、另一个主体不受影响，实测里两个主体对端地址相同，甲被拒时乙仍然通过。\n\n令牌校验要覆盖三件事：签名、时间窗、受众。只验签名会接受任何同密钥签出的过期令牌，不验受众会接受为别的服务签发的令牌。签名比较要用常量时间比较，逐字节比较会把密钥相关信息通过耗时差异泄出去。\n\n限流算法的取舍集中在突发上。固定窗口实现最简单，计数加过期即可，但相邻窗口各自重置，边界前后各放行上限次，十秒内实际可放两倍上限，实测上限为 3 时第 9 秒与第 11 秒各发 3 次全部通过。令牌桶用容量加补充速率描述瞬时突发与长期平均，容量 3、每秒补 0.5 个时同一瞬间连发 5 次只有 3 次通过，等 2 秒才恢复一次。\n\n失效边界：进程内字典计数在单副本下正确，多副本时每副本各算一份，实际限额被放大到副本数倍；反向代理之后对端地址字段是代理地址，所有用户算同一主体；无脑相信转发头又等于让调用方自己报身份，必须只信任已知代理写入的值。\n\n可验证结论：无认证头或签名被改的令牌都返回 401 且带认证挑战头；容量 3 的桶第 4 次返回 429 且重试建议不小于 1 秒；换一个主体立刻恢复通过。",
+        "source": null,
+        "pitfalls": [
+          "只按 IP 限流，办公网一个出口地址，一个人压测就把同网段所有人的额度清零，投诉时还查不出是谁。",
+          "在单机内存里做计数就上线多副本，限额被复制成多份，风控形同虚设，压测数字与预期对不上。",
+          "令牌只验签名不验有效期，签出去的令牌永久可用，用户改密码也无法吊销，只能等密钥轮换。",
+          "限流命中后返回 429 却不带重试建议，客户端立刻重试，把限流变成自激的流量放大器。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-02-04-o1",
+          "q": "为什么限流通常挂在认证之后的依赖链上，而不是放在最外层中间件？",
+          "options": [
+            "因为中间件性能差，放进依赖链执行更快",
+            "因为限流必须最先挡住洪水，越早越好，与认证顺序无关",
+            "因为限流的键需要主体标识，而主体由认证产出；认证之前只能按 IP 计数，会牵连同一出口的所有用户",
+            "因为中间件无法读取请求头，取不到令牌"
+          ],
+          "answer": 2,
+          "explain": "A 把原因归到性能，实际差的是可用的键；B 说顺序无关，恰好是最常见的误判；D 与事实相反，中间件能读原始头。C 点明因果：先有主体，才可能按主体分桶。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-02-04-o2",
+          "q": "固定窗口把窗口设为 10 秒、上限设为 3，为什么在第 9 秒与第 11 秒各发 3 次可以全部通过？",
+          "options": [
+            "因为计数器精度只到秒，浮点运算会丢精度",
+            "因为共享存储不保证原子性，计数被并发覆盖",
+            "因为系统时钟会回拨，窗口被重置",
+            "因为第 9 秒属于上一个窗口、第 11 秒属于下一个窗口，两个窗口各自独立重置，边界两侧各放行 3 次"
+          ],
+          "answer": 3,
+          "explain": "A 把算法缺陷说成精度问题；B 归因于存储，单机实现同样如此；C 把正常行为说成时钟异常。D 描述的是窗口切分的结构性后果：任意 10 秒区间内可能放入两倍上限的请求。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-02-04-o3",
+          "q": "服务部署在反向代理之后，代码用请求对象里的对端地址作为限流键，会发生什么？",
+          "options": [
+            "取到的是代理地址，所有用户被算成同一主体，一个人能把全部额度耗尽",
+            "取到的是真实客户端地址，无需任何处理",
+            "取到空值，限流逻辑直接抛异常",
+            "取到的是代理地址，只影响日志，对限流没有影响"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了代理会改写对端地址；C 以为字段会为空，实际总有值；D 说只影响日志，与事实相反。A 才是后果：键退化成常量，按主体限流退化成全局限流。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-02-04-o4",
+          "q": "令牌桶容量 3、补充速率每秒 0.5 个，同一瞬间连发 4 次请求，结果是？",
+          "options": [
+            "4 次全部通过，因为桶里还有余量",
+            "前 3 次通过，第 4 次被拒，重试建议约 2 秒",
+            "第 1 次就被拒，因为初始桶是空的",
+            "4 次每隔 2 秒各通过一次，匀速放行"
+          ],
+          "answer": 1,
+          "explain": "A 忽略容量上限就是突发的硬边界；C 以为初始为空，实际初始是满桶；D 把令牌桶当成匀速漏桶。B 与算法一致：容量决定瞬时上限，缺 1 个令牌按每秒 0.5 个需 2 秒补回。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-02-04-o5",
+          "q": "服务要多副本部署，且必须按用户维度限流，计数该放哪里？",
+          "options": [
+            "每个进程内存里各存一份，最简单也不引入外部依赖",
+            "写进业务数据库，每次请求更新一行并加行锁",
+            "放在共享的原子计数器里，例如用 Redis 的自增加过期或脚本，保证所有副本看到同一份计数",
+            "写到本地文件并加文件锁，跨进程也能互斥"
+          ],
+          "answer": 2,
+          "explain": "A 在多副本下把限额放大成副本数倍；B 每请求写库并加锁，限流本身会成为瓶颈与故障点；D 的文件锁只在同一台机器有效，跨主机失效。C 用共享原子计数换来跨副本一致。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-02-04-s1",
+          "task": "实现签名令牌认证与按主体限流：用 hmac 签发与校验令牌，把限流放在认证之后的依赖链上，用令牌桶按主体计数，并断言同一出口地址下两个主体互不牵连。",
+          "scaffold": "\"\"\"认证与限流骨架。\"\"\"\n\nimport base64\nimport hashlib\nimport hmac\nimport time\nfrom dataclasses import dataclass, field\n\nfrom fastapi import Depends, FastAPI\nfrom fastapi.responses import JSONResponse\nfrom fastapi.security import HTTPAuthorizationCredentials, HTTPBearer\nfrom fastapi.testclient import TestClient\n\nSECRET = b\"local-demo-secret\"\n\n\ndef issue_token(subject: str) -> str:\n    # 在这里补全：把主体与签名拼起来做 base64，签名用 hmac 加 SECRET\n    ...\n\n\ndef verify_token(token: str) -> str | None:\n    # 在这里补全：解 base64、拆出主体与签名、用常量时间比较验签，失败返回 None\n    ...\n\n\n@dataclass\nclass SubjectRateLimiter:\n    capacity: float = 3.0\n    refill_per_second: float = 0.5\n    buckets: dict = field(default_factory=dict)\n\n    def consume(self, key: str, now: float | None = None) -> tuple[bool, float]:\n        # 在这里补全：按经过时间补令牌、判断是否放行、算需要等待的秒数\n        ...\n\n\nlimiter = SubjectRateLimiter()\nbearer = HTTPBearer(auto_error=False)\n\n\ndef get_principal(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):\n    # 在这里补全：缺头与坏签名都按未认证处理，成功返回主体\n    ...\n\n\ndef enforce_rate_limit(principal=Depends(get_principal)):\n    # 在这里补全：按主体消费配额，超限时抛出带等待时间的异常\n    ...\n\n\n@app.get(\"/reports\")\ndef reports(principal=Depends(enforce_rate_limit)) -> dict:\n    ...\n\n\ndef main() -> None:\n    client = TestClient(app)\n    # 在这里补全：断言无凭证 401、坏签名 401、3 次通过后第 4 次 429、另一主体仍 200\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "solution": "\"\"\"认证放依赖链、限流按主体维度：先认出是谁，再按谁计数。\n\n运行: python sol_04.py\n\"\"\"\n\nimport base64\nimport hashlib\nimport hmac\nimport time\nfrom dataclasses import dataclass, field\n\nfrom fastapi import Depends, FastAPI, Request\nfrom fastapi.responses import JSONResponse\nfrom fastapi.security import HTTPAuthorizationCredentials, HTTPBearer\nfrom fastapi.testclient import TestClient\n\nSECRET = b\"local-demo-secret\"\n\n\ndef issue_token(subject: str) -> str:\n    body = subject.encode()\n    sig = hmac.new(SECRET, body, hashlib.sha256).hexdigest()[:16]\n    return base64.urlsafe_b64encode(body + b\":\" + sig.encode()).decode()\n\n\ndef verify_token(token: str) -> str | None:\n    try:\n        raw = base64.urlsafe_b64decode(token.encode())\n        subject, sig = raw.rsplit(b\":\", 1)\n    except (ValueError, base64.binascii.Error):\n        return None\n    expected = hmac.new(SECRET, subject, hashlib.sha256).hexdigest()[:16]\n    if not hmac.compare_digest(sig.decode(), expected):\n        return None\n    return subject.decode()\n\n\n@dataclass\nclass Bucket:\n    tokens: float\n    updated: float\n\n\n@dataclass\nclass SubjectRateLimiter:\n    \"\"\"令牌桶按主体计数；IP 只是认证缺失时的兜底键。\"\"\"\n\n    capacity: float = 3.0\n    refill_per_second: float = 0.5\n    buckets: dict[str, Bucket] = field(default_factory=dict)\n\n    def consume(self, key: str, now: float | None = None) -> tuple[bool, float]:\n        now = time.monotonic() if now is None else now\n        bucket = self.buckets.get(key) or Bucket(self.capacity, now)\n        elapsed = max(0.0, now - bucket.updated)\n        bucket.tokens = min(self.capacity, bucket.tokens + elapsed * self.refill_per_second)\n        bucket.updated = now\n        if bucket.tokens >= 1.0:\n            bucket.tokens -= 1.0\n            self.buckets[key] = bucket\n            return True, 0.0\n        self.buckets[key] = bucket\n        wait = (1.0 - bucket.tokens) / self.refill_per_second\n        return False, round(wait, 3)\n\n\nlimiter = SubjectRateLimiter()\nbearer = HTTPBearer(auto_error=False)\n\n\n@dataclass\nclass Principal:\n    subject: str\n\n\nclass Unauthenticated(Exception):\n    pass\n\n\nclass RateLimited(Exception):\n    def __init__(self, retry_after: float) -> None:\n        self.retry_after = retry_after\n\n\napp = FastAPI()\n\n\n@app.exception_handler(Unauthenticated)\nasync def on_unauthenticated(request: Request, exc: Unauthenticated) -> JSONResponse:\n    return JSONResponse(\n        status_code=401,\n        content={\"code\": \"UNAUTHORIZED\", \"message\": \"凭证无效或缺失\"},\n        headers={\"WWW-Authenticate\": \"Bearer\"},\n    )\n\n\n@app.exception_handler(RateLimited)\nasync def on_rate_limited(request: Request, exc: RateLimited) -> JSONResponse:\n    return JSONResponse(\n        status_code=429,\n        content={\"code\": \"RATE_LIMITED\", \"message\": \"请求过于频繁\"},\n        headers={\"Retry-After\": str(int(exc.retry_after) + 1)},\n    )\n\n\ndef get_principal(\n    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),\n) -> Principal:\n    if credentials is None or credentials.scheme.lower() != \"bearer\":\n        raise Unauthenticated(\"缺少 Bearer 令牌\")\n    subject = verify_token(credentials.credentials)\n    if subject is None:\n        raise Unauthenticated(\"令牌签名不匹配\")\n    return Principal(subject=subject)\n\n\ndef enforce_rate_limit(principal: Principal = Depends(get_principal)) -> Principal:\n    allowed, retry_after = limiter.consume(principal.subject)\n    if not allowed:\n        raise RateLimited(retry_after)\n    return principal\n\n\n@app.get(\"/reports\")\ndef reports(principal: Principal = Depends(enforce_rate_limit)) -> dict[str, str]:\n    return {\"subject\": principal.subject}\n\n\ndef main() -> None:\n    client = TestClient(app)\n    alice = issue_token(\"alice\")\n    bob = issue_token(\"bob\")\n\n    assert client.get(\"/reports\").status_code == 401\n    assert client.get(\"/reports\", headers={\"Authorization\": \"Bearer forged:xx\"}).status_code == 401\n\n    for _ in range(3):\n        ok = client.get(\"/reports\", headers={\"Authorization\": f\"Bearer {alice}\"})\n        assert ok.status_code == 200, ok.text\n        assert ok.json() == {\"subject\": \"alice\"}\n\n    blocked = client.get(\"/reports\", headers={\"Authorization\": f\"Bearer {alice}\"})\n    assert blocked.status_code == 429, blocked.text\n    assert int(blocked.headers[\"Retry-After\"]) >= 1\n\n    # 同一台机器（TestClient 的对端地址相同）上的另一个主体不受影响。\n    other = client.get(\"/reports\", headers={\"Authorization\": f\"Bearer {bob}\"})\n    assert other.status_code == 200, other.text\n    assert other.json()[\"subject\"] == \"bob\"\n\n    fresh = SubjectRateLimiter()\n    assert fresh.consume(\"k\", now=100.0) == (True, 0.0)\n    assert fresh.consume(\"k\", now=100.0)[0] is True\n    assert fresh.consume(\"k\", now=100.0)[0] is True\n    assert fresh.consume(\"k\", now=100.0)[0] is False\n    assert fresh.consume(\"k\", now=100.0 + 1.0 / 0.5 * 1.0)[0] is True\n    assert fresh.consume(\"other\", now=100.0)[0] is True\n\n    print(\"sol_04 ok: 401/429 语义、按主体分桶、NAT 下互不牵连\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否让缺失认证头与被篡改的令牌都返回 401，并带上认证挑战头",
+            "能否让容量为 3 的桶在第 4 次请求时返回 429，且重试建议不小于 1 秒",
+            "能否证明另一个主体在甲被拒时依然返回 200，说明计数键是主体而非地址",
+            "能否把限流器的时间参数改成可注入的，让测试不依赖真实等待"
+          ],
+          "hints": [
+            "先写签发与校验两个纯函数并单独测通，再挂到依赖里，排查范围会小很多。",
+            "限流器把「当前时间」做成参数，测试里传固定值，就不需要 sleep。",
+            "断言互不牵连时，两个令牌来自同一台客户端即可，重点是换主体后计数要清零。"
+          ]
+        }
+      ]
+    },
+    "07-02-05": {
+      "concept": {
+        "oneLine": "响应发出之后后台任务才跑，依赖清理排在最后，请求级资源不能跨这条线",
+        "points": [
+          "顺序固定：处理函数返回、响应发出、后台任务执行、yield 依赖的清理。后台任务运行期间请求级资源还活着，但响应已无法更改。",
+          "后台任务的失败不回流：响应已经发给客户端，异常只进服务端日志，调用方看到的是成功。",
+          "BackgroundTasks 在同进程内执行，不持久化、不重试、进程退出即丢，只适合可重建的收尾工作。",
+          "请求级会话的生死由依赖清理决定，跨出这条链的延迟执行（自己起协程、丢线程池、定时器）会拿到已关闭的资源。",
+          "要保证不丢就必须用持久化队列，把任务写进可恢复存储再交给独立的工作进程消费。"
+        ],
+        "terms": [
+          {
+            "name": "请求作用域",
+            "def": "一次请求从进入到依赖清理之间的资源生命周期"
+          },
+          {
+            "name": "BackgroundTasks",
+            "def": "随响应一起登记、在响应发送后于同进程执行的任务集合"
+          },
+          {
+            "name": "退出回调",
+            "def": "yield 依赖里 yield 之后的代码，在响应发出后被反向执行"
+          },
+          {
+            "name": "持久化队列",
+            "def": "把任务写入可恢复存储、由独立工作进程消费并支持重试的机制"
+          }
+        ]
+      },
+      "principle": {
+        "body": "把一次请求拆成四段：求解依赖、处理函数、发送响应、执行退出回调。后台任务在处理函数里登记，真正执行点在响应发送之后、退出回调之前。实测打点顺序是响应就绪、后台完成、会话关闭；把后台任务里的等待设为 50 毫秒，依赖清理的时间戳被推后了同样的量级，说明这段时间里连接与事务都还没释放。\n\n这条顺序解释两个常见误判。一是响应已发出不等于请求已结束：请求作用域还没结束，后台任务仍占着请求级资源，慢任务把连接池的占用时间拉长到处理时间加后台时间。二是后台任务失败用户看不到：响应已经写完，任务抛异常时客户端拿到的仍是 200 与完整响应体，异常只进日志。\n\n设计动因是别让客户端等非关键路径。代价是这条路径没有可靠性保证：任务活在进程内存里，重启、滚动发布、容器被杀都会丢；没有重试、没有去重、也没有可见的失败队列；CPU 密集任务会直接占住事件循环所在进程，拖慢同进程的其他请求。\n\n失效边界在资源生死由谁管。请求级会话由依赖的 finally 关闭，这个关闭发生在后台任务之后，所以任务里用它看似能跑；但只要把执行再往外推一层，在任务里再起协程、丢进线程池，或者任务本身慢到跨过清理点，就会拿到已关闭的连接。正确做法是让任务自己开会话，或者只传纯数据。\n\n可验证结论：打点顺序为响应就绪、后台完成、会话关闭；后台任务抛异常时响应仍是 200；任务自己新建的会话与请求会话是两个不同对象。",
+        "source": null,
+        "pitfalls": [
+          "把请求的数据库会话直接传给后台任务，短任务碰巧能跑，一旦任务变慢或内部再起协程就撞上已关闭的连接。",
+          "用后台任务承担必须成功的动作（扣款、发券、发邮件），进程重启就永久丢失，且没有任何补偿入口。",
+          "后台任务里做 CPU 密集计算，占住事件循环所在进程，同进程的其他请求延迟一起上升。",
+          "以为响应发出就等于请求结束，把耗时统计停在响应处，后台任务的失败与耗时完全不在监控里。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-02-05-o1",
+          "q": "BackgroundTasks 与持久化任务队列最本质的差别在哪？",
+          "options": [
+            "前者只能在异步处理函数里使用，后者不限同步或异步",
+            "前者在同进程、响应发出后执行，不持久化也不重试；后者写入可恢复存储、由独立工作进程消费并可重试",
+            "前者能跨机器分发任务，后者只能单机运行",
+            "前者一定比后者快，所以应当优先选前者"
+          ],
+          "answer": 1,
+          "explain": "A 编造了使用限制，同步处理函数同样能登记任务；C 把分发能力说反了，进程内任务无法跨机器；D 用速度替代可靠性判断。B 指出真正的分界：任务是否离开进程、是否可恢复。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-02-05-o2",
+          "q": "一次请求里，处理函数返回、响应发出、后台任务、yield 依赖的清理，四者的先后是？",
+          "options": [
+            "处理函数、依赖清理、响应发出、后台任务",
+            "依赖清理、处理函数、后台任务、响应发出",
+            "响应发出、依赖清理、后台任务",
+            "处理函数返回、响应发出、后台任务、依赖清理"
+          ],
+          "answer": 3,
+          "explain": "A 让资源在处理函数之后立刻释放，后台任务就拿不到它；B 把清理放到最前，逻辑上不可能；C 把清理排在后台任务之前，与实测相反。D 才是这条链的真实顺序。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-02-05-o3",
+          "q": "后台任务里抛出未被捕获的异常，调用方会看到什么？",
+          "options": [
+            "500，响应体里带异常类型与消息",
+            "422，因为异常被当成参数校验失败",
+            "已经发出的响应不变，通常是 200，异常只进服务端日志",
+            "连接被重置，客户端收到空响应"
+          ],
+          "answer": 2,
+          "explain": "A 假设还能改写响应，但响应已经写完；B 把任意异常都归成校验失败；D 描述的是连接层故障，不是任务异常。C 才对：失败只发生在服务端，客户端无从得知。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-02-05-o4",
+          "q": "后台任务先等待 0.05 秒再写库，依赖在 finally 里记录 session.close，处理函数记录 response.ready，日志里三者的顺序是？",
+          "options": [
+            "response.ready → background.done → session.close",
+            "response.ready → session.close → background.done",
+            "background.done → response.ready → session.close",
+            "session.close → response.ready → background.done"
+          ],
+          "answer": 0,
+          "explain": "B 让清理抢在后台任务之前，等于假设响应一发出就释放资源；C 把后台任务排到响应之前，那就不叫后台；D 把清理放到最前。A 与实测一致，等待的时间也计入资源占用。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-02-05-o5",
+          "q": "响应之后要做三件事：给用户发确认邮件、生成缩略图、记录审计日志。哪套安排最稳？",
+          "options": [
+            "三件事都交给后台任务，响应最快",
+            "三件事都在处理函数里同步做完再返回，保证不丢",
+            "三件事都用发射后不管的协程，最省事",
+            "必须不丢的邮件与审计进持久化队列，缩略图这类可重建的交给后台任务，且都不复用请求会话"
+          ],
+          "answer": 3,
+          "explain": "A 让必须成功的动作承担进程重启即丢的风险；B 把非关键路径塞回响应时间；C 连失败都无人知晓，进程退出任务一起消失。D 按「能否重建、能否丢失」分派，并断开与请求会话的绑定。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-02-05-s1",
+          "task": "演示请求生命周期：用依赖管理一个可关闭的会话，在处理函数里登记后台任务，记录各阶段时间点并断言顺序是处理函数、后台任务、依赖清理，同时让后台任务使用自己新建的会话。",
+          "scaffold": "\"\"\"请求生命周期骨架。\"\"\"\n\nimport time\nfrom dataclasses import dataclass, field\n\nfrom fastapi import BackgroundTasks, Depends, FastAPI\nfrom fastapi.testclient import TestClient\n\ntimeline: list = []\n\n\ndef mark(name: str) -> None:\n    timeline.append((name, time.monotonic()))\n\n\n@dataclass\nclass Session:\n    store: list = field(default_factory=list)\n    closed: bool = False\n\n    def add(self, row: str) -> None:\n        # 在这里补全：已关闭时抛错，否则写入\n        ...\n\n    def close(self) -> None:\n        # 在这里补全：标记关闭并打点\n        ...\n\n\nclass SessionFactory:\n    def __init__(self) -> None:\n        self.sessions: list = []\n\n    def __call__(self) -> Session:\n        session = Session()\n        self.sessions.append(session)\n        return session\n\n\nfactory = SessionFactory()\n\n\ndef get_request_session():\n    session = Session()\n    try:\n        yield session\n    finally:\n        # 在这里补全：关闭请求会话并打点\n        ...\n\n\napp = FastAPI()\n\n\ndef persist(rows: list) -> None:\n    # 在这里补全：用自己的会话写入，不要复用请求会话\n    ...\n\n\n@app.post(\"/events\")\ndef create_event(\n    payload: dict,\n    background_tasks: BackgroundTasks,\n    request_session: Session = Depends(get_request_session),\n) -> dict:\n    # 在这里补全：写入请求会话、登记后台任务、打点并返回统计\n    ...\n\n\ndef main() -> None:\n    client = TestClient(app)\n    # 在这里补全：断言顺序是 处理函数 → 后台任务 → 依赖清理\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "solution": "\"\"\"请求生命周期：响应先发出，后台任务再跑，依赖清理排在最后。\n\n运行: python sol_05.py\n\"\"\"\n\nimport time\nfrom dataclasses import dataclass, field\n\nfrom fastapi import BackgroundTasks, Depends, FastAPI\nfrom fastapi.testclient import TestClient\n\ntimeline: list[tuple[str, float]] = []\n\n\ndef mark(name: str) -> None:\n    timeline.append((name, time.monotonic()))\n\n\n@dataclass\nclass Session:\n    \"\"\"模拟一次数据库会话：close 之后不可再用。\"\"\"\n\n    store: list[str] = field(default_factory=list)\n    closed: bool = False\n\n    def add(self, row: str) -> None:\n        if self.closed:\n            raise RuntimeError(\"session 已关闭\")\n        self.store.append(row)\n\n    def close(self) -> None:\n        self.closed = True\n        mark(\"session.close\")\n\n\nclass SessionFactory:\n    \"\"\"后台任务要用自己的会话，而不是请求那一个。\"\"\"\n\n    def __init__(self) -> None:\n        self.sessions: list[Session] = []\n\n    def __call__(self) -> Session:\n        session = Session()\n        self.sessions.append(session)\n        return session\n\n\nfactory = SessionFactory()\n\n\ndef get_request_session():\n    session = Session()\n    try:\n        yield session\n    finally:\n        session.close()\n\n\napp = FastAPI()\n\n\ndef persist(rows: list[str]) -> None:\n    time.sleep(0.05)  # 模拟写库耗时，期间请求上下文仍然挂着\n    session = factory()\n    for row in rows:\n        session.add(row)\n    mark(\"background.done\")\n\n\n@app.post(\"/events\")\ndef create_event(\n    payload: dict,\n    background_tasks: BackgroundTasks,\n    request_session: Session = Depends(get_request_session),\n) -> dict[str, object]:\n    row = str(payload[\"name\"])\n    request_session.add(row)\n    background_tasks.add_task(persist, [row])\n    mark(\"response.ready\")\n    return {\"accepted\": row, \"rows_in_request\": len(request_session.store)}\n\n\ndef main() -> None:\n    client = TestClient(app)\n    response = client.post(\"/events\", json={\"name\": \"signup\"})\n    assert response.status_code == 200, response.text\n    assert response.json() == {\"accepted\": \"signup\", \"rows_in_request\": 1}, response.json()\n\n    names = [name for name, _ in timeline]\n    assert names == [\"response.ready\", \"background.done\", \"session.close\"], names\n\n    background_done = dict(timeline)[\"background.done\"]\n    ready = dict(timeline)[\"response.ready\"]\n    assert background_done - ready >= 0.04, \"后台任务确实占住了一个请求周期\"\n    assert dict(timeline)[\"session.close\"] > background_done, \"清理排在后台任务之后\"\n\n    assert len(factory.sessions) == 1\n    assert factory.sessions[0].store == [\"signup\"], \"后台任务用自己的会话写入\"\n\n    # 后台任务写坏东西也改不了已经发出的响应。\n    bad = TestClient(app)\n    response = bad.post(\"/events\", json={\"name\": \"x\" * 1000})\n    assert response.status_code == 200\n\n    print(\"sol_05 ok: 顺序 = 响应 → 后台任务 → 依赖清理；后台用自己的会话\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否用打点证明顺序是处理函数、后台任务、依赖清理，而不是清理抢在任务之前",
+            "能否证明后台任务执行期间请求会话尚未关闭，从而说明资源占用被延长",
+            "能否让后台任务使用自己新建的会话，并验证它与请求会话是两个不同对象",
+            "能否说明为什么必须成功的动作不能放在这条路径上"
+          ],
+          "hints": [
+            "用单调时钟记录时间点，比较先后而不是依赖打印顺序。",
+            "会话对象加一个关闭标记，写入时检查它，就能把「已关闭」这类错误显式暴露出来。",
+            "后台任务里用会话工厂新建一个会话，观察它和请求会话不是同一个对象。"
+          ]
+        }
+      ]
+    },
+    "07-02-06": {
+      "concept": {
+        "oneLine": "偏移量要数据库丢掉前 N 行，游标把上次位置编进请求直接定位索引",
+        "points": [
+          "偏移分页的成本随深度增长：数据库必须产生并丢弃前 offset 行，深页等价于一次大范围扫描后丢掉结果。",
+          "游标分页把上一页最后一行的排序键编码进请求，下一页用范围条件从索引定位，成本与页深无关。",
+          "游标必须带唯一 tiebreaker（通常是主键），排序键重复时只靠它会跳过或重复同值行。",
+          "排序字段与过滤字段都要走白名单映射，参数化查询只能绑定值，绑不了列名与排序方向。",
+          "两种分页各有适用面：需要跳到任意页并显示总数时用偏移，需要深度滚动与稳定顺序时用游标。"
+        ],
+        "terms": [
+          {
+            "name": "偏移分页",
+            "def": "用 LIMIT 与 OFFSET 取第 N 页，取之前要先数过前面所有行"
+          },
+          {
+            "name": "游标分页",
+            "def": "用排序键加主键的严格大于条件定位下一页起点的取数方式"
+          },
+          {
+            "name": "tiebreaker",
+            "def": "排序键不唯一时补上的唯一列，保证顺序是全序、翻页不重不漏"
+          },
+          {
+            "name": "覆盖索引",
+            "def": "查询需要的列都在索引里，扫描时不必回到主表取行"
+          }
+        ]
+      },
+      "principle": {
+        "body": "偏移分页的代价写在执行计划里。按复合索引排序取前 20 行、偏移 4000 行时，计划显示为扫描：数据库沿索引顺序走，数到第 4000 行才开始取，前面 4000 行全部被丢弃，成本与偏移量成正比，被丢弃的行仍然消耗输入输出与处理器时间。换成游标写法，用排序键与主键的行值比较加严格大于条件，计划变成索引查找，直接从定位点读 20 行，与页深无关。\n\n偏移分页还有一致性问题。翻页期间只要有新行插到已展示区之前，窗口就整体后移，第二页首行会重复第一页已展示过的行。实测按分数与主键排序取前三行，插入一条分数更小的行后再取偏移 3，首行正是上一页的末行。游标以最后一行作锚点，新行排在锚点之后会被正常纳入，之前则不会出现，因此不重不漏。\n\n游标要正确必须补唯一键。排序键非唯一时，只写排序键大于锚点会漏掉与锚点同值但尚未展示的行；只用排序键做锚点，同值区间的行要么被跳过要么被反复取到。所以游标要携带排序键与主键两元组，索引也必须是这两列的复合索引，否则查找会退化成扫描。\n\n代价与边界：游标只能顺序前后翻，不支持跳到任意页，也算不出总页数；换排序字段就要重新签发游标；游标是客户端可见状态，要防篡改。偏移分页在需要跳到指定深页与显示总数的后台场景仍更合适。另一条边界是注入：参数化只能绑定值，列名与升降序是语句结构，必须经白名单映射。\n\n可验证结论：同一张表上深偏移的计划含扫描、游标的计划含查找；游标遍历全表的序列与一次性全量查询完全一致且无重复；非法排序字段被白名单拒绝。",
+        "source": null,
+        "pitfalls": [
+          "用很大的偏移量翻深页，看着只返回 20 行，实际数据库扫过并丢弃前面几万行，接口尾延迟随页深线性上升。",
+          "游标只带排序键不带主键，排序键大量重复时翻页开始跳行，用户发现列表里少了条目却查不出原因。",
+          "把排序字段直接拼进语句字符串，参数化只保护了值，排序子句里的列名成为注入入口。",
+          "把总数与游标分页一起做，每次翻页都多一次全表计数，省下的深页成本又被计数吃回去。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-02-06-o1",
+          "q": "游标分页与偏移分页最本质的差别是什么？",
+          "options": [
+            "偏移分页要求数据库先产生并丢弃前 offset 行，游标把上次的位置编进请求、直接从索引定位",
+            "游标分页会把全部结果缓存在服务端，所以更快",
+            "偏移分页更快，因为可以同时算出总数",
+            "两者只在请求参数名上不同，服务端实现一致"
+          ],
+          "answer": 0,
+          "explain": "B 把游标说成服务端缓存，实际状态在客户端携带的游标里；C 混淆了「能算总数」与「更快」，深页时偏移更慢；D 抹掉了成本模型的差异。A 指出成本来源：是否要走过被丢弃的行。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-02-06-o2",
+          "q": "游标分页为什么必须携带唯一 tiebreaker（通常是主键）？",
+          "options": [
+            "为了让地址更短，便于分享与缓存",
+            "因为 SQL 不允许只按一列排序",
+            "因为每张表的查询都必须把主键投影出来",
+            "排序键不唯一时同值行顺序不稳定，只靠它会跳过或重复这些行"
+          ],
+          "answer": 3,
+          "explain": "A 与目的无关，多带字段只会让地址更长；B 与事实相反，单列排序完全合法；C 是语法误解，投影里并不需要主键。D 说明游标需要全序：排序键相等时必须有第二个键把顺序钉死。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-02-06-o3",
+          "q": "接口用字符串拼接的方式把排序字段与方向放进排序子句，只把方向限制成升序或降序，风险在哪？",
+          "options": [
+            "没有风险，因为方向已经限死，注入路径被堵住",
+            "排序字段仍可注入，例如塞入分号加删表语句，排序字段必须走白名单映射而不是拼接",
+            "数据库会自动转义排序子句后面的内容，无需处理",
+            "参数化查询能覆盖排序子句里的列名，只要改成占位符即可"
+          ],
+          "answer": 1,
+          "explain": "A 只堵了一半，字段名仍是拼进语句的结构片段；C 高估了数据库的自动转义，标识符位置不做参数化；D 是常见误解，占位符只能绑定值，绑不了列名。B 给出正确做法。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-02-06-o4",
+          "q": "按分数与主键排序取偏移 0 的前三行，然后插入一行分数更小的记录，再取偏移 3 的前三行，第二次结果的首行是什么？",
+          "options": [
+            "与插入前完全一致，插入不影响已有分页",
+            "就是刚插入的那一行",
+            "是插入前第一页的末行，出现跨页重复",
+            "查询会抛主键冲突异常"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了偏移窗口会整体后移；B 混淆了「排在最前」与「出现在第二页」，插入行落在第一页；D 插入本身合法不会冲突。C 描述的是窗口位移造成的重复。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-02-06-o5",
+          "q": "后台管理表格要能跳到第 500 页并显示总数，前台信息流是无限滚动，两处分别用什么分页？",
+          "options": [
+            "都用游标，实现统一，前台后台共用一套参数",
+            "后台用偏移分页以满足跳页与总数，前台用游标分页以稳定深翻，各自接受对方的代价",
+            "都用偏移分页，简单可靠，深页慢一点可以接受",
+            "都用游标，并把全量数据缓存到内存里以便跳页"
+          ],
+          "answer": 1,
+          "explain": "A 让后台失去跳页能力，游标无法直接定位第 N 页；C 把前台的深翻成本留成隐患，越刷越慢；D 用缓存绕开问题，内存随数据量线性增长。B 按「是否需要随机定位」分工。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-02-06-s1",
+          "task": "在同一张表上实现偏移分页与游标分页：游标携带分数与主键并用行值比较定位，遍历全表要与全量查询完全一致，再对比两种写法的执行计划与插入后的一致性表现。",
+          "scaffold": "\"\"\"分页骨架：实现偏移分页与游标分页并对比。\"\"\"\n\nimport base64\nimport json\nimport sqlite3\nfrom dataclasses import dataclass\n\nMAX_LIMIT = 100\nSORTABLE = {\"score\": \"score\", \"created_at\": \"created_at\"}\n\n\ndef resolve_sort(field: str) -> str:\n    # 在这里补全：白名单映射，非法字段抛 ValueError\n    ...\n\n\ndef clamp_limit(limit: int, default: int = 20) -> int:\n    # 在这里补全：非正数回落默认值，超上限按上限截断\n    ...\n\n\n@dataclass(frozen=True)\nclass Cursor:\n    score: int\n    item_id: int\n\n    def encode(self) -> str:\n        # 在这里补全：把两元组编码成 URL 安全的字符串\n        ...\n\n\ndef decode_cursor(token: str) -> Cursor:\n    ...\n\n\ndef build_db(rows: int = 5000) -> sqlite3.Connection:\n    ...\n\n\ndef page_offset(conn: sqlite3.Connection, offset: int, limit: int) -> list:\n    ...\n\n\ndef page_keyset(conn: sqlite3.Connection, cursor, limit: int) -> tuple:\n    # 在这里补全：用行值比较定位起点，返回本页行与下一页游标\n    ...\n\n\ndef explain(conn: sqlite3.Connection, sql: str, params: tuple) -> list:\n    ...\n\n\ndef main() -> None:\n    conn = build_db()\n    # 在这里补全：断言游标遍历无重无漏、偏移分页在插入后重复、计划分别含 SCAN 与 SEARCH\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "solution": "\"\"\"两种分页：偏移量会随深度退化，游标只做一次索引定位。\n\n运行: python sol_06.py\n\"\"\"\n\nimport base64\nimport json\nimport sqlite3\nfrom dataclasses import dataclass\n\nMAX_LIMIT = 100\nSORTABLE = {\"score\": \"score\", \"created_at\": \"created_at\"}\n\n\ndef resolve_sort(field: str) -> str:\n    \"\"\"排序字段只认白名单，绝不把请求里的字符串拼进 SQL。\"\"\"\n    try:\n        return SORTABLE[field]\n    except KeyError as exc:\n        raise ValueError(f\"不支持的排序字段: {field}\") from exc\n\n\ndef clamp_limit(limit: int, default: int = 20) -> int:\n    if limit <= 0:\n        return default\n    return min(limit, MAX_LIMIT)\n\n\n@dataclass(frozen=True)\nclass Cursor:\n    score: int\n    item_id: int\n\n    def encode(self) -> str:\n        raw = json.dumps([self.score, self.item_id], separators=(\",\", \":\")).encode()\n        return base64.urlsafe_b64encode(raw).decode().rstrip(\"=\")\n\n\ndef decode_cursor(token: str) -> Cursor:\n    padded = token + \"=\" * (-len(token) % 4)\n    score, item_id = json.loads(base64.urlsafe_b64decode(padded.encode()))\n    return Cursor(score=int(score), item_id=int(item_id))\n\n\ndef build_db(rows: int = 5000) -> sqlite3.Connection:\n    conn = sqlite3.connect(\":memory:\")\n    conn.execute(\"CREATE TABLE items (id INTEGER PRIMARY KEY, score INTEGER, created_at TEXT)\")\n    conn.executemany(\n        \"INSERT INTO items (id, score, created_at) VALUES (?, ?, ?)\",\n        [(i, i % 10, f\"2026-05-{i:05d}\") for i in range(1, rows + 1)],\n    )\n    conn.execute(\"CREATE INDEX idx_score_id ON items (score, id)\")\n    return conn\n\n\ndef page_offset(conn: sqlite3.Connection, offset: int, limit: int) -> list[tuple[int, int]]:\n    sql = \"SELECT id, score FROM items ORDER BY score, id LIMIT ? OFFSET ?\"\n    return conn.execute(sql, (clamp_limit(limit), offset)).fetchall()\n\n\ndef page_keyset(\n    conn: sqlite3.Connection, cursor: Cursor | None, limit: int\n) -> tuple[list[tuple[int, int]], str | None]:\n    size = clamp_limit(limit)\n    if cursor is None:\n        sql = \"SELECT id, score FROM items ORDER BY score, id LIMIT ?\"\n        rows = conn.execute(sql, (size,)).fetchall()\n    else:\n        # 行值比较需要 SQLite 3.15 以上，好处是可以直接走复合索引的定位。\n        sql = (\n            \"SELECT id, score FROM items \"\n            \"WHERE (score, id) > (?, ?) \"\n            \"ORDER BY score, id LIMIT ?\"\n        )\n        rows = conn.execute(sql, (cursor.score, cursor.item_id, size)).fetchall()\n    if not rows:\n        return rows, None\n    last_id, last_score = rows[-1]\n    return rows, Cursor(score=last_score, item_id=last_id).encode()\n\n\ndef explain(conn: sqlite3.Connection, sql: str, params: tuple) -> list[str]:\n    return [row[-1] for row in conn.execute(\"EXPLAIN QUERY PLAN \" + sql, params)]\n\n\ndef main() -> None:\n    conn = build_db()\n    print(\"sqlite\", sqlite3.sqlite_version)\n\n    # 1) 游标翻完全表：与单次全量顺序完全一致，不重不漏。\n    walked: list[int] = []\n    cursor: Cursor | None = None\n    while True:\n        rows, token = page_keyset(conn, cursor, 300)\n        if not rows:\n            break\n        walked.extend(item_id for item_id, _ in rows)\n        cursor = decode_cursor(token) if token else None\n        if cursor is None:\n            break\n    expected = [r[0] for r in conn.execute(\"SELECT id FROM items ORDER BY score, id\")]\n    assert walked == expected, \"游标分页必须无重复无遗漏\"\n    assert len(set(walked)) == len(walked) == 5000\n\n    # 2) 偏移分页在插队插入后会重复吐出一条已展示过的行。\n    first_page = page_offset(conn, 0, 3)\n    conn.execute(\n        \"INSERT INTO items (id, score, created_at) VALUES (?, ?, ?)\",\n        (9001, -1, \"2026-04-00001\"),\n    )\n    second_page = page_offset(conn, 3, 3)\n    assert first_page[0][0] != 9001\n    assert second_page[0][0] == first_page[-1][0], (\n        f\"偏移分页受插入影响，第二页首行 {second_page[0][0]} 应是第一页末行 \"\n        f\"{first_page[-1][0]} 的重复\"\n    )\n\n    # 3) 执行计划：偏移量是扫描丢弃，游标是索引定位。\n    offset_plan = explain(\n        conn,\n        \"SELECT id, score FROM items ORDER BY score, id LIMIT 20 OFFSET 4000\",\n        (),\n    )\n    keyset_plan = explain(\n        conn,\n        \"SELECT id, score FROM items WHERE (score, id) > (?, ?) \"\n        \"ORDER BY score, id LIMIT 20\",\n        (5, 100),\n    )\n    assert any(\"SCAN\" in step for step in offset_plan), offset_plan\n    assert any(\"SEARCH\" in step for step in keyset_plan), keyset_plan\n\n    # 4) 深页耗时差：偏移量要走过被丢弃的行，游标直接从定位点开始。\n    def cost(sql: str, params: tuple, rounds: int = 200) -> float:\n        start = __import__(\"time\").perf_counter()\n        for _ in range(rounds):\n            conn.execute(sql, params).fetchall()\n        return __import__(\"time\").perf_counter() - start\n\n    deep_offset = cost(\n        \"SELECT id, score FROM items ORDER BY score, id LIMIT 20 OFFSET 4500\", ()\n    )\n    deep_keyset = cost(\n        \"SELECT id, score FROM items WHERE (score, id) > (?, ?) \"\n        \"ORDER BY score, id LIMIT 20\",\n        (5, 4500),\n    )\n    assert deep_keyset < deep_offset, (deep_keyset, deep_offset)\n\n    # 5) 过滤与排序都要收敛到白名单。\n    assert resolve_sort(\"score\") == \"score\"\n    for bad in (\"id; DROP TABLE items\", \"password\", \"score desc\"):\n        try:\n            resolve_sort(bad)\n        except ValueError:\n            pass\n        else:\n            raise AssertionError(f\"非法排序字段应被拒绝: {bad}\")\n    assert clamp_limit(0) == 20 and clamp_limit(10_000) == MAX_LIMIT\n\n    filtered = conn.execute(\n        \"SELECT id, score FROM items WHERE score >= ? ORDER BY score, id LIMIT ?\",\n        (8, clamp_limit(5)),\n    ).fetchall()\n    assert all(score >= 8 for _, score in filtered) and len(filtered) == 5\n\n    print(\"sol_06 ok: 游标稳定、偏移位移、计划 SCAN/SEARCH、白名单生效\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否用游标遍历全表，并证明结果与一次性全量查询的序列完全一致、无重复无遗漏",
+            "能否构造一次插入，让偏移分页的第二页首行等于第一页末行，从而看到跨页重复",
+            "能否用执行计划区分两种写法，一个显示扫描、一个显示索引查找",
+            "能否让非法的排序字段被白名单拒绝，并说明参数化为什么挡不住列名注入"
+          ],
+          "hints": [
+            "先把游标编码与解码写成一对纯函数，单独测通再接到查询里。",
+            "复合索引的列顺序要与排序键一致，否则计划里看不到索引查找。",
+            "验证一致性时不要只看条数，把整条序列与全量查询逐项比较。"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,749 @@
+{
+  "topicId": "03-04",
+  "leaves": {
+    "03-04-01": {
+      "concept": {
+        "oneLine": "省掉 def 与名字的单表达式函数，代价是失去了命名带来的调试线索",
+        "points": [
+          "lambda 的语法是 lambda 参数表: 表达式，表达式的值自动成为返回值，没有 return 的位置",
+          "它与 def 创建的是同一种 function 对象，调用开销相同，说 lambda 更快的说法没有字节码依据",
+          "循环里创建的 lambda 通过闭包引用循环变量，调用时才解析，因此全部指向最后一次的变量值",
+          "lambda 不能承载语句、注解与多行分支，复杂逻辑写成 def 更便于测试、复用与定位故障"
+        ],
+        "terms": [
+          {
+            "name": "匿名函数",
+            "def": "没有绑定名字的函数对象，它的 __name__ 与 __qualname__ 都显示为 <lambda>"
+          },
+          {
+            "name": "表达式体",
+            "def": "lambda 唯一的函数体形式，求值结果直接作为调用返回值，不需要 return 语句"
+          },
+          {
+            "name": "晚绑定",
+            "def": "闭包中的自由变量在调用时才解析，而不是在函数对象创建时取一份值快照"
+          },
+          {
+            "name": "可序列化性",
+            "def": "对象能否被 pickle 按模块名加点号路径重新找到，lambda 因名字不存在而不具备"
+          }
+        ]
+      },
+      "principle": {
+        "body": "lambda 在编译期被处理成一个只做两件事的代码对象：求值那条表达式，把结果返回。参数表照常编译成形参声明，函数体只有一个表达式，编译器在末尾补上返回指令。运行时它与 def 走同一路径，得到同一种 function 对象，调用开销完全相同，所以「lambda 比 def 快」在字节码层面没有依据。\n\n设计动因只有一个：在需要函数值的位置直接内联。sorted(rows, key=lambda r: r[1]) 读起来就是按第二个字段排；换成 def 要先把函数写到别处、起个名字、再回头引用。语言刻意不给 lambda 加语句块：一旦允许语句，它立刻变成 def 的同义词，两套等价语法只会增加阅读负担。代价也随之固定，不能写多行逻辑，不能加注解，不能写文档字符串。\n\n调试上的损失来自命名。lambda 的 __name__ 与 __qualname__ 都是 <lambda>，代码对象的 co_name 同样如此，traceback 只剩文件名、行号和 <lambda>。名字还决定可序列化性：pickle 按模块名加属性名查找对象，<lambda> 在模块里并不存在，序列化直接抛 PicklingError，因此 lambda 既不能交给进程池，也不能落进缓存文件。\n\n晚绑定是第二条边界。lambda 体内的自由变量在调用时从闭包解析，不在定义时取快照；循环里创建的一批 lambda 引用同一个变量，循环结束时它只剩最后一个值。修法是用默认参数把当前值钉住，或改用 def 包一层把值转成参数。\n\n可验证判据：(lambda: 0).__name__ 得到 <lambda>；pickle.dumps(lambda x: x) 抛 PicklingError。",
+        "source": null,
+        "pitfalls": [
+          "在 lambda 里塞三目表达式加推导式加海象运算符的复合逻辑，出错时 traceback 只有 <lambda> 和行号，无法判断是哪一步算错",
+          "用 [lambda: i for i in range(n)] 建一批回调，全部返回同一个最终值，绑定要在默认参数里取值或改用 def 包一层",
+          "把 lambda 塞进配置再交给进程池或缓存文件，序列化阶段直接抛 PicklingError，任务在启动前就失败",
+          "以为 lambda 调用比 def 快，把热路径上的具名函数改成 lambda，实测没有差异，反而丢掉了可读的函数名"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-04-01-o1",
+          "q": "关于 lambda 与 def 创建出来的对象，下列哪一项描述是准确的？",
+          "options": [
+            "lambda 创建的是另一种函数对象，只能在排序或过滤这类回调场景里被调用",
+            "def 会创建函数对象，而 lambda 只完成一次表达式求值，不产生可调用的对象",
+            "两者创建的都是同一种 function 对象，差别在命名与函数体只能是单个表达式",
+            "lambda 的调用开销明显更小，因为它不需要为每次调用创建新的栈帧"
+          ],
+          "answer": 2,
+          "explain": "A 编出了两种函数对象，实际 type(lambda: 0) 就是 function；B 把表达式求值当成了返回结果，lambda 本身就返回函数对象；D 错在开销判断，两者都走同一套调用协议，帧一样要建。C 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-04-01-o2",
+          "q": "从语言实现的角度看，lambda 里为什么写不了 return、assert 或赋值语句？",
+          "options": [
+            "语法上函数体位置只接受一个表达式，该表达式的值由编译器补成返回值",
+            "解释器在运行期检查函数体，发现语句就抛 SyntaxError",
+            "lambda 的函数体被编译成生成器，语句与生成器的语义无法共存",
+            "lambda 缺少 __code__ 属性，因此装不下多行逻辑的字节码"
+          ],
+          "answer": 0,
+          "explain": "B 把编译期的语法限制说成运行期检查，SyntaxError 在解析阶段就出现；C 把 lambda 与生成器混为一谈，它返回的是普通函数；D 说反了，lambda 有完整的 __code__。A 描述的语法约束才准确。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-04-01-o3",
+          "q": "下面这段代码打印出来的结果是什么，原因是什么？\nfuncs = [lambda: i for i in range(3)]\nprint([f() for f in funcs])",
+          "options": [
+            "[0, 1, 2]，因为每次迭代都把当时的 i 复制进了新函数",
+            "[3, 3, 3]，因为循环结束后 i 的值是 3",
+            "抛 NameError，因为 lambda 体内看不到循环变量",
+            "[2, 2, 2]，因为闭包在调用时才解析 i，此时它停在最后一个值"
+          ],
+          "answer": 3,
+          "explain": "A 假设了定义时快照，闭包不复制值；B 把 range(3) 的终点当成了变量终值，i 停在 2；C 说错了作用域，推导式的作用域外层的 i 仍可被闭包读到。D 描述的晚绑定才是真实原因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-04-01-o4",
+          "q": "下面代码两次打印分别是什么？\nops = {'add': lambda a, b: a + b, 'mul': lambda a, b: a * b}\nprint(ops['add'](2, 3), ops['mul'].__name__)",
+          "options": [
+            "5 mul",
+            "5 <lambda>",
+            "6 <lambda>",
+            "抛 KeyError，因为 lambda 不能作为字典的值"
+          ],
+          "answer": 1,
+          "explain": "A 以为字典键会变成函数名，实际 __name__ 由创建方式决定；C 算错了加法，2 加 3 是 5 不是 6；D 完全不成立，函数对象做字典值完全合法。B 才是真实输出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-04-01-o5",
+          "q": "要给一批记录排序，排序键需要取字段、处理字段缺失、还要按类型分档，哪种写法最合适？",
+          "options": [
+            "把三段逻辑用三目表达式拼进一个 lambda，保持调用处只有一行",
+            "在调用处写 lambda，出错时靠行号定位具体是哪一段逻辑",
+            "先按字段排序，再对缺失项单独排序，最后手工拼接两个结果",
+            "定义具名函数作 key，把缺失处理与分档写成带注释的几步，再按名传入"
+          ],
+          "answer": 3,
+          "explain": "A 把可读性押在一行上，lambda 一旦出错 traceback 只给 <lambda>；B 明知定位困难还主动选它，属于自找麻烦；C 分两趟排序容易在并列与边界上出错，还多一次遍历。D 才对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-04-01-s1",
+          "task": "建一个运算分发表：用 lambda 注册加、减、乘三种运算，除法改写为具名函数 safe_div 并做除零校验；再实现 failing_frame_name 触发异常后取出最内层帧的函数名，用断言证明 lambda 与具名函数在 traceback 里留下的名字不同。",
+          "scaffold": "import sys\nimport traceback\n\nOPS = {}\n\n\ndef apply_all(start, pairs):\n    # 逐个查表求值\n    pass\n\n\ndef failing_frame_name(func, *args):\n    # 触发异常，取最内层帧的函数名\n    pass\n\n\nif __name__ == '__main__':\n    print(apply_all(0, [('add', 3)]))",
+          "solution": "import sys\nimport traceback\n\nOPS = {\n    'add': lambda a, b: a + b,\n    'sub': lambda a, b: a - b,\n    'mul': lambda a, b: a * b,\n}\n\n\ndef safe_div(a, b):\n    if b == 0:\n        raise ZeroDivisionError('除数不能为 0')\n    return a / b\n\n\nOPS['div'] = safe_div\n\n\ndef apply_all(start, pairs):\n    total = start\n    for name, operand in pairs:\n        total = OPS[name](total, operand)\n    return total\n\n\ndef failing_frame_name(func, *args):\n    try:\n        func(*args)\n    except Exception:\n        tb = sys.exc_info()[2]\n        return traceback.extract_tb(tb)[-1].name\n    return ''\n\n\ndef main() -> None:\n    assert apply_all(0, [('add', 3), ('mul', 4)]) == 12\n    assert apply_all(10, [('sub', 4), ('div', 2)]) == 3.0\n\n    assert failing_frame_name(lambda a, b: a / b, 1, 0) == '<lambda>'\n    assert failing_frame_name(safe_div, 1, 0) == 'safe_div'\n    assert OPS['add'].__name__ == '<lambda>'\n    assert safe_div.__name__ == 'safe_div'\n\n    try:\n        apply_all(1, [('div', 0)])\n    except ZeroDivisionError as exc:\n        assert '除数' in str(exc)\n    else:\n        raise AssertionError('除零必须报错')\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 __name__ 的取值说清 lambda 与具名函数在 traceback 里的差别",
+            "apply_all 是否能对同一条流水线连续施加多个运算且顺序正确",
+            "safe_div 的除零错误是否带可读信息而不是裸的 ZeroDivisionError",
+            "是否没有把需要分支判断的除法硬塞进 lambda"
+          ],
+          "hints": [
+            "先想清楚异常对象上挂着什么：sys.exc_info() 的第三个元素是 traceback 链",
+            "traceback.extract_tb 返回的是帧摘要列表，最内层在末尾，试着一层层打印 name 看结构"
+          ]
+        }
+      ]
+    },
+    "03-04-02": {
+      "concept": {
+        "oneLine": "把逐元素变换交给现成的高阶函数，用惰性换内存，用推导式换可读",
+        "points": [
+          "map 与 filter 返回惰性迭代器而不是列表，能一遍流过大数据，但只能消费一次且不支持 len 与切片",
+          "map 可同时接收多个可迭代对象，按最短的那个截断；filter 允许 function 传 None 按真值筛选，map 传 None 直接报错",
+          "推导式能表达变换加过滤加嵌套的多步逻辑，map 只能做元素个数与顺序都不变的一对一映射",
+          "被映射的函数是 C 实现的内置时 map 通常更快，是 Python 函数时两者差距会被函数体抵消"
+        ],
+        "terms": [
+          {
+            "name": "惰性迭代器",
+            "def": "只在下游索取时才算下一个元素的迭代器，map 与 filter 的返回值都属于这一类"
+          },
+          {
+            "name": "逐元素映射",
+            "def": "对序列每个元素套同一个函数，元素个数与先后顺序保持不变"
+          },
+          {
+            "name": "真值筛选",
+            "def": "按元素自身的布尔值决定去留，filter 的 function 传 None 时就是这种行为"
+          },
+          {
+            "name": "列表推导式",
+            "def": "在一个表达式里完成遍历、变换与条件过滤，结果立刻物化成列表"
+          }
+        ]
+      },
+      "principle": {
+        "body": "map 对象内部保存两类东西：待调用的函数，以及每个可迭代参数各自的迭代器。每次 next() 它对每个迭代器各取一项、装成参数元组、调用函数；任一迭代器抛 StopIteration 整轮立刻结束，已取到的值被丢弃。多序列按最短截断就是这条实现的直接结果。filter 保存谓词与迭代器，循环取项直到谓词为真才交出元素；谓词传 None 时改用真值判断，而 map 的 function 传 None 抛 TypeError。\n\n速度差异取决于哪一层在跑循环。推导式的 for 由字节码驱动，每个元素要执行 FOR_ITER、LOAD、CALL 一串指令；map 的循环体在 C 里，每次迭代只剩一次函数调用。被映射的函数若是 C 实现的内置，如 str.strip、abs，这次调用也不进 Python 帧，整条链留在 C 层，大数据上能测出加速；若是 lambda 或 def，调用照样建帧，省下的只有字节码循环那一小块。因此用 map 加 lambda 替代本可直接写的推导式，通常既没换来速度又丢了可读性。\n\nmap 与 filter 来自函数式传统，保留它们是为了让已有具名函数能被直接复用，也让管道式代码不必为一步映射造一个推导式；推导式承担更复杂的形态，包括变换加过滤、嵌套遍历与结果立刻物化。选型可落成三问：函数是否已有名字，下游能否接受惰性迭代器，是否需要过滤或多层展开。\n\n失效边界集中在惰性与截断。两者返回的都是一次性迭代器，第二次遍历得到空且不报错；没有 len，也不能切片；多序列截断会把长出来的记录静默丢掉。可验证判据：list(map(pow, [2, 3, 4], [1, 2])) 只得到两项；对同一个 map 对象取两次 list，第二次为空。",
+        "source": null,
+        "pitfalls": [
+          "把 map 的返回值存进变量当列表反复用，第二次遍历拿到空，下游统计变成 0 也不报错",
+          "用 map 配多序列对齐两份数据，长度不等时按最短静默截断，多出来的记录凭空消失且无告警",
+          "相信 map 一定比推导式快，把可读的推导式改成 map 加 lambda，实测差距落在噪声里",
+          "用 filter(None, values) 过滤空值，连 0 和 0.0 一起滤掉，金额为零的记录被悄悄吞掉"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-04-02-o1",
+          "q": "map 的返回值与列表推导式的产物，本质差别在哪里？",
+          "options": [
+            "两者都立刻算出完整结果，只是 map 的函数参数写在前面",
+            "map 返回惰性迭代器且只能消费一次，推导式立刻构建出一个新列表",
+            "map 返回生成器函数，推导式返回元组，所以前者不能索引",
+            "filter 返回列表，map 返回迭代器，两者产物类型相反"
+          ],
+          "answer": 1,
+          "explain": "A 忽略了惰性，map 不预先计算任何元素；C 把 map 对象与生成器函数混为一谈，还把推导式的结果类型说成元组；D 把 filter 说成返回列表，它同样返回惰性对象。B 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-04-02-o2",
+          "q": "当被映射的函数是内置函数时，map 往往比等价推导式快，根本原因是什么？",
+          "options": [
+            "map 会把传入的函数改写成等价的 C 代码再执行",
+            "map 会按元素值缓存结果，重复出现的元素只算一次",
+            "map 在内部把多个元素分批交给工作线程并行处理",
+            "map 的遍历循环在 C 层完成，每项只剩一次函数调用，省掉了逐元素的字节码执行"
+          ],
+          "answer": 3,
+          "explain": "A 编造了一个不存在的改写过程，函数还是原来那个；B 把 map 与记忆化混为一谈，它不做任何缓存；C 把并发引入单线程函数，标准库 map 不做并行。D 才是 C 层循环带来的收益。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-04-02-o3",
+          "q": "下面写法会得到什么结果，问题出在哪里？\nstream = map(str.strip, [' a ', ' b '])\nprint(list(stream))\nprint(list(stream))",
+          "options": [
+            "第二次打印空列表，因为 map 对象是迭代器，位置状态只有一份",
+            "两次都打印 ['a', 'b']，因为 map 每次都会重新遍历输入",
+            "第二次抛 StopIteration，迭代器耗尽后继续索取会报错",
+            "第二次抛 ValueError，因为输入列表已经被消费掉了"
+          ],
+          "answer": 0,
+          "explain": "B 假设 map 保留输入副本，它只持有迭代器引用；C 把列表转换时的内部异常外泄了，list() 会把 StopIteration 当正常结束；D 报的异常类型不对，消费迭代器不会改动原列表。A 才对。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-04-02-o4",
+          "q": "下面代码的输出是什么？\nprint(list(map(pow, [2, 3, 4], [1, 2])))",
+          "options": [
+            "[2, 9, 64]",
+            "抛 TypeError，因为两个序列长度不一致",
+            "[2, 9]",
+            "[3, 8]"
+          ],
+          "answer": 2,
+          "explain": "A 以为会补齐继续算第三项，短的迭代器耗尽后整轮就停；B 默认会校验长度，map 并不报错；D 把幂的底数与指数顺序反了，2 的 1 次方是 2 不是 3。C 描述的截断结果才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-04-02-o5",
+          "q": "已有一个具名函数 normalize，要作用在二十万个元素上，下游本身就是逐项消费的循环，且要求峰值内存最低，哪种写法最合适？",
+          "options": [
+            "写 [normalize(x) for x in items]，先拿到完整列表再交给下游",
+            "写 list(map(normalize, items))，显式物化以便下游复用",
+            "直接写 map(normalize, items) 交给下游逐项消费，不提前物化",
+            "写 filter(normalize, items)，用谓词形式顺便完成映射"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都把二十万项一次性放进内存，峰值等于全量；D 混淆了映射与筛选，filter 会按真值决定去留而不是产出映射结果。C 保持惰性，峰值内存恒定。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-04-02-s1",
+          "task": "为同一个规整化函数 normalize 实现三条管线：列表推导式版、map 加 filter 版、惰性截取版，用断言验证三者对同一输入结果一致；再写一组断言证明 map 对象只能消费一次、filter 的 None 谓词会连 0 一起滤掉。",
+          "scaffold": "from itertools import islice\n\n\ndef normalize(text):\n    return text.strip().lower()\n\n\ndef via_listcomp(lines):\n    pass\n\n\ndef via_map_filter(lines):\n    pass\n\n\ndef lazily(lines, limit):\n    pass\n\n\nif __name__ == '__main__':\n    print(via_listcomp(['  A ', '']))",
+          "solution": "from itertools import islice\n\n\ndef normalize(text: str) -> str:\n    return text.strip().lower()\n\n\ndef via_listcomp(lines):\n    return [normalize(line) for line in lines if normalize(line)]\n\n\ndef via_map_filter(lines):\n    stripped = map(normalize, lines)\n    return list(filter(None, stripped))\n\n\ndef lazily(lines, limit: int):\n    stream = filter(None, map(normalize, lines))\n    return list(islice(stream, limit))\n\n\ndef main() -> None:\n    lines = ['  Alpha ', '', ' Beta', '   ', 'GAMMA  ']\n\n    expected = ['alpha', 'beta', 'gamma']\n    assert via_listcomp(lines) == expected\n    assert via_map_filter(lines) == expected\n    assert lazily(lines, 2) == ['alpha', 'beta']\n\n    stream = map(normalize, lines)\n    assert next(stream) == 'alpha'\n    assert list(stream)[:2] == ['', 'beta']\n    assert list(stream) == [], 'map 对象只能消费一次'\n\n    nums = [0, 1, 2, 3]\n    assert list(filter(None, nums)) == [1, 2, 3]\n    assert [value for value in nums if value] == [1, 2, 3]\n\n    try:\n        list(map(None, nums))\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('map 的 function 不能是 None')\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 map 与推导式在产物类型上的差别，而不是只背语法",
+            "三条管线对同一输入的输出是否完全一致，包括空串与纯空白行",
+            "是否验证了 map 对象第二次被索取时返回空而不是重复数据",
+            "lazily 是否真的只取前 limit 个元素，没有把整个输入先物化"
+          ],
+          "hints": [
+            "先用一组带空串和纯空白的输入跑三条管线，结果不一致的地方就是理解偏差所在",
+            "想清楚 filter 的 None 谓词到底按什么判断：不是判空字符串，而是判元素的布尔值"
+          ]
+        }
+      ]
+    },
+    "03-04-03": {
+      "concept": {
+        "oneLine": "用 C 实现的取值器替代一次性匿名函数，既省调用开销又能被序列化",
+        "points": [
+          "itemgetter 用下标取值 obj[key]，attrgetter 用 getattr 取属性，二者都是 C 类型，调用时不进入 Python 帧",
+          "传多个键时 itemgetter 与 attrgetter 返回元组，正好构成一次比较完成多级排序的 key",
+          "attrgetter 支持点号路径逐层取属性，itemgetter 不做路径解析，只按给定键做一次下标访问",
+          "lambda 无法被 pickle，itemgetter 与 attrgetter 可以，这决定了它们能否作为参数传给另一个进程"
+        ],
+        "terms": [
+          {
+            "name": "取值器",
+            "def": "把取值动作包装成可调用对象的工具，operator 模块的 itemgetter 与 attrgetter 属此类"
+          },
+          {
+            "name": "可序列化",
+            "def": "对象能被 pickle 编码成字节流并在别处还原，前提是能按模块级名字查找到"
+          },
+          {
+            "name": "多级排序键",
+            "def": "key 返回元组，排序时按元组位置依次比较，前面相等才比较后面"
+          },
+          {
+            "name": "方法调用器",
+            "def": "methodcaller 把取到某个方法再调用这一步包成可调用对象，与取值器同一族"
+          }
+        ]
+      },
+      "principle": {
+        "body": "itemgetter 构造时把键元组存进一个 C 结构体。被调用时对单个键直接走下标协议取一次值，多个键则依次取值装进元组返回。attrgetter 把点号切成名字元组，逐层取属性。两者都是 C 里的可调用类型，tp_call 直接指向 C 函数，每次调用既不创建 Python 帧，也不执行字节码。\n\n与 lambda 的差距需要量化，否则容易误判。排序时 key 只在预处理阶段被调用 n 次，主导成本的是 O(n log n) 次元素比较。换成 itemgetter 省掉的是 n 次 Python 函数调用的开销，整体加速取决于 n 与比较本身的代价：十万元素能测出差距，一百个元素时落在噪声里。说换 operator 就能让排序快一个数量级，方向是错的。\n\n可序列化的机制值得单独讲。pickle 遇到不能自动识别的对象时按名字查找：记录模块名、属性名与构造参数，还原时重新调用一次构造。itemgetter 的名字在 operator 里稳定存在，键又能被 pickle，整条路径成立。lambda 的限定名是 <lambda>，模块里没有这个属性，查找失败即抛 PicklingError。这直接决定一个 key 函数能不能交给进程池、能不能写进缓存文件。\n\n失效边界集中在协议不匹配。itemgetter 对没有 __getitem__ 的对象抛 TypeError，attrgetter 对缺失属性抛 AttributeError，键不存在时 itemgetter 抛 KeyError；attrgetter 走点号路径时若中间层是 None，抛的仍是 AttributeError，看起来像字段名写错。可验证判据：pickle.loads(pickle.dumps(itemgetter(1)))(['a', 'b']) 得到 'b'。",
+        "source": null,
+        "pitfalls": [
+          "对普通对象用 itemgetter 加字段名去排序，对象没有下标协议，直接抛 not subscriptable 的 TypeError",
+          "attrgetter 走点号路径时中途遇到 None 抛 AttributeError，被误判成字段名拼写错误",
+          "以为换成 itemgetter 能让排序快一个数量级，实测只省下少量 key 调用时间，瓶颈仍在比较",
+          "把 lambda 当排序键传给进程池，序列化阶段就抛 PicklingError，任务在子进程启动前整体失败"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-04-03-o1",
+          "q": "itemgetter 与 attrgetter 在取值方式上的差别是什么？",
+          "options": [
+            "前者只取字典的键，后者只取列表的下标位置",
+            "两者都走 getattr，只是失败时抛出的异常类型不同",
+            "前者只能用于元组，后者只能用于字典这类映射对象",
+            "前者用 obj[key] 走下标协议，后者用 getattr 按属性名逐层取"
+          ],
+          "answer": 3,
+          "explain": "A 把两者的适用范围收窄了，itemgetter 对列表和字典都能用；B 把两条完全不同的取值路径合并成一条；C 同样缩小了适用范围且颠倒了归属。D 描述的两条路径才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-04-03-o2",
+          "q": "把排序键从 lambda r: r[1] 换成 itemgetter(1)，速度提升来自哪里？",
+          "options": [
+            "itemgetter 是 C 类型，调用不创建 Python 帧；lambda 每次调用都要执行一遍字节码",
+            "itemgetter 会记住上一次取到的值，重复元素直接复用结果",
+            "itemgetter 跳过了哈希查找，把下标访问改成指针偏移",
+            "sorted 对 itemgetter 走另一套排序算法，比较次数更少"
+          ],
+          "answer": 0,
+          "explain": "B 把取值器说成缓存器，它每次调用都重新取；C 描述的实现细节不成立，列表下标本来就是偏移；D 编造了并行算法，sorted 对任何 key 都用同一套排序。A 才是真实原因。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-04-03-o3",
+          "q": "对一组普通类实例执行 sorted(data, key=itemgetter('name'))，会发生什么？",
+          "options": [
+            "正常按 name 排序，因为 itemgetter 会自动回退到属性访问",
+            "抛 KeyError，因为这些实例里没有名为 name 的键",
+            "抛 TypeError，实例不支持下标访问，下标协议无法完成",
+            "排序成功但顺序不可预测，回退路径按对象地址比较"
+          ],
+          "answer": 2,
+          "explain": "A 假设了自动回退，itemgetter 只走下标协议，不会改走属性；B 报的异常不对，KeyError 属于映射键缺失；D 编了一个按地址比较的回退，取值失败时不会产生顺序。C 才是真实后果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-04-03-o4",
+          "q": "下面代码输出什么？\nfrom operator import itemgetter\n\nrows = [('b', 2), ('a', 1), ('b', 0)]\nprint(sorted(rows, key=itemgetter(0, 1)))",
+          "options": [
+            "[('b', 0), ('b', 2), ('a', 1)]",
+            "[('a', 1), ('b', 0), ('b', 2)]",
+            "[('a', 1), ('b', 2), ('b', 0)]",
+            "抛 TypeError，因为 key 返回了元组"
+          ],
+          "answer": 1,
+          "explain": "A 只按第二个字段排了，忽略了第一个分量优先；C 在第一个分量相同时没有继续比较第二项；D 说反了，元组正好可比较，是支持的多级键形态。B 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-04-03-o5",
+          "q": "要把排序键函数交给多进程 worker，键必须能被序列化，同时希望取值尽量快，哪种最合适？",
+          "options": [
+            "直接用 lambda，写法最短，语义也最直观",
+            "写一个闭包捕获字段名，再返回内部函数作键",
+            "用 partial 包一个 lambda，把字段名提前绑定进去",
+            "用 operator.itemgetter 加字段名，它是 C 类型且构造参数可序列化"
+          ],
+          "answer": 3,
+          "explain": "A 的 lambda 找不到模块级名字，pickle 直接抛 PicklingError；B 的闭包同样不可序列化，内部函数没有模块级路径；C 只是把不可序列化的 lambda 塞进了 partial，序列化时仍失败。D 对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-04-03-s1",
+          "task": "用 itemgetter 对二元组列表做两级排序，用 attrgetter 对 dataclass 记录做两级排序；再用 pickle 序列化往返证明两种取值器可用而 lambda 不可用，并用断言验证对普通对象误用 itemgetter 会抛 TypeError。",
+          "scaffold": "import pickle\nfrom dataclasses import dataclass\nfrom operator import attrgetter, itemgetter\n\n\n@dataclass\nclass Player:\n    name: str\n    score: int\n\n\ndef rank_rows(rows):\n    pass\n\n\ndef rank_players(players):\n    pass\n\n\nif __name__ == '__main__':\n    print(rank_rows([('b', 2), ('a', 3)]))",
+          "solution": "import pickle\nfrom dataclasses import dataclass\nfrom operator import attrgetter, itemgetter\n\n\n@dataclass\nclass Player:\n    name: str\n    score: int\n\n\ndef rank_rows(rows):\n    return sorted(rows, key=itemgetter(1, 0))\n\n\ndef rank_players(players):\n    return sorted(players, key=attrgetter('score', 'name'))\n\n\ndef can_pickle(target) -> bool:\n    try:\n        pickle.dumps(target)\n    except Exception:\n        return False\n    return True\n\n\ndef main() -> None:\n    rows = [('b', 2), ('a', 3), ('c', 2)]\n    assert rank_rows(rows) == [('b', 2), ('c', 2), ('a', 3)]\n    assert rows == [('b', 2), ('a', 3), ('c', 2)], 'sorted 不改原序列'\n\n    players = [Player('b', 2), Player('a', 3), Player('c', 2)]\n    ordered = rank_players(players)\n    assert [p.name for p in ordered] == ['b', 'c', 'a']\n\n    key = itemgetter(1, 0)\n    assert key(['x', 'y']) == ('y', 'x')\n    assert pickle.loads(pickle.dumps(key))(['x', 'y']) == ('y', 'x')\n    assert pickle.loads(pickle.dumps(attrgetter('score')))(Player('z', 7)) == 7\n\n    assert not can_pickle(lambda record: record[1])\n    assert can_pickle(key)\n\n    try:\n        sorted([Player('a', 1)], key=itemgetter('name'))\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('对象不支持下标访问时必须抛 TypeError')\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "rank_rows 是否在第一个分量相等时才去比较第二个分量",
+            "rank_players 是否用一次 attrgetter 传两个名字完成两级排序",
+            "能否说清 lambda 序列化失败的机制是模块里查不到 <lambda> 这个名字",
+            "对 dataclass 实例误用 itemgetter 时是否确实得到 TypeError 而不是悄悄成功"
+          ],
+          "hints": [
+            "先分别打印 itemgetter(1) 与 attrgetter('score') 的调用结果，确认两条取值路径不同",
+            "序列化实验只要 dump 一次就够，异常类型会直接告诉你对象是按名字查找失败的"
+          ]
+        }
+      ]
+    },
+    "03-04-04": {
+      "concept": {
+        "oneLine": "把一部分参数提前钉在原函数上，得到一个签名更短、可直接调用的新对象",
+        "points": [
+          "partial(func, 参数) 保存原函数、预绑定的位置参数与关键字参数，调用时合并后转发给原函数",
+          "预绑定的位置参数从最左边起算，本次传入的位置参数接在后面，无法跳过前面去绑后面的参数",
+          "关键字绑定可以被调用时同名的关键字覆盖，位置绑定不能被覆盖，两种绑定的语义并不对称",
+          "partial 对象带 func、args、keywords 三个属性可内省，inspect.signature 能算出剩余的签名"
+        ],
+        "terms": [
+          {
+            "name": "参数固化",
+            "def": "把某些实参提前绑定到可调用对象上，调用时只需提供剩下的参数"
+          },
+          {
+            "name": "可调用对象",
+            "def": "实现了 __call__ 的对象，partial 实例本身就是这类对象而非函数"
+          },
+          {
+            "name": "关键字覆盖",
+            "def": "调用时传入的同名关键字替换掉预绑定的值，位置参数没有这种行为"
+          },
+          {
+            "name": "partialmethod",
+            "def": "把 partial 绑定成类内方法描述符的变体，用于固化 self 之后的参数"
+          }
+        ]
+      },
+      "principle": {
+        "body": "partial 是一个带 __call__ 的对象，内部保存三样东西：原函数、预绑定的位置参数元组、预绑定的关键字字典。被调用时它把预绑定的位置参数与本次传入的位置参数拼成新元组，把两边关键字合并成新字典，同名时以调用方为准，最后转发给原函数。\n\n由此推出两条顺序规则：位置追加，关键字覆盖。位置追加意味着 partial(f, 1) 永远把 1 钉在第一个形参上，无法空出第一个位置去钉第二个；想固定后面的位置参数只能改用关键字绑定，前提是那个形参有名字。这条规则是理解一切 partial 行为的分水岭，直觉上以为先传哪个就绑哪个，实际按位置从左往右数。\n\n签名视角能把两种绑定区分开。inspect.signature 处理 partial 时移除已绑定的位置参数，关键字绑定的参数则保留为带默认值的 keyword-only 项：partial(connect, port=8080) 得到 (host, *, port=8080, timeout=5)，而 partial(connect, 8080) 得到 (port, timeout=5)。\n\n与默认参数的差别在求值时机与归属。def f(a, b=2) 的默认值在定义时求值一次并成为签名的一部分；partial 在绑定时刻保存引用，原函数不变，生成的是另一个可调用对象，因此同一个函数能派生出多个配置不同的版本。与闭包相比，闭包能插参数到任意位置并在转发前计算，partial 只做重排与固定，但它在函数与绑定值都可序列化时能被 pickle。\n\n失效边界：partial 不校验绑定是否合法，签名冲突要等调用时才抛 TypeError；绑定可变对象保存的是引用；多层 partial 会拼接位置参数，关键字仍按最外层覆盖。",
+        "source": null,
+        "pitfalls": [
+          "写 partial(pow, 2) 想固定指数为 2，结果 2 被当成底数绑到第一个形参，所有幂运算的底数都被写死",
+          "想用 partial 固定第二个位置参数，靠传一个占位值硬凑，调用方多传一个参数就整体错位",
+          "把可变对象绑进 partial 当累积器，多次调用共享同一个列表，结果里带着上一次的残留",
+          "跨进程传 partial 时绑定的是 lambda，序列化在提交任务那一刻就失败，任务根本没进子进程"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-04-04-o1",
+          "q": "functools.partial 调用后生成的对象，准确说是什么？",
+          "options": [
+            "一个与原函数签名完全相同的新函数定义",
+            "原函数的一个视图，修改它会改变原函数的行为",
+            "一个包装过的可调用对象，保存原函数与预绑定参数，调用时合并后转发",
+            "原函数的一次深拷贝，参数值被复制进副本里"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了绑定后签名变短这一事实；B 把包装对象说成视图，partial 从不修改原函数；D 混淆了绑定与复制，绑定只保存引用。C 描述的结构才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-04-04-o2",
+          "q": "partial 对象被调用时，预绑定的位置参数与本次传入的位置参数如何组合？",
+          "options": [
+            "本次传入的覆盖预绑定的，从第一个位置开始逐个替换",
+            "预绑定的排在前面、本次的追加在后面，因此无法跳过前面的位置去绑后面的",
+            "两者按参数名对齐，位置顺序不参与匹配",
+            "预绑定的被丢弃，只使用本次传入的参数"
+          ],
+          "answer": 1,
+          "explain": "A 把关键字覆盖的规则套到了位置参数上，位置绑定不会被覆盖；C 把位置与关键字混为一谈，位置参数根本没有名字可对齐；D 等于否定 partial 的存在意义。B 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-04-04-o3",
+          "q": "执行 square = partial(pow, 2) 之后再调用 square(3)，得到什么，为什么？",
+          "options": [
+            "9，因为 2 被当作指数绑在了最后一个位置",
+            "抛 TypeError，pow 需要两个参数才能调用",
+            "8，因为 partial 会自动把绑定的值当作指数处理",
+            "8，因为 2 被绑到第一个位置形参，本次传入的 3 成为第二个参数"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都假设 partial 会判断参数语义，它只按位置从左往右数；B 错在参数个数，绑一个传一个正好凑齐两个。D 说清了 2 是底数、3 是指数，结果 8。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-04-04-o4",
+          "q": "下面代码两次打印分别是什么？\nfrom functools import partial\n\ndef greet(greeting, name, punct='!'):\n    return f'{greeting}, {name}{punct}'\n\nhello = partial(greet, 'Hello')\nprint(hello('Ann'))\nprint(hello('Ann', punct='?'))",
+          "options": [
+            "Hello, Ann! 与 Hello, Ann?",
+            "Hello, Ann! 与 Hello, Ann!",
+            "第一行抛 TypeError，因为 punct 没有在 partial 里绑定",
+            "Hello, Ann! 与 Hello, Ann?!"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了关键字可被调用方覆盖这条规则；C 弄错了必需参数的范围，punct 有默认值；D 把覆盖当成了叠加，覆盖是替换不是追加。A 才是两次的真实输出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-04-04-o5",
+          "q": "想固定 connect(host, port, timeout) 里的 port，host 与 timeout 仍由调用方决定，最稳妥的写法是哪种？",
+          "options": [
+            "partial(connect, 8080)，让 8080 按位置自动落到 port 上",
+            "partial(connect, port=8080)，host 与 timeout 分别按名传入",
+            "partial(connect, 8080, 5)，把 port 和 timeout 都按位置钉住",
+            "把 port 设成模块级全局变量，调用前后手工改动它的值"
+          ],
+          "answer": 1,
+          "explain": "A 会把 host 的位置吃掉，8080 变成第一个参数；C 钉死了两个参数，timeout 无法再由调用方决定；D 用可变全局状态替代参数绑定，并发下必然互相干扰。B 用关键字定位才准确。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-04-04-s1",
+          "task": "为 connect(host, port, timeout) 做参数固化：用 partial 把 port 固定为关键字，使 host 与 timeout 仍可传入；用断言对比按位置绑定的错误写法；再用 inspect.signature 与 pickle 往返验证剩余签名和可传输性。",
+          "scaffold": "import inspect\nimport pickle\nfrom functools import partial\n\n\ndef connect(host, port, timeout=5):\n    return '{}:{}/{}'.format(host, port, timeout)\n\n\ndef make_client(port):\n    pass\n\n\nif __name__ == '__main__':\n    client = make_client(8080)\n    print(client('a.example'))",
+          "solution": "import inspect\nimport pickle\nfrom functools import partial\n\n\ndef connect(host, port, timeout=5):\n    return '{}:{}/{}'.format(host, port, timeout)\n\n\ndef make_client(port):\n    return partial(connect, port=port)\n\n\ndef main() -> None:\n    client = make_client(8080)\n    assert client('a.example') == 'a.example:8080/5'\n    assert client('a.example', timeout=9) == 'a.example:8080/9'\n    assert client(host='b.example') == 'b.example:8080/5'\n\n    positional = partial(connect, 8080)\n    assert positional('a.example') == '8080:a.example/5'\n\n    signature = inspect.signature(client)\n    assert str(signature) == '(host, *, port=8080, timeout=5)'\n    assert signature.parameters['port'].kind is inspect.Parameter.KEYWORD_ONLY\n\n    restored = pickle.loads(pickle.dumps(client))\n    assert restored('c.example') == 'c.example:8080/5'\n\n    try:\n        client('a.example', 8080)\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('port 已绑定，再按位置传会重复赋值')\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清位置追加与关键字覆盖这两条规则的不对称性",
+            "make_client 生成的客户端是否允许调用方自由指定 host 与 timeout",
+            "inspect.signature 是否把 port 显示成带默认值的 keyword-only 参数，说明它被关键字绑定而不是被位置吃掉",
+            "是否验证了已绑定的关键字再按位置传值会抛 TypeError"
+          ],
+          "hints": [
+            "把 partial(connect, 8080) 与 partial(connect, port=8080) 各调一次，对比两个输出就能看出绑定位置",
+            "想保留某个位置参数的自由，唯一手段是把它前面的参数也用关键字绑定，或者换成闭包"
+          ]
+        }
+      ]
+    },
+    "03-04-05": {
+      "concept": {
+        "oneLine": "把整个序列压成一个值：反复用两参数函数把累积结果与下一个元素折叠起来",
+        "points": [
+          "reduce 从左向右折叠，先拿首元素或初值作累积值，再逐个与后续元素合并成新的累积值",
+          "不给初值时首元素充当起点，空序列上不给初值会抛 TypeError，而不是返回某种单位元",
+          "初值的类型决定结果类型，初值给空列表就折叠成列表，给 0 就只能做数值加法",
+          "reduce 不短路，且只有满足结合律的归约才能安全改写成并行版本"
+        ],
+        "terms": [
+          {
+            "name": "左折叠",
+            "def": "从序列左端开始，把当前累积值与下一个元素一起喂给二元函数，结果成为新累积值"
+          },
+          {
+            "name": "初值",
+            "def": "折叠开始前的累积值，决定结果类型，也决定空序列上的调用是否合法"
+          },
+          {
+            "name": "结合律",
+            "def": "先合并前两个再合并第三个，与先合并后两个结果相同；只有满足它才能打乱折叠顺序"
+          },
+          {
+            "name": "前缀累积",
+            "def": "itertools.accumulate 产出的序列，把每一步折叠的中间结果都保留下来"
+          }
+        ]
+      },
+      "principle": {
+        "body": "reduce 内部只维护一个累积变量。每轮把累积值与下一个元素一起交给二元函数，返回值覆盖累积变量，直到序列取空。整个过程不创建中间序列，辅助空间是常数。没有初始值时它先用迭代器的第一个元素初始化累积变量，这也是空序列上无初值直接抛 TypeError 的原因。方向固定为从左到右，要右折叠得先反转序列。\n\n设计动因来自函数式传统。Python 早期把 reduce 放在内置命名空间，后来因为总能写成循环、可读性并不更好而迁到 functools。保留它是因为部分场景确实更短，比如把一串二元运算折叠成单值。sum、max、min、any、all、str.join 都是特化后的归约，实现更好、语义更明确，能替代时应优先用它们。\n\n失效边界有四条。第一，不短路：any 与 all 在结论确定时提前结束，reduce 一定走完全部元素。第二，对无限迭代器永不终止，想观察中间结果应该用 accumulate 配 islice。第三，初值类型与元素不匹配时，错误在第一次调用二元函数时才爆出来，比如用 0 折叠字符串会抛 TypeError。第四，可变初值保存的是引用，反复当初值会带上一次残留。\n\n结合律决定能不能并行。加法、乘法、集合并满足结合律，可以把长序列切段分别折叠再合并；减法与除法不满足，换并行就算出不同结果。这条判据可直接验证：reduce(sub, [10, 3, 2]) 得到 5，而 10 - (3 - 2) 是 9。另一个可验证事实是单位元：reduce(add, []) 抛 TypeError，sum([]) 返回 0。",
+        "source": null,
+        "pitfalls": [
+          "对空序列直接调用 reduce，缺初值时抛 TypeError，上游把记录全过滤掉后任务在收尾阶段失败",
+          "用 reduce 处理本该短路的判断，any 能提前结束的场景被强行扫完整批数据",
+          "初值类型与元素类型不匹配，初值给 0 再去折叠字符串，第一次二元函数调用就抛 TypeError",
+          "把同一个可变列表当初值反复调用 reduce，第二次结果里混着上一次留下的数据"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-04-05-o1",
+          "q": "reduce 与内置 sum 的关系，哪种说法是准确的？",
+          "options": [
+            "两者完全等价，sum 只是 reduce 的一个别名",
+            "reduce 只能处理数值，sum 还能处理字符串与列表",
+            "sum 是特化后的归约，等于以 0 为初值做加法折叠，且实现上走更快的路径",
+            "reduce 会在结论确定时短路，sum 不会短路"
+          ],
+          "answer": 2,
+          "explain": "A 抹掉了特化与通用折叠的区别，sum 不接受自定义二元函数；B 说反了，reduce 什么类型都能折；D 也不对，reduce 从不短路，两者都不短路。C 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-04-05-o2",
+          "q": "执行 reduce(func, [a, b, c]) 且不提供初值时，第一次调用 func 收到的两个实参是什么？",
+          "options": [
+            "func(0, a)，把 0 当作默认初值",
+            "func(None, a)，把 None 当作默认初值",
+            "先调用 func(a) 得到结果，再与 b 组合",
+            "func(a, b)，首个元素直接充当初始累积值"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都以为存在隐式单位元，reduce 不会替你补 0 或 None；C 描述的是单参数调用，func 必须接受两个参数。D 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-04-05-o3",
+          "q": "执行 reduce(operator.add, []) 的结果是什么？",
+          "options": [
+            "返回 0，因为没有元素时加法结果自然是 0",
+            "抛 TypeError，空序列且未提供初值时没有可用作累积值的首元素",
+            "返回 None，表示没有可折叠的内容",
+            "返回空列表，保持与输入相同的容器类型"
+          ],
+          "answer": 1,
+          "explain": "A 把 sum 的单位元套到了 reduce 上；C 编了一个返回 None 的约定，它并不存在；D 与输入类型无关，reduce 从不返回输入本身。B 描述的 TypeError 才是真实行为。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-04-05-o4",
+          "q": "下面代码两次打印分别是什么？\nfrom functools import reduce\n\nprint(reduce(lambda acc, x: acc + x, [1, 2, 3]))\nprint(reduce(lambda acc, x: acc + [x], 'ab', []))",
+          "options": [
+            "6 与 ['a', 'b']",
+            "6 与 ab",
+            "第一行抛 TypeError，因为空序列不能参与加法",
+            "6 与 ['ab']"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了初值类型决定结果类型，空列表加列表仍是列表；C 看错了行，第一行序列非空且能正常折叠；D 把每轮只追加一个元素当成整体追加。A 才是真实输出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-04-05-o5",
+          "q": "要把两万条记录里的金额累加成总额，最合适的做法是哪一种？",
+          "options": [
+            "直接 sum(amounts)，它是对加法的特化归约，语义最短且实现更快",
+            "用 reduce(operator.add, amounts)，因为通用折叠更灵活",
+            "用 accumulate 取序列的最后一个值，顺便保留中间结果",
+            "用 reduce 配 lambda 显式写出累积表达式，便于以后改动"
+          ],
+          "answer": 0,
+          "explain": "B 为了一点灵活性放弃特化快路径，在这里没有收益；C 会物化整条前缀序列，白白多占内存；D 把最简单的求和写成最长的形式，还更慢。A 最合适。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-04-05-s1",
+          "task": "手写一个左折叠函数 fold，与 functools.reduce 对照验证行为一致；再用断言覆盖三种边界：空序列无初值必须抛 TypeError、初值类型决定结果类型、初值与元素类型不匹配要在第一次合并时报错。最后用 reduce 实现按词分组计数。",
+          "scaffold": "from functools import reduce\nfrom itertools import accumulate\nfrom operator import add\n\n\ndef fold(func, iterable, initializer=None, has_initial=False):\n    pass\n\n\ndef group_count(words):\n    pass\n\n\nif __name__ == '__main__':\n    print(fold(add, [1, 2, 3]))",
+          "solution": "from functools import reduce\nfrom itertools import accumulate\nfrom operator import add\n\n\ndef fold(func, iterable, initializer=None, has_initial=False):\n    iterator = iter(iterable)\n    if has_initial:\n        acc = initializer\n    else:\n        try:\n            acc = next(iterator)\n        except StopIteration:\n            raise TypeError('空序列且没有初值，无法折叠') from None\n    for item in iterator:\n        acc = func(acc, item)\n    return acc\n\n\ndef group_count(words):\n    def step(acc, word):\n        acc[word] = acc.get(word, 0) + 1\n        return acc\n\n    return reduce(step, words, {})\n\n\ndef main() -> None:\n    assert fold(add, [1, 2, 3]) == 6\n    assert reduce(add, [1, 2, 3]) == 6\n    assert fold(add, [1, 2, 3], 10, has_initial=True) == 16\n\n    assert fold(add, ['a', 'b']) == 'ab'\n    assert reduce(lambda acc, x: acc + [x], 'ab', []) == ['a', 'b']\n\n    for func in (fold, reduce):\n        try:\n            func(add, [])\n        except TypeError:\n            pass\n        else:\n            raise AssertionError('空序列且无初值必须抛 TypeError')\n\n    try:\n        reduce(add, ['a', 'b'], 0)\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('初值类型与元素不匹配必须报错')\n\n    assert group_count(['a', 'b', 'a']) == {'a': 2, 'b': 1}\n    assert list(accumulate([1, 2, 3])) == [1, 3, 6]\n    assert list(accumulate([1, 2, 3], initial=0)) == [0, 1, 3, 6]\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "fold 是否在没有初值时用首元素初始化，与 reduce 的行为完全一致",
+            "空序列两种调用路径是否都抛出 TypeError，而不是返回 0 或 None",
+            "能否举例说明初值类型如何改变结果类型，而不只是复述结论",
+            "group_count 是否用可变字典作为累积值并正确处理首次出现的词"
+          ],
+          "hints": [
+            "先只处理非空序列，把循环写通，再回头补空序列与初值两条分支",
+            "想清楚初值参与的位置：它在第一轮就作为 acc 参与合并，而不是最后再加进去"
+          ]
+        }
+      ]
+    },
+    "03-04-06": {
+      "concept": {
+        "oneLine": "递归的可读性靠自动压栈，代价是深度受限，超了就得自己用容器存待办节点",
+        "points": [
+          "每次 Python 调用都会增加解释器维护的递归深度计数，接近 sys.getrecursionlimit() 时抛 RecursionError",
+          "该阈值默认 1000，它只影响检查，不代表真实栈余量，调得过大可能让进程直接崩溃",
+          "CPython 不做尾调用消除，把递归写成尾递归形式并不减少栈帧层数",
+          "显式栈把待处理节点放进 list 或 deque，深度从调用栈搬到堆上，受内存限制而不是 1000"
+        ],
+        "terms": [
+          {
+            "name": "调用栈",
+            "def": "每层函数调用对应一帧，保存返回位置与局部状态，层数就是递归深度"
+          },
+          {
+            "name": "RecursionError",
+            "def": "解释器在深度计数超过阈值时主动抛出的异常，属于 RuntimeError 的子类"
+          },
+          {
+            "name": "尾调用消除",
+            "def": "把尾位置的递归调用改写成跳转以复用当前帧的优化，CPython 未实现"
+          },
+          {
+            "name": "显式栈",
+            "def": "用列表或双端队列自行保存待处理节点，用循环代替函数调用链"
+          }
+        ]
+      },
+      "principle": {
+        "body": "CPython 执行一次 Python 调用时会增加解释器维护的递归深度计数，超过 sys.getrecursionlimit() 就抛 RecursionError，默认阈值是 1000。这个数字是解释器层面的软限制，与真实 C 栈余量并不是一回事：setrecursionlimit 只改检查用的那个数字，不改线程栈大小；把它调到几十万再跑深递归，栈真正耗尽时进程直接崩掉，没有任何 Python 异常可捕获。较新版本让 Python 到 Python 的调用不再逐层深入 C 求值器，可达深度有所提高，但阈值不等于余量这条结论不变。\n\n设计动因是调试信息的完整性。CPython 不做尾调用消除，这是刻意取舍：保留每一层帧，traceback 才能完整显示调用路径与每层局部状态；若把尾调用优化成跳转，出错时只剩最后一层。代价是递归不能当循环用，语言把处理深迭代的责任交回程序员。\n\n显式栈的转换方法很直接：把待处理的节点从函数参数变成容器里的元素。前序深度优先用 list 的 pop 与 append 即可；要保证子节点按原顺序被访问，必须逆序入栈，否则访问顺序被整体翻转，这是最常被忽略的一处。需要后序遍历时，用节点加展开标记的二元组二次入栈；按层遍历换成双端队列的 popleft。\n\n失效边界可归纳成一条判断：深度由代码结构决定且有界时，递归更短更好读；深度由外部输入决定时，比如用户提交的 JSON、目录树、链表，深度不可控，必须迭代。递归每层还有一次调用开销，深链上比循环慢一个量级。可验证判据：sys.getrecursionlimit() 返回 1000；两千层嵌套字典递归求和抛 RecursionError，同一结构用显式栈算出正确总数。",
+        "source": null,
+        "pitfalls": [
+          "线上遇到嵌套极深的 JSON 才想起改迭代，错误在处理到一半时抛出，前半批数据已经写入",
+          "以为调大 setrecursionlimit 就万事大吉，深递归把底层栈撑爆，进程直接消失且没有 traceback",
+          "把递归改写成尾递归形式就以为安全，CPython 不消除尾调用，深度照样累加",
+          "显式栈里按原顺序把子节点 append 进去，遍历顺序被反转，输出与递归版对不上"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-04-06-o1",
+          "q": "RecursionError 的实质是什么？",
+          "options": [
+            "解释器在调用深度达到 sys.getrecursionlimit() 阈值时主动抛出的异常，不是内存耗尽",
+            "操作系统报告栈内存不足后由 Python 转译出来的异常",
+            "递归函数的返回值类型不匹配所导致的类型错误",
+            "只有递归函数会触发，普通循环同样会累积深度"
+          ],
+          "answer": 0,
+          "explain": "B 把两件事混了：真正的栈内存耗尽通常直接崩进程，不会变成可捕获异常；C 混淆了错误类别，它与返回值类型无关；D 说反了，循环不增加调用深度。A 才是准确描述。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-04-06-o2",
+          "q": "把递归改写成尾递归形式，比如 return f(n - 1, acc)，能避免触发 RecursionError 吗？",
+          "options": [
+            "能，尾调用会被解释器自动优化成循环，不再消耗栈帧",
+            "能，只要 return 里不再做加法运算就不会累积栈帧",
+            "不能，但把上限调到极大就能绕过，代价只是运行变慢",
+            "不能，CPython 不做尾调用消除，每次调用仍压一层帧，深度限制照样触发"
+          ],
+          "answer": 3,
+          "explain": "A 把某些函数式语言的特性当成了 Python 的行为；B 用运算法则解释栈帧，两者无关；C 把调大阈值当成安全手段，实际可能让进程崩溃。D 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-04-06-o3",
+          "q": "把 sys.setrecursionlimit 调到二十万之后去跑十万层递归，最可能的后果是什么？",
+          "options": [
+            "正常跑完，只是每一步的检查变慢一些",
+            "仍然抛 RecursionError，因为阈值被硬编码在解释器里改不动",
+            "可能触发底层栈溢出导致进程直接崩溃，因为该函数只改计数器阈值，不改真实栈余量",
+            "解释器会自动切换到迭代执行，不再消耗调用栈"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了真实栈余量，检查通过不代表栈够用；B 说反了，阈值本身正是可改的；D 编造了一个不存在的自动改写。C 描述的现象才是真实风险。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-04-06-o4",
+          "q": "下面代码打印出什么？\ndef walk(node):\n    stack, order = [node], []\n    while stack:\n        cur = stack.pop()\n        order.append(cur['v'])\n        stack.extend(cur.get('kids', []))\n    return order\n\ntree = {'v': 1, 'kids': [{'v': 2}, {'v': 3, 'kids': [{'v': 4}]}]}\nprint(walk(tree))",
+          "options": [
+            "[1, 2, 3, 4]",
+            "[1, 3, 4, 2]",
+            "[4, 3, 2, 1]",
+            "[1, 2, 3]"
+          ],
+          "answer": 1,
+          "explain": "A 假设入栈后按原顺序访问，实际弹出的是后进先出的那一项；C 把整体顺序颠倒了，根节点总是最先弹出；D 漏掉了嵌套的子节点。B 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-04-06-o5",
+          "q": "要遍历用户上传的 JSON，嵌套深度不可预知，可能深达上千层，应该怎么做？",
+          "options": [
+            "直接写递归，真超限了再调大 recursionlimit 继续跑",
+            "用递归并把结果缓存在全局字典里，靠减少重复调用降低深度",
+            "用显式栈或队列做迭代遍历，把待处理节点放在堆上的容器里",
+            "改用生成器递归，生成器的挂起点不占用调用深度"
+          ],
+          "answer": 2,
+          "explain": "A 把调大阈值当成可靠方案，深层输入会让进程崩溃而不是报错；B 的缓存只减少重复计算，不减少单条路径的深度；D 混淆了生成器与调用栈，生成器内部递归同样计入深度。C 才对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-04-06-s1",
+          "task": "构造一条指定深度的链式嵌套字典，实现递归求和与显式栈求和两个版本；用断言验证浅层两者一致、两千层时递归版抛 RecursionError 而迭代版给出正确总数；再用双端队列实现按层遍历并统计节点数。",
+          "scaffold": "import sys\nfrom collections import deque\n\n\ndef make_chain(depth):\n    pass\n\n\ndef sum_recursive(node):\n    pass\n\n\ndef sum_iterative(node):\n    pass\n\n\nif __name__ == '__main__':\n    print(sys.getrecursionlimit())",
+          "solution": "import sys\nfrom collections import deque\n\n\ndef make_chain(depth):\n    node = None\n    for _ in range(depth):\n        node = {'value': 1, 'child': node}\n    return node\n\n\ndef sum_recursive(node):\n    if node is None:\n        return 0\n    return node['value'] + sum_recursive(node['child'])\n\n\ndef sum_iterative(node):\n    total = 0\n    stack = [node]\n    while stack:\n        current = stack.pop()\n        if current is None:\n            continue\n        total += current['value']\n        stack.append(current['child'])\n    return total\n\n\ndef count_levels(node):\n    queue = deque([node]) if node else deque()\n    count = 0\n    while queue:\n        current = queue.popleft()\n        if current is None:\n            continue\n        count += 1\n        queue.append(current['child'])\n    return count\n\n\ndef main() -> None:\n    assert sys.getrecursionlimit() == 1000\n\n    shallow = make_chain(10)\n    assert sum_recursive(shallow) == 10\n    assert sum_iterative(shallow) == 10\n    assert count_levels(shallow) == 10\n\n    deep = make_chain(2000)\n    assert sum_iterative(deep) == 2000\n    assert count_levels(deep) == 2000\n\n    try:\n        sum_recursive(deep)\n    except RecursionError:\n        pass\n    else:\n        raise AssertionError('两千层递归必须触发 RecursionError')\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 getrecursionlimit 是软阈值，与真实栈余量不是一回事",
+            "浅层结构上递归版与迭代版结果是否完全一致",
+            "两千层输入下递归版是否确实抛 RecursionError，而迭代版给出正确总数",
+            "count_levels 是否用双端队列做广度优先，而不是用列表当栈"
+          ],
+          "hints": [
+            "先只测十层的浅结构，确认两版逻辑等价，再去测两千层，否则分不清是逻辑错还是深度错",
+            "把递归里的「待处理列表」抽出来放进局部变量，循环体就是一次弹出加一次追加"
+          ]
+        }
+      ]
+    }
+  }
+}

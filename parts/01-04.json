@@ -1,0 +1,731 @@
+{
+  "topicId": "01-04",
+  "leaves": {
+    "01-04-01": {
+      "concept": {
+        "oneLine": "导入时先查已加载缓存，再查内建模块，最后按搜索路径逐项定位。",
+        "points": [
+          "sys.modules 是已加载模块的字典缓存，命中就直接返回模块对象，不再执行它的顶层代码，这是 import 幂等的根源。",
+          "编译进解释器的内建模块由内建查找器返回，排在文件搜索之前，因此本地同名文件无法遮蔽它们。",
+          "缓存和内置都没命中时，才按 sys.path 的顺序逐项扫描目录，某个路径项命中后立即停止，后面的项不再检查。",
+          "查找失败抛 ModuleNotFoundError，而模块顶层代码执行出错抛的是别的异常，两类报错要分清。",
+          "脚本运行时脚本所在目录会进入 sys.path 前部，这正是本地文件能遮蔽纯 Python 标准库模块的前提。"
+        ],
+        "terms": [
+          {
+            "name": "sys.modules",
+            "def": "解释器维护的已导入模块缓存字典，键是模块全名，值是模块对象本身。"
+          },
+          {
+            "name": "sys.path",
+            "def": "字符串列表，导入系统按它的当前顺序逐项搜索，列表顺序就是优先级。"
+          },
+          {
+            "name": "sys.meta_path",
+            "def": "查找器清单，导入系统按顺序询问每个查找器，第一个给出结果的胜出。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "import 语句先按名字去 sys.modules 里取，取到就把对象直接绑定到当前命名空间，后续步骤全部跳过。这个缓存表是所有导入语义的起点，也是 import 幂等的原因——第二次导入不重复执行模块代码，模块级状态成为进程内单例。\n\n缓存未命中时，解释器按 sys.meta_path 顺序逐个询问查找器。前几项负责解释器内部：编译进可执行文件的内建模块（sys、builtins、marshal 这类）由内建查找器直接返回；之后才是按 sys.path 逐项扫描文件的路径查找器，它在每个目录下尝试匹配包目录、源码文件、扩展模块，哪个查找器先给出结果就停在哪个。\n\n内建模块排在文件搜索之前，是为了让 sys 这类名字不可能被同目录的同名文件劫持；缓存排在最前，是把重复导入压到一次字典查找。两个顺序共同决定了同名遮蔽只在纯 Python 标准库模块上成立：脚本运行时脚本目录被插到 sys.path 首位，同目录的 random.py 会先于标准库 random 命中，而 sys.py 永远不会。\n\n失效边界有三处：缓存命中优先于一切，改了源文件却不重启进程，导入到的仍是旧对象；路径顺序即优先级，改动只影响当前进程，不传给子进程；模块在登记之后、顶层代码执行完之前就已对别人可见，这是循环导入能拿到半成品对象的原因。\n\n可验证结论：空目录放一个只打印一行的 random.py，import random 会打印该行且 random.__file__ 指向该目录；改名后重跑，__file__ 回到标准库路径。换成 sys 不生效，内建查找器不把机会交给文件系统。",
+        "source": null,
+        "pitfalls": [
+          "在同目录下建 random.py 或 typing.py，运行时悄悄遮蔽标准库，报错还说标准库里没有某个名字。",
+          "把模块文件命名成与第三方包同名，编辑器里补全正常，命令行却导入到另一个对象，排查方向被带偏。",
+          "改过 sys.path 或换过实现文件后仍在旧进程里测试，缓存里的模块对象没换，误判成修改没生效。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-04-01-o1",
+          "q": "关于 sys.modules 与 sys.path 的分工，下列哪一项描述准确？",
+          "options": [
+            "sys.modules 是查找缓存，sys.path 是文件搜索路径列表",
+            "sys.modules 记录搜索目录，sys.path 缓存已导入的模块对象",
+            "两者都是目录列表，区别只在于 sys.modules 只存包不存单文件模块",
+            "sys.modules 由使用者手动维护，sys.path 由解释器自动生成"
+          ],
+          "answer": 0,
+          "explain": "B 把两者的职责完全对调，缓存里存的是模块对象而不是目录；C 编造了包与模块的存储差异，单文件模块同样进缓存；D 弄反了维护方，sys.modules 由导入系统写入而不是使用者。A 与运行时行为一致：先按名字在缓存表取，取不到才按路径列表找文件。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-04-01-o2",
+          "q": "内建模块 sys 之所以不会被同目录下的 sys.py 遮蔽，根本原因是什么？",
+          "options": [
+            "内建模块的文件名带保留前缀，目录扫描时会主动跳过",
+            "内建查找器在 sys.meta_path 中位置更靠前，命中后不再走文件系统",
+            "sys.path 里不包含当前目录，所以扫不到同目录下的文件",
+            "解释器启动时会删除所有与内建模块同名的本地文件"
+          ],
+          "answer": 1,
+          "explain": "A 虚构了文件名前缀规则，内建模块根本没有独立文件；C 与事实相反，脚本方式运行时脚本目录会进 sys.path；D 描述了解释器删除用户文件的行为，这不存在。B 才对：查找器按 sys.meta_path 的顺序被询问，内建命中即停，文件搜索这一层根本没有机会执行。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-04-01-o3",
+          "q": "项目目录里存在 utils.py，同时环境里也装了名为 utils 的第三方包，脚本直接 import utils 时最可能发生什么？",
+          "options": [
+            "两份内容被合并，同名函数以后加载的那份为准",
+            "必定抛出 ImportError 并提示命名冲突",
+            "脚本目录位于 sys.path 前部，导入到本地 utils.py，第三方包被整体跳过",
+            "解释器随机选中其中一个，多次运行结果不同"
+          ],
+          "answer": 2,
+          "explain": "A 把包合并的行为安到了模块查找上，两个不同来源的同名单文件不会合并；B 只有同名对象同时被一个路径项命中才谈得上歧义，正常情况是静默选中一个；D 描述成随机，实际顺序由 sys.path 决定且每次都一样。C 正确：脚本方式运行时脚本目录通常排在首位。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-04-01-o4",
+          "q": "在一个空目录下执行下面代码，输出是什么？\nimport sys\nprint('json' in sys.modules, end=' ')\nimport json\nprint('json' in sys.modules)",
+          "options": [
+            "True True",
+            "False False",
+            "抛出 ModuleNotFoundError",
+            "False True"
+          ],
+          "answer": 3,
+          "explain": "A 假设标准库模块在解释器启动时就全部加载，实际是按需导入；B 忽略了 import 语句执行后会把模块登记进缓存；C 把缓存命中判断误当成导入失败，json 是标准库模块不会找不到。D 正确：首次 import 之前不在缓存，语句执行后由导入系统写入。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-04-01-o5",
+          "q": "在测试里需要让被测代码使用另一份 config 实现，最稳妥的做法是哪一项？",
+          "options": [
+            "在测试文件顶部把 sys.path[0] 改成新实现所在的目录",
+            "把 sys.modules 里的 config 提前替换成替身模块对象，再导入被测代码",
+            "重命名被测模块，让它不再能找到真正的 config",
+            "把两份实现放进同一个包，靠 import 的先后顺序区分"
+          ],
+          "answer": 1,
+          "explain": "A 改 sys.path 只在目标模块尚未进入缓存时有效，测试进程里通常已经导入过；C 靠改文件名绕开依赖，会把痕迹留在生产代码里；D 让包内两份文件互相覆盖，结果取决于加载顺序。B 直接作用在缓存这一层，命中即返回替身，行为可预期。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-04-01-s1",
+          "task": "实现 inspect_import(name)：先判断该名字是否已在 sys.modules，未加载则按需导入，然后打印它是否命中缓存、来源文件路径；再实现 report_path 打印 sys.path 的前三项。用一个标准库模块和一个不存在的名字各验证一次。",
+          "scaffold": "import sys\nimport importlib\n\n\ndef inspect_import(name, probe=True):\n    # 补全：判断缓存、按需导入、打印来源\n    pass\n\n\ndef report_path(limit=3):\n    # 补全：按顺序打印 sys.path 的前几项\n    pass\n\n\nif __name__ == '__main__':\n    report_path()\n    inspect_import('json')\n    inspect_import('no_such_module_xyz')",
+          "solution": "import sys\nimport importlib\n\n\ndef inspect_import(name, probe=True):\n    cached = name in sys.modules\n    if not cached and probe:\n        try:\n            importlib.import_module(name)\n        except ModuleNotFoundError as exc:\n            print(f'{name}: not found -> {exc}')\n            return None\n        cached = name in sys.modules\n    module = sys.modules.get(name)\n    origin = getattr(module, '__file__', None) or 'built-in'\n    print(f'{name}: cached={cached} origin={origin}')\n    return module\n\n\ndef report_path(limit=3):\n    print(f'sys.path head ({limit}):')\n    for index, entry in enumerate(sys.path[:limit]):\n        print(f'  [{index}] {entry}')\n\n\nif __name__ == '__main__':\n    report_path()\n    inspect_import('json')\n    inspect_import('json')\n    inspect_import('no_such_module_xyz')",
+          "checks": [
+            "能否说明第一次调用与第二次调用 inspect_import('json') 时 cached 的差异来自哪一层机制",
+            "能否指出不存在的模块名抛出的是哪一种异常，并在代码里单独捕获它",
+            "能否解释 origin 打印出 built-in 说明该模块走的不是文件搜索",
+            "能否说出 report_path 打印的顺序为什么就是导入优先级"
+          ],
+          "hints": [
+            "先用 sys.modules.get 取一次，拿到 None 说明还没加载，再决定是否调用导入函数",
+            "标准库模块的 __file__ 在源码实现时存在，纯内建模块没有这个属性，用 getattr 带默认值",
+            "捕获异常时只抓 ModuleNotFoundError，其它导入期异常应当继续向上抛"
+          ]
+        }
+      ]
+    },
+    "01-04-02": {
+      "concept": {
+        "oneLine": "__init__.py 标记常规包，PEP 420 让无标记目录也成为包。",
+        "points": [
+          "常规包是带 __init__.py 的目录，导入 pkg 时会执行该文件，并把结果作为包对象的初始化内容。",
+          "PEP 420 命名空间包没有 __init__.py，它的 __path__ 是一个动态对象，可以同时包含多个目录。",
+          "导入 pkg.sub 时先完成 pkg 本身，再在 pkg.__path__ 上继续搜索 sub，父包没有完成时子模块无法导入。",
+          "只要某一个 sys.path 项给出了同名常规包，命名空间候选全部作废，合并不会发生。",
+          "命名空间包方便多个独立发行的包共享同一个顶层名字，代价是包的边界不再由单个目录确定。"
+        ],
+        "terms": [
+          {
+            "name": "常规包",
+            "def": "带 __init__.py 的目录，该文件在包被导入时执行，其结果为包对象提供初始化内容。"
+          },
+          {
+            "name": "命名空间包",
+            "def": "没有 __init__.py 的目录，由 PEP 420 支持，可把多个路径项下的同名目录合成一个包。"
+          },
+          {
+            "name": "__path__",
+            "def": "包对象上的属性，导入子模块时以它为搜索路径；常规包里是普通列表，命名空间包里是动态对象。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "目录能否被 import，取决于查找器在某个 sys.path 项下发现了什么。路径查找器遇到与模块名同名的目录时，检查里面有没有 __init__.py。有就当作常规包，spec 记录该目录为唯一来源；没有就只登记为命名空间候选，不立刻返回结果。\n\n所有路径项扫完、没有任何一项给出常规包、且至少收集到一个候选目录时，导入系统才构造命名空间包：它的 __path__ 按 sys.path 顺序装下全部候选目录。只要某一项给出常规包，合并立刻作废，只有那个常规包生效。\n\n设计动因是分包发布：顶层包名可以拆成多个独立安装的发行版，各自装到 site-packages 的不同位置，运行时自然合成一个逻辑包，无需在安装阶段互相写对方目录。代价是包的边界不再由单个目录确定，读代码要靠 __path__ 才知道模块来自哪一份。\n\n失效边界集中在部分安装：某个发行版错误地带了一个空的 __init__.py，它就从命名空间成员变成常规包，独占整个包名，其余成员的模块全部 ImportError，而报错只说找不到某个子模块，不会提示合并已经作废。测试替身也会踩线：测试目录与被测包同名并进了 sys.path，合并后谁生效取决于顺序。\n\n可验证结论：打印 isinstance(pkg.__path__, list)，常规包为真且长度为 1，命名空间包为假，元素个数等于参与合并的目录数。两个各含同名子目录、都不带 __init__.py 的路径项，导入后长度为 2；给任一个补上 __init__.py，长度立刻回到 1。",
+        "source": null,
+        "pitfalls": [
+          "测试目录与源码目录都叫 app，运行时 app.__path__ 同时含两者，测试替身被真实模块盖住。",
+          "项目依赖包级常量初始化，却省掉了 __init__.py，于是 import pkg.CONST 稳定报属性不存在。",
+          "以为没有 __init__.py 就不算包，于是手工补一个空文件，反而阻断了本应发生的多目录合并。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-04-02-o1",
+          "q": "关于常规包与命名空间包的区别，下列哪一项描述准确？",
+          "options": [
+            "常规包有 __init__.py 且导入时执行它，命名空间包没有该文件因而不执行包级代码",
+            "常规包只能使用绝对导入，命名空间包只能使用相对导入",
+            "常规包放在 site-packages 里，命名空间包只能放在项目源码目录",
+            "常规包必须含子模块，命名空间包必须是空目录"
+          ],
+          "answer": 0,
+          "explain": "B 把导入风格与包的类型绑定，两类包都支持绝对与相对导入；C 编造了存放位置的限制，两种包都可以出现在任意 sys.path 目录下；D 与事实相反，目录是否含子模块与包的类型无关。A 正确：差别就在那个初始化文件是否存在、是否被执行。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-04-02-o2",
+          "q": "当 sys.path 上两个不同目录都含有名为 plugins 的子目录、且两处都没有 __init__.py 时，import plugins 会得到什么？",
+          "options": [
+            "抛出 ImportError，因为检测到了同名目录冲突",
+            "只加载 sys.path 中靠前的那个目录，另一个被忽略",
+            "把两个目录的内容复制到一个临时包目录后再导入",
+            "一个命名空间包，其 __path__ 按 sys.path 顺序包含两个目录"
+          ],
+          "answer": 3,
+          "explain": "A 把合并机制当成了冲突报错，缺 __init__.py 时正是合并的条件；B 描述的是常规包的排他行为，这里没有常规包；C 编造了复制文件的动作，导入系统从不搬运源码。D 正确：PEP 420 会把所有匹配目录收集进 __path__。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-04-02-o3",
+          "q": "项目里已有带 __init__.py 的 pkg 目录，之后又在另一个 sys.path 目录放了不带 __init__.py 的同名 pkg 目录，运行时会怎样？",
+          "options": [
+            "两个目录合并，缺失的模块从第二个目录补齐",
+            "第二个目录整体生效，第一个被忽略",
+            "带 __init__.py 的目录胜出，第二个目录里的同名包不参与合并",
+            "解释器提示版本冲突并要求重新安装"
+          ],
+          "answer": 2,
+          "explain": "A 把命名空间合并的条件放宽了，常规包存在时不会合并；B 把优先级弄反，同时忽略了常规包的排他性；D 描述的是包管理器行为，导入系统不做这种一致性检查。C 正确：只要某一个路径项给出了常规包，命名空间候选就全部作废。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-04-02-o4",
+          "q": "在只有一个常规包 demo 的环境里执行下面代码，输出是什么？\nimport demo\nprint(isinstance(demo.__path__, list), len(demo.__path__))",
+          "options": [
+            "False 1",
+            "True 1",
+            "True 0",
+            "AttributeError，包对象没有 __path__ 属性"
+          ],
+          "answer": 1,
+          "explain": "A 误以为常规包的 __path__ 是特殊对象而不是列表；C 把包的搜索路径当成空集，实际至少有它所在的那个目录；D 忽略了 __path__ 是所有包都具备的属性，这正是子模块能被找到的依据。B 正确：常规包的 __path__ 是普通列表，长度通常为 1。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-04-02-o5",
+          "q": "要把若干独立发布的插件合并到同一个顶层包名下，各插件由不同团队分别打包安装，最合适的结构是哪一项？",
+          "options": [
+            "每个插件都建带 __init__.py 的同名包，靠安装顺序决定谁生效",
+            "把所有插件源码复制进一个仓库，由核心团队统一发布",
+            "各插件目录都不放 __init__.py，共享顶层包名，靠 PEP 420 合并",
+            "插件改用不同顶层包名，运行时按名字前缀分发"
+          ],
+          "answer": 2,
+          "explain": "A 会让后安装的常规包整体覆盖前者，插件互相顶掉；B 放弃了独立发布这个前提，等于把问题换成单仓库管理；D 能达到隔离，但把名字前缀变成调用方的负担，并不是合并方案。C 正确：多目录共享同一顶层名正是 PEP 420 的设计目标。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-04-02-s1",
+          "task": "写一个 classify(pkg_name) 函数，打印给定名字属于常规包还是命名空间包、其 __path__ 有几项、每项具体路径；再用临时目录构造两个都不带 __init__.py 的同名目录，验证合并后的项数为 2。",
+          "scaffold": "import sys\nimport tempfile\nfrom pathlib import Path\n\n\ndef classify(pkg_name):\n    # 补全：导入包，判断 __path__ 是否为 list，打印各项\n    pass\n\n\ndef build_namespace_demo(root):\n    # 补全：在 root/left/nsdemo 与 root/right/nsdemo 下各放一个模块文件\n    pass\n\n\nif __name__ == '__main__':\n    classify('json')",
+          "solution": "import sys\nimport tempfile\nfrom pathlib import Path\n\n\ndef classify(pkg_name):\n    package = __import__(pkg_name)\n    kind = 'regular' if isinstance(package.__path__, list) else 'namespace'\n    entries = list(package.__path__)\n    print(f'{pkg_name}: {kind}, entries={len(entries)}')\n    for entry in entries:\n        print(f'  - {entry}')\n    return kind\n\n\ndef build_namespace_demo(root):\n    for side in ('left', 'right'):\n        target = root / side / 'nsdemo'\n        target.mkdir(parents=True)\n        (target / f'{side}.py').write_text(f'VALUE = {side!r}', encoding='utf-8')\n\n\nif __name__ == '__main__':\n    classify('json')\n    with tempfile.TemporaryDirectory() as tmp:\n        root = Path(tmp)\n        build_namespace_demo(root)\n        for side in ('right', 'left'):\n            sys.path.insert(0, str(root / side))\n        kind = classify('nsdemo')\n        print('merged:', kind == 'namespace')",
+          "checks": [
+            "能否说明为什么常规包的 __path__ 满足 isinstance(..., list) 而命名空间包不满足",
+            "能否解释两个临时目录下的 nsdemo 为什么会被合成一个包而不是报错",
+            "能否预测给任一目录补上 __init__.py 之后 entries 的数值变化",
+            "能否说出多出的那条搜索路径对导入同名子模块的实际影响"
+          ],
+          "hints": [
+            "先用 __import__ 或 importlib.import_module 拿到包对象，再看它的 __path__",
+            "判断类型用 isinstance(package.__path__, list)，不要靠打印出来的类型名去认",
+            "构造演示目录时确保两个 nsdemo 目录里都没有 __init__.py，否则合并不会发生"
+          ]
+        }
+      ]
+    },
+    "01-04-03": {
+      "concept": {
+        "oneLine": "两个模块在导入期互相引用，后者只拿到未执行完的半成品对象。",
+        "points": [
+          "模块对象在执行顶层代码之前就已登记进 sys.modules，所以别的模块能提前拿到它并读属性。",
+          "顶层写 from a import X 会在导入期就取属性，对方没执行到那一行就会失败，这是最常见的触发点。",
+          "只写 import a 并把属性访问推迟到函数调用时，循环引用通常能正常跑完，因为调用发生时双方都已完成。",
+          "根治办法是把双方共用的部分抽到第三个模块，让依赖方向变成单向，而不是靠调整 import 位置绕过。",
+          "包内 __init__.py 与子模块互相引用会触发同一机制，但报错位置在 __init__，调用链更难看清。"
+        ],
+        "terms": [
+          {
+            "name": "半初始化模块",
+            "def": "已经放进 sys.modules、但顶层代码尚未执行完的模块对象，部分属性还不存在。"
+          },
+          {
+            "name": "延迟导入",
+            "def": "把 import 语句放进函数或方法内部，等到真正调用时才执行导入动作。"
+          },
+          {
+            "name": "依赖方向",
+            "def": "模块之间引用关系的有向图，出现环就说明两边在导入期互相等待。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "导入分三步：先在 sys.modules 里造一个空模块对象并登记，再执行顶层代码，最后绑定到导入方。中间那步可能很长，而登记已经发生。当 a 的顶层导入 b、b 的顶层又导入 a 时，第二次导入直接命中缓存里的 a，拿到只执行了一半的对象，导入系统既不等待也不重试。\n\n会不会报错取决于 b 在顶层对 a 做了什么。如果 b 写 from a import CONST，这条语句在导入期就要取 a.CONST，而 a 还没执行到那一行，于是抛 ImportError。如果 b 只写 import a，把属性访问推迟到函数调用时，那时 a 早已执行完，一切正常。所以循环引用本身不是错误，错误是在半初始化状态下取属性。提示措辞随版本变化，较新版本给出的是 cannot import name，判断依据应是异常类型而不是某个固定短语。\n\n设计动因是单例与可解性：若模块要等执行完才登记，任何互相引用都会必然死锁，双方都在等对方先完成。先登记后执行牺牲一点封装，换来循环引用至少还有机会跑通。\n\n失效边界有三处。包内 __init__.py 与子模块互相 from 导入，触发同一机制，但报错落在 __init__，真实调用链藏得很深。把默认参数写成 x=a.CONST 这类定义期求值的表达式，同样在导入期失败。用 sys.modules 手工删除再导入，同一份源码出现两个模块对象，跨模块 isinstance 失效。\n\n可验证结论：两个各含一行顶层 from 导入的小文件，子进程执行 import 必然以非零码失败；把一侧改成函数内 import，同一命令即可通过且不改功能代码。最小修复是推迟属性读取，不是消灭 import 语句。",
+        "source": null,
+        "pitfalls": [
+          "在 __init__.py 顶层 from .sub import X，而 sub 又 from . import Y，报错指向 __init__ 却难定位真凶。",
+          "为绕开循环把 import 全塞进函数，结果每次调用都要查一次缓存，热路径上被放大成额外开销。",
+          "靠删除 sys.modules 里的条目强制重新导入，同一份源码出现两个类对象，跨模块判断悄悄失效。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-04-03-o1",
+          "q": "循环导入之所以有可能不报错，关键在于哪一项机制？",
+          "options": [
+            "解释器检测到循环时会自动跳过第二次导入并返回 None",
+            "import 语句被编译成延迟求值，导入期不执行任何模块代码",
+            "模块对象先登记进 sys.modules 再执行顶层代码，重复导入直接拿缓存",
+            "解释器在启动时预加载了所有会用到的模块，运行期不再导入"
+          ],
+          "answer": 2,
+          "explain": "A 编造了返回 None 的行为，实际拿到的是真实的半成品模块对象；B 与事实相反，导入期确实执行顶层代码，这正是问题来源；D 描述的是打包工具的行为，与导入系统无关。C 正确：先登记后执行的顺序让第二次导入能拿到一个可用的、尚未完成的对象。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-04-03-o2",
+          "q": "执行 import a 时，a.py 顶层导入 b，b.py 顶层写 from a import CONST，报错的确切原因是什么？",
+          "options": [
+            "a 的顶层代码只执行了一半，a.CONST 尚未绑定，属性查找失败",
+            "两个模块被放在不同的 sys.path 目录里，导入系统找不到对方",
+            "from 语句要求模块已经完整加载，Python 因此主动拒绝循环引用",
+            "b 的模块对象还没创建，导致 a 无法完成自身的初始化"
+          ],
+          "answer": 0,
+          "explain": "B 把属性缺失误判成路径问题，能找到 a 才能走到取属性这一步；C 把结果当成规则，导入系统并不检查循环；D 方向反了，报错时 b 正在被执行，缺的是 a 里的名字。A 正确：错误出在对半初始化对象做属性查找。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-04-03-o3",
+          "q": "下面哪种写法最容易把本可运行的循环引用变成导入期就失败？",
+          "options": [
+            "在函数体内 import 对方模块，函数被调用时才使用其属性",
+            "只在类型注解里以字符串形式引用对方的类名",
+            "在对方模块执行完之后，于运行时通过属性访问取常量",
+            "在顶层写 from other import CONST，并在顶层立刻使用 CONST"
+          ],
+          "answer": 3,
+          "explain": "A 把导入推迟到调用期，是标准的最小修复；B 用字符串注解避开了真实的属性查找；C 的时机在双方都加载完成之后，安全。D 正确：顶层 from 会在对方未执行完时取属性，必然失败。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-04-03-o4",
+          "q": "现有 a.py 顶层写 from b import B 并在下面定义 class A，b.py 顶层写 from a import A 并在下面定义 class B，先执行 import a，结果是什么？",
+          "options": [
+            "两个类都正常创建，import a 成功返回",
+            "ImportError，提示无法从该模块导入这个名字并指向循环引用",
+            "RecursionError，导入被无限递归触发",
+            "导入成功，但名字 A 被绑定成 None"
+          ],
+          "answer": 1,
+          "explain": "A 忽略了顶层 from 会在对方尚未完成时取属性；C 把导入期的属性缺失误判成递归，导入系统不会重复执行同一个模块；D 编造了失败时返回 None 的行为。B 正确：a 尚未执行到 class A，b 的 from 取不到该名字。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-04-03-o5",
+          "q": "两个模块确实需要互相调用对方的功能，从长期维护角度看最合适的处理是哪一项？",
+          "options": [
+            "在两个文件顶部都写完整 import，靠运行时再取属性绕过去",
+            "用 sys.modules 在导入前预置空模块对象作为占位",
+            "把双方都依赖的部分抽到第三个模块，让依赖方向变成单向",
+            "把其中一个模块改造成包，用包级 __init__ 统一导出名字"
+          ],
+          "answer": 2,
+          "explain": "A 把问题留在顶层，任何一次提前的属性访问都会再次爆炸；B 让 sys.modules 里出现手工伪造的模块，后续真实导入行为不可预测；D 只是换了文件位置，依赖仍然双向，环还在。C 正确：依赖图变成有向无环，问题从根上消失。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-04-03-s1",
+          "task": "写脚本复现循环导入：在临时目录生成两个顶层互相 from 导入的模块，用子进程执行 import 并断言它以非零码失败、报错提到无法从模块导入名字；再把一侧改成函数内导入，重新执行并确认通过。",
+          "scaffold": "import subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nBROKEN_A = 'from b import B\\n\\n\\nclass A:\\n    pass\\n'\nBROKEN_B = 'from a import A\\n\\n\\nclass B:\\n    pass\\n'\n\n\ndef run_import(workdir, code):\n    # 补全：用 sys.executable 起子进程执行 code，返回 CompletedProcess\n    pass\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        pass",
+          "solution": "import subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nBROKEN_A = 'from b import B\\n\\n\\nclass A:\\n    pass\\n'\nBROKEN_B = 'from a import A\\n\\n\\nclass B:\\n    pass\\n'\nFIXED_A = 'class A:\\n    pass\\n\\n\\ndef make_b():\\n    from b import B\\n    return B()\\n'\nFIXED_B = 'from a import A\\n\\n\\nclass B:\\n    def __init__(self):\\n        self.peer = A()\\n'\n\n\ndef write(workdir, name, text):\n    (Path(workdir) / name).write_text(text, encoding='utf-8')\n\n\ndef run_import(workdir, code):\n    return subprocess.run(\n        [sys.executable, '-c', code],\n        cwd=workdir,\n        capture_output=True,\n        text=True,\n        encoding='utf-8',\n        errors='replace',\n    )\n\n\ndef reports_missing_name(stderr):\n    hints = ('cannot import name', 'partially initialized', 'circular import')\n    return any(item in stderr for item in hints)\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        write(tmp, 'a.py', BROKEN_A)\n        write(tmp, 'b.py', BROKEN_B)\n        broken = run_import(tmp, 'import a')\n        print('broken rc:', broken.returncode)\n        print('blames the import:', reports_missing_name(broken.stderr))\n        write(tmp, 'a.py', FIXED_A)\n        write(tmp, 'b.py', FIXED_B)\n        fixed = run_import(tmp, 'import a, b; print(\"peer:\", b.B().peer.__class__.__name__)')\n        print('fixed rc:', fixed.returncode)\n        print('stdout:', fixed.stdout.strip())\n        if fixed.returncode:\n            print('stderr:', fixed.stderr.strip())",
+          "checks": [
+            "能否指出失败消息里提示的是无法从模块中导入某个名字，而不是找不到文件",
+            "能否说明把 from 改成函数内 import 之后，为什么同一份功能代码就能通过",
+            "能否解释修复版本里两个模块的依赖方向发生了什么变化",
+            "能否判断自己写出的修复是否只是延迟了属性读取，而没有改变真实依赖"
+          ],
+          "hints": [
+            "子进程里执行 import 才能拿到干净的失败现场，在当前进程里试会被缓存干扰",
+            "断言不要绑定某个版本的固定措辞，检查是否以非零码失败并提到导入名字即可",
+            "修复版本要让一侧在构造实例时才去取对方的名字，而不是在模块顶层"
+          ]
+        }
+      ]
+    },
+    "01-04-04": {
+      "concept": {
+        "oneLine": "直接运行时 __name__ 是 __main__，被导入时是模块全名。",
+        "points": [
+          "解释器把要执行的文件当作主模块，先设 __name__ 为 __main__，再执行其顶层字节码。",
+          "被导入时 __name__ 是登记用的全名，包内模块还带包前缀，__package__ 由它推出。",
+          "if __name__ == '__main__' 把命令行入口与可复用逻辑隔开，避免导入即执行。",
+          "python -m pkg.mod 同样以 __main__ 身份运行模块，但因为先解析了包，相对导入可用。",
+          "python -m 与直接跑文件时 sys.path 首项不同，同为相对导入的边界条件也不同。"
+        ],
+        "terms": [
+          {
+            "name": "__name__",
+            "def": "模块级变量，值是导入系统给该模块取的名字，在模块执行前就已确定。"
+          },
+          {
+            "name": "主模块",
+            "def": "以 __main__ 身份运行的那个模块，以该名字登记进 sys.modules。"
+          },
+          {
+            "name": "python -m",
+            "def": "按包路径把模块当主程序运行，并把当前工作目录放进 sys.path 首位。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "解释器启动时先创建一个名为 __main__ 的模块对象，把它的 __name__ 设为字符串 __main__，然后才执行目标文件的字节码。所以顶层语句看到的 __name__ 永远是 __main__，与文件名无关，也与是否叫 main.py 无关。\n\nimport 走另一条路径：按名字在 sys.path 上找到源文件，新建模块对象，把 __name__ 设成登记用的全名（包内模块带包前缀），执行顶层代码，再绑定到导入方。两条路径的差别只有一个变量，却足以让同一份代码在不同用法下表现不同。\n\n设计动因是低成本的入口标识。不用 __name__ 就只能靠启动参数、环境变量或这个文件是否被直接执行这类外部信号，而 __name__ 在模块执行前已确定，读取它只是一次普通名字查找。它同时是相对导入的解析基础：解释器用它推出 __package__，相对导入才知道父包是谁。\n\n失效边界比想象的大。python -m pkg.mod 先导入 pkg 再以 __main__ 运行 mod，mod 里相对导入可用；python pkg/mod.py 只把文件当脚本，__package__ 为空，相对导入直接失败。两种方式的 sys.path 首项也不同，前者是当前目录，后者是文件所在目录，靠 __file__ 推同级模块位置的代码会得出不同结论。\n\n可验证结论：同一文件打印 __name__，用文件路径运行得到 __main__，用 -c 加 import 导入得到模块名，且导入那次不执行保护块里的代码。再往包内子模块放一句 from . import helper，分别用 -m 与文件路径运行，后者报 attempted relative import with no known parent package。",
+        "source": null,
+        "pitfalls": [
+          "把参数解析与业务逻辑写在顶层，别的模块一导入就解析命令行，缺参数时直接退出进程。",
+          "在模块里用 __name__ 拼日志通道，主程序运行时的日志全归到 __main__ 名下，难以按模块过滤。",
+          "以为 python -m 与直接跑文件等价，结果相对导入后续者报错，排查方向被引到文件内容上。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-04-04-o1",
+          "q": "关于 __name__ 的取值，下列哪一项说法准确？",
+          "options": [
+            "__name__ 恒等于源文件名去掉扩展名，两者总是同步",
+            "它由加载方式决定：作为主程序运行时是 __main__，被导入时是模块全名",
+            "__name__ 只在包内模块里存在，顶层脚本没有这个变量",
+            "它由 __file__ 派生而来，所以改文件名会同时改变两者"
+          ],
+          "answer": 1,
+          "explain": "A 在被导入时成立，但作为主程序运行时不成立，所以不能算恒等；C 与事实相反，任何模块都有 __name__，顶层脚本也有；D 把派生方向弄反，__file__ 来自加载路径。B 正确：取值只取决于这个模块是以主程序身份运行还是被导入。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-04-04-o2",
+          "q": "解释器为什么要把主模块的 __name__ 设成 __main__，而不是保留文件名？",
+          "options": [
+            "为了让异常回溯里显示的文件名更短",
+            "为了让主模块自动获得最高的导入优先级",
+            "为了避免与同名的第三方包冲突时报出错误",
+            "为了让入口判定与库判定有一个与文件名无关的统一信号"
+          ],
+          "answer": 3,
+          "explain": "A 把可读性当成设计目的，回溯用的是文件名与行号，与 __name__ 无关；B 编造了导入优先级，主模块不参与那套排序；C 只是附带的好处，不是机制动因。D 正确：__name__ 在模块执行前就确定，是零成本的入口标识，改名不影响判断。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-04-04-o3",
+          "q": "模块把 parse_args() 的调用写在顶层而不是保护块内，被其它模块 import 时会发生什么？",
+          "options": [
+            "导入方立刻触发参数解析，缺参数时可能直接以 SystemExit 结束进程",
+            "只有 import 语句所在的那个函数被调用时才解析参数",
+            "参数解析库会识别出非主程序运行并自动跳过解析",
+            "导入失败，因为顶层代码里不允许出现函数调用"
+          ],
+          "answer": 0,
+          "explain": "B 把顶层语句误当成惰性代码，顶层语句在导入期就执行；C 编造了第三方库的自检行为，它无法判断调用方意图；D 与语法无关，顶层函数调用完全合法。A 正确：导入即执行，副作用在导入时发生。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-04-04-o4",
+          "q": "目录含 pkg/__init__.py 与 pkg/mod.py，mod.py 里写 from . import helper，分别用 python -m pkg.mod 与 python pkg/mod.py 在上级目录运行，结果如何？",
+          "options": [
+            "两种方式都能运行，且 mod 里的 __name__ 都是 pkg.mod",
+            "前者失败后者成功，因为 -m 不支持相对导入",
+            "前者成功且 __name__ 为 __main__，后者因缺少包上下文而报错",
+            "两者都失败，相对导入只允许出现在 __init__.py 内"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了以主程序身份运行后 __name__ 已被改成 __main__；B 把两种方式的能力说反了，-m 恰恰会保留包上下文；D 与事实不符，子模块里使用相对导入是常规做法。C 正确：-m 先解析包因此 __package__ 有值，直接跑文件时它为空。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-04-04-o5",
+          "q": "一个既要被别的项目 import、又要提供命令行入口的工具模块，入口代码应当放在哪里？",
+          "options": [
+            "放在模块顶层，外面用 try/except 包住以防导入时报错",
+            "放进 main() 函数，并在文件底部用 if __name__ == '__main__' 调用",
+            "另写一个只含顶层调用的 run.py，与库代码完全分离",
+            "放进 __init__.py 的顶层，让包一被导入就可用"
+          ],
+          "answer": 1,
+          "explain": "A 仍然在导入期执行，只是把崩溃换成静默异常，问题更难查；C 可行却把入口与实现拆成两个文件，用 -m 复用时不方便；D 会让每次 import 包都触发入口。B 正确：入口判定与库判定分离，两种用法互不干扰。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-04-04-s1",
+          "task": "用临时文件写一个含 probe() 与入口保护块的模块，然后用 runpy 以不同 run_name 执行同一个文件，打印两种身份下 __name__ 的取值，并说明保护块在哪一次运行中被触发。",
+          "scaffold": "import runpy\nimport tempfile\nfrom pathlib import Path\n\nMODULE_LINES = [\n    'def probe():',\n    '    return __name__',\n]\n\n\ndef write_module(path):\n    # 补全：把 MODULE_LINES 写成文件\n    pass\n\n\nif __name__ == '__main__':\n    pass",
+          "solution": "import runpy\nimport tempfile\nfrom pathlib import Path\n\nMODULE_LINES = [\n    'def probe():',\n    '    return __name__',\n    '',\n    \"if __name__ == '__main__':\",\n    \"    print('entry ran as', probe())\",\n]\n\n\ndef write_module(path):\n    path.write_text('\\n'.join(MODULE_LINES) + '\\n', encoding='utf-8')\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        target = Path(tmp) / 'demo_entry.py'\n        write_module(target)\n        as_library = runpy.run_path(str(target), run_name='demo_entry')\n        print('library name:', as_library['probe']())\n        print('--- second run ---')\n        runpy.run_path(str(target), run_name='__main__')",
+          "checks": [
+            "能否说明两次运行里 __name__ 分别被设成了什么值",
+            "能否解释为什么第一次运行没有打印入口那行文字",
+            "能否指出 runpy 的 run_name 参数与 python -m 在语义上的相似之处",
+            "能否预测把 run_name 改成模块的完整包路径后 probe 的返回值"
+          ],
+          "hints": [
+            "run_path 的 run_name 决定被运行模块的 __name__，先把它当成可调参数看",
+            "保护块判定的是 __name__ 是否等于字符串 __main__，改 run_name 就能切换结果",
+            "第一次返回值从 run_path 的返回字典里取，键是模块里的函数名"
+          ]
+        }
+      ]
+    },
+    "01-04-05": {
+      "concept": {
+        "oneLine": "sys 暴露解释器自身的路径、参数与已加载模块，是排障第一现场。",
+        "points": [
+          "sys.path 是导入搜索顺序的当前值，sys.argv 是命令行参数列表，下标 0 是脚本名。",
+          "sys.modules 记录已加载模块对象，用它确认某个名字究竟绑定到了哪一份实现。",
+          "sys.executable 与 sys.version_info 确定当前解释器身份，多环境排障先看这两个。",
+          "sys.path 的修改只作用于当前进程，不会传给子进程，也不影响下一次启动。",
+          "sys.stdin 与 sys.stdout 可以被替换，输出重定向与测试里的捕获都作用在这一层。"
+        ],
+        "terms": [
+          {
+            "name": "sys.argv",
+            "def": "命令行参数列表，下标 0 是脚本名，用 -c 启动时是字符串 -c。"
+          },
+          {
+            "name": "sys.executable",
+            "def": "当前解释器可执行文件的路径，用来确认实际跑的是哪个 Python。"
+          },
+          {
+            "name": "sys.modules",
+            "def": "已导入模块的字典缓存，可以直接查询某个名字对应的模块对象。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "sys 是解释器自身状态的一层薄视图：C 层把运行时字段暴露成模块属性，读取时按需构造 Python 对象。它不是启动快照，多数属性每次访问都反映当前值。\n\n四种状态值得分清。sys.path 是真正的列表，导入系统每次查找都读它当前内容，就地插入、删除、清空会立刻改变后续导入。sys.modules 是真正的字典，导入系统把它当权威缓存，手工写入直接改变缓存命中。sys.argv 在启动时构造一次，之后不再与操作系统同步，下标 0 是脚本名，用 -c 启动时是字符串 -c。sys.executable 与 sys.version_info 描述解释器身份，是判断究竟跑了哪个 Python 最直接的证据。\n\n设计动因是环境可诊断。Python 把大量行为留到运行期决定：路径来自环境变量与启动方式，模块来源可能是源码、字节码、扩展或冻结产物。没有稳定的观察窗口，多环境的差异只能靠猜。把内部状态暴露成公开接口的代价是它会被当成配置手段，往 sys.path 塞目录看似解决依赖，实际把隐式依赖藏进了代码。\n\n失效边界：路径修改只对当前进程有效，不传给子进程，也不影响已进入 sys.modules 的模块。sys.stdout 被替换后，之前保存的引用仍指向旧对象，重定向对持有旧引用的一方无效。argv 首项随启动方式变化，用它推脚本目录在 -c 与 -m 下会得出错误结论。\n\n可验证结论：打印 sys.path[0] 的三种取值，脚本方式得到脚本所在目录，-c 得到空字符串，-m 得到当前工作目录；在进程内往 sys.path 插入新目录后再导入同名模块，若该名字已在 sys.modules 中，模块的 __file__ 保持不变。",
+        "source": null,
+        "pitfalls": [
+          "用 sys.path.insert 解决依赖缺失，换台机器或换个启动方式就崩，问题被推迟到部署阶段暴露。",
+          "把 sys.argv 当纯业务参数使用，忘了下标 0 是脚本名，取第一个参数拿到的是文件路径。",
+          "依赖 sys.stdout 的旧引用做日志，输出重定向之后内容仍流向原始终端，让人以为重定向失效。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-04-05-o1",
+          "q": "sys.argv 与 sys.path 各自反映什么，下列描述正确的是哪一项？",
+          "options": [
+            "两者都是解释器启动参数的拷贝，运行期只能读取",
+            "sys.argv 存放已导入模块，sys.path 存放搜索目录顺序",
+            "sys.argv 是命令行参数列表，sys.path 是导入搜索路径的顺序列表",
+            "sys.argv 是环境变量集合，sys.path 是模块缓存字典"
+          ],
+          "answer": 2,
+          "explain": "A 把两者都说成只读拷贝，实际都是可修改的普通容器；B 把 argv 的职责错换成模块列表，那是 sys.modules 的职责；D 把 argv 当成环境变量，环境变量在 os.environ 里。C 正确：一个是参数序列，一个是搜索路径序列。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-04-05-o2",
+          "q": "为什么修改 sys.path 不能让已经导入的模块换一份实现？",
+          "options": [
+            "导入时会先查 sys.modules 缓存，已加载的名字直接返回旧对象",
+            "sys.path 只在解释器启动时读取一次，之后的修改无效",
+            "模块文件被操作系统锁定，运行期无法替换成另一份",
+            "修改 sys.path 会触发解释器重启，进程状态被重置"
+          ],
+          "answer": 0,
+          "explain": "B 与事实相反，每次查找都读当前列表内容；C 编造了文件锁，源码文件随时可以改；D 描述了解释器重启这种并不存在的联动。A 正确：缓存的优先级高于路径搜索，路径只影响尚未加载的名字。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-04-05-o3",
+          "q": "脚本第一行写 print(sys.argv[1])，用户以 python tool.py --dry-run 运行，实际会打印什么？",
+          "options": [
+            "打印 tool.py",
+            "打印空字符串",
+            "抛 IndexError，因为选项在进入 argv 之前就被过滤掉了",
+            "打印 --dry-run"
+          ],
+          "answer": 3,
+          "explain": "A 取到的是 argv[0]，脚本名占了零号位；B 把未过滤与空字符串混为一谈，选项不会被移除；C 把参数解析库的过滤行为安到了原始 argv 上，原始列表不做解析。D 正确：是否把 --dry-run 当选项，取决于后续的解析代码。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-04-05-o4",
+          "q": "依次执行下面代码，两次输出分别是什么？\nimport sys\nprint(sys is sys.modules['sys'])\nprint(type(sys.path).__name__)",
+          "options": [
+            "False list",
+            "True list",
+            "True list_iterator",
+            "False dict"
+          ],
+          "answer": 1,
+          "explain": "A 忽略了 sys 自身也登记在 sys.modules 里，取到的就是同一个对象；C 把路径列表换成了迭代器，它是可重复遍历的列表；D 两个判断都不成立，__path__ 与 dict 无关。B 正确：同一对象，且 sys.path 一直是列表。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-04-05-o5",
+          "q": "排查同事机器上能跑、自己这里报 ImportError 的问题，最先该看哪一组信息？",
+          "options": [
+            "把项目依赖整体重装一遍，再对比报错是否消失",
+            "把 sys.path 清空后重新导入，检查能否恢复",
+            "sys.executable、sys.version_info 与 sys.path 的实际内容",
+            "把依赖全部升级到最新版本后重新尝试"
+          ],
+          "answer": 2,
+          "explain": "A 用环境重建掩盖原因，问题可能换个形式重现；B 清空搜索路径会让标准库也无法导入，属于破坏性操作；D 引入新变量，让差异更难定位。C 正确：解释器身份与搜索路径是两个环境最直接、最可比较的差异来源。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-04-05-s1",
+          "task": "实现 environment_report()：打印当前解释器路径、前三段版本号、argv、sys.path 前三项，以及一组给定模块是否已加载和它们的来源文件，用于快速对比两台机器的运行环境。",
+          "scaffold": "import sys\n\n\ndef environment_report(names=('json', 'os', 'sys')):\n    # 补全：打印解释器身份、路径前几项、模块来源\n    pass\n\n\nif __name__ == '__main__':\n    environment_report()",
+          "solution": "import sys\n\n\ndef environment_report(names=('json', 'os', 'sys')):\n    version = '.'.join(str(part) for part in sys.version_info[:3])\n    print(f'executable: {sys.executable}')\n    print(f'version: {version}')\n    print(f'argv: {sys.argv}')\n    print('search path head:')\n    for index, entry in enumerate(sys.path[:3]):\n        print(f'  [{index}] {entry!r}')\n    print('module origins:')\n    for name in names:\n        module = sys.modules.get(name)\n        origin = getattr(module, '__file__', 'built-in') if module else 'not loaded'\n        print(f'  {name}: {origin}')\n\n\nif __name__ == '__main__':\n    environment_report()",
+          "checks": [
+            "能否解释 argv 的首项在不同启动方式下为什么不同",
+            "能否说明为什么某个模块打印出 built-in 表示它不来自文件系统",
+            "能否指出这份报告里哪些信息在同一进程内改过就会立刻变化",
+            "能否判断把这份输出附在问题报告里能排掉哪一类环境问题"
+          ],
+          "hints": [
+            "版本号取 sys.version_info 的前三段拼成字符串，别直接打印整个元组",
+            "模块来源优先用 getattr 带默认值取 __file__，纯内建模块没有这个属性",
+            "path 只打印前三项就够定位问题，全量输出会淹没关键差异"
+          ]
+        }
+      ]
+    },
+    "01-04-06": {
+      "concept": {
+        "oneLine": "用字符串或路径在运行期定位模块并执行，是插件系统的基础设施。",
+        "points": [
+          "importlib.import_module 接收模块名字符串，走与 import 语句相同的查找、创建、执行流程。",
+          "按文件路径加载要自己拼三段：用 spec_from_file_location 拿 spec，用 module_from_spec 造对象，再调用 exec_module 执行。",
+          "按名字导入会自动登记进 sys.modules，按路径加载不会，这一步要由调用方决定做不做。",
+          "同名模块换路径重新加载会得到新的模块对象，旧对象仍被别的模块持有，出现两套全局状态。",
+          "热重载需要重新构建 spec 或调用重载接口，已经持有旧引用的地方不会自动更新。"
+        ],
+        "terms": [
+          {
+            "name": "import_module",
+            "def": "importlib 中按名字导入的函数，语义等价于 import 语句，可接受变量传来的名字。"
+          },
+          {
+            "name": "ModuleSpec",
+            "def": "描述模块从哪加载、由哪个加载器执行的结构，通常由查找器产生。"
+          },
+          {
+            "name": "exec_module",
+            "def": "在给定模块对象上执行其源码，把顶层定义写进该模块的命名空间。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "导入被拆成三段，这套拆分是公开的：查找（查找器按 sys.meta_path 顺序返回 ModuleSpec）、创建（module_from_spec 依据 spec 造出空模块对象）、执行（spec.loader.exec_module 在模块命名空间里跑源码）。import 语句与 importlib.import_module 都是这套流程的封装，前者用编译期确定的字面名字，后者允许名字来自变量或配置。\n\n按文件路径加载要自己拼三段：spec_from_file_location 给出 spec，module_from_spec 造对象，exec_module 执行。与按名字导入的关键差异在第三步之后：import_module 会把对象写进 sys.modules，手工路径加载不会。后果有两个：模块没登记，它内部的相对导入拿不到包上下文；同一文件加载两次得到两个互不相认的对象。\n\n设计动因是来源多样性。把查找、创建、执行分开，同一套语义才能覆盖文件系统、zip 归档、内存字节码乃至下载的源码；插件系统的需求（名字来自配置、路径来自目录扫描）正落在名字不是字面量这个缺口上。\n\n失效边界：不登记 sys.modules 时，同名模块第二次加载会重新执行顶层代码，副作用翻倍；登记了却不清理，热重载留下旧对象，其它模块持有的引用不会更新。用打开文件再 exec 的方式更糟：没有 __name__、__file__、__package__，模块内自省全部失效。\n\n可验证结论：对同一路径连续两次执行 spec_from_file_location 加 module_from_spec 加 exec_module，两个对象 id 不同，各自定义的类不满足跨对象 isinstance；把第二个对象写进 sys.modules 后再用 import_module 取同名模块，返回的是这个对象而不是重新执行。",
+        "source": null,
+        "pitfalls": [
+          "动态加载完不写 sys.modules，插件内部的相对导入立刻报缺少父包上下文。",
+          "同名模块换路径重新加载，旧对象仍被其它模块持有，两套全局状态同时存在。",
+          "用打开文件再 exec 的方式代替加载器，模块没有 __name__ 与 __file__，内部自省全部失效。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-04-06-o1",
+          "q": "关于 importlib.import_module 与打开文件后 exec 的区别，哪一项描述正确？",
+          "options": [
+            "两者完全等价，import_module 只是多了一层函数包装",
+            "import_module 只能加载标准库，exec 才能加载任意文件",
+            "exec 会自动把模块登记进 sys.modules，import_module 不会",
+            "import_module 走查找器并登记缓存，exec 只执行代码文本，不产生模块身份"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了模块身份与缓存这两层差异；B 把能力范围说反了，import_module 加载第三方包与本地模块都可以；C 把登记行为安到了 exec 上，exec 不碰 sys.modules。D 正确：模块身份由 spec 与加载器共同确定，单纯执行文本得不到它。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-04-06-o2",
+          "q": "按文件路径动态加载模块时，调用方必须自己补上的关键一步是什么？",
+          "options": [
+            "用 spec 造出模块对象并执行它，再自行决定是否登记进 sys.modules",
+            "先删除 sys.path 里的旧条目，否则新路径不会生效",
+            "把源文件改名为字节码文件，加载器只接受编译产物",
+            "调用内建导入函数并把文件路径当作模块名传进去"
+          ],
+          "answer": 0,
+          "explain": "B 把路径查找与路径加载混为一谈，按路径加载不依赖 sys.path；C 编造了扩展名要求，源码文件可以直接执行；D 把模块名参数当成了路径，内建导入函数不接受文件路径。A 正确：造对象、执行、登记这三步里，登记要由调用方决定。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-04-06-o3",
+          "q": "用 spec_from_file_location 加载插件后没有登记 sys.modules，插件内部写 from . import util 会怎样？",
+          "options": [
+            "正常导入，因为同目录的 util.py 会被自动发现",
+            "导入成功但 util 是空模块，访问属性时才报错",
+            "报错，缺少包上下文，相对导入无法确定父包",
+            "无限递归，加载器会重复加载插件自身"
+          ],
+          "answer": 2,
+          "explain": "A 把相对导入当成基于文件目录的查找，实际它依赖 __package__；B 编造了空模块这种中间结果，解析父包时就已经失败；D 描述了递归加载，实际是第一步解析就中断。C 正确：没有包上下文，点号前的父包无从确定。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-04-06-o4",
+          "q": "对同一路径连续两次执行 spec_from_file_location 加 module_from_spec 加 exec_module，两次得到的模块对象关系是？",
+          "options": [
+            "同一个对象，第二次返回缓存里的实例",
+            "两个不同对象，各自持有独立的类与顶层变量",
+            "第二次返回 None，因为路径已经被占用",
+            "第二次抛出文件已存在的错误"
+          ],
+          "answer": 1,
+          "explain": "A 把 import 语句的缓存语义套到了手工加载上，这条路径不查 sys.modules；C 与 D 都是编造的失败方式，加载器不记录路径占用状态。B 正确：每次 module_from_spec 都造新对象，状态互不相通。",
+          "tag": "practice"
+        },
+        {
+          "id": "01-04-06-o5",
+          "q": "要做一个从配置目录扫描 .py 文件、逐个注册处理器的插件系统，哪种加载方式最合适？",
+          "options": [
+            "把插件目录加进 sys.path，再逐个 exec 文件内容",
+            "把插件目录加进 sys.path，按文件名调用内建导入函数",
+            "启动时把所有插件写进一个硬编码的导入清单",
+            "用 importlib 按路径加载每个文件，并以唯一名字登记进 sys.modules"
+          ],
+          "answer": 3,
+          "explain": "A 用 exec 执行会丢掉模块身份，插件之间无法互相引用；B 依赖插件文件名不冲突，同名文件会互相顶掉；C 违背扫描发现的初衷，新增插件还得改代码。D 正确：路径加载保证来源可控，唯一名字登记保证可引用与可重载。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-04-06-s1",
+          "task": "实现 load_plugin(path, name)：用 importlib 从文件路径加载插件模块、执行它、以给定名字登记进 sys.modules 后返回；再连续加载两次同一文件，验证得到两个不同对象，而缓存里保存的是后一个。",
+          "scaffold": "import importlib.util\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nPLUGIN_LINES = [\n    'def handle(text):',\n    '    return text.upper()',\n]\n\n\ndef load_plugin(path, name):\n    # 补全：建 spec、造模块、执行、登记\n    pass\n\n\nif __name__ == '__main__':\n    pass",
+          "solution": "import importlib.util\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nPLUGIN_LINES = [\n    'def handle(text):',\n    '    return \"[plugin] \" + text.upper()',\n]\n\n\ndef load_plugin(path, name):\n    spec = importlib.util.spec_from_file_location(name, path)\n    if spec is None or spec.loader is None:\n        raise ImportError(f'cannot build a spec for {path}')\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    sys.modules[name] = module\n    return module\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        target = Path(tmp) / 'demo_plugin.py'\n        target.write_text('\\n'.join(PLUGIN_LINES) + '\\n', encoding='utf-8')\n        first = load_plugin(target, 'demo_plugin')\n        first_id = id(first)\n        second = load_plugin(target, 'demo_plugin')\n        print('new object:', id(second) != first_id)\n        print('cache points to last:', sys.modules['demo_plugin'] is second)\n        print('call result:', second.handle('ok'))",
+          "checks": [
+            "能否解释两次加载得到不同对象的原因，并说出 id 为什么不同",
+            "能否说明把对象写进 sys.modules 之后，import_module 取到的是哪一个",
+            "能否指出未登记时插件内部的相对导入会失败在哪一步",
+            "能否判断这套加载方式在重复调用时会带来哪些副作用"
+          ],
+          "hints": [
+            "spec_from_file_location 的第一个参数是模块名，第二个才是文件路径，别写反",
+            "spec 或 loader 可能为 None，先判空再往下走，否则报错信息很难读",
+            "登记动作放在 exec_module 之后，避免执行失败时缓存里留下半成品"
+          ]
+        }
+      ]
+    }
+  }
+}

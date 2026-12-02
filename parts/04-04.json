@@ -1,0 +1,675 @@
+{
+  "topicId": "04-04",
+  "leaves": {
+    "04-04-01": {
+      "concept": {
+        "oneLine": "class 语句只是语法糖，真正把名字、基类和方法字典拼成类对象的是 type 的三参数调用",
+        "points": [
+          "type(obj) 查类型返回一个类，type(name, bases, ns) 造类返回新类，同一对象两种形态靠参数个数区分",
+          "类体先在独立命名空间里执行完，再把这份命名空间交给元类，所以类体执行时还没有任何实例",
+          "普通类的 __class__ 是 type，而 type 的 __class__ 是它自己，这条自指关系让类对象也受属性查找规则约束",
+          "凡是 class 语句能写出来的东西，三参数 type() 都能造出来，稳定差别只在 __qualname__ 与编译器注入的 __classcell__"
+        ],
+        "terms": [
+          { "name": "类对象", "def": "由元类创建、可被赋值与传参的一等对象，它的类型就是元类" },
+          { "name": "类体命名空间", "def": "类体代码执行时使用的临时映射，执行完交给元类组装成类字典" },
+          { "name": "type 的三参数形态", "def": "type(name, bases, ns) 在运行时直接构造一个新类并返回" },
+          { "name": "元类冲突", "def": "多个基类的元类互不为子类型时，解释器拒绝合成新类抛出的 TypeError" }
+        ]
+      },
+      "principle": {
+        "body": "执行一条 class 语句时，解释器先为类体准备一个新的命名空间映射，把类体当作一段独立代码在里头跑完：赋值的名字进映射，def 出来的函数对象也进映射，但此时没有任何实例，函数的第一个参数只是个待填的形参。类体执行结束，解释器才调用元类，默认就是 type，把类名、基类元组、这份命名空间三样东西交上去，由 type.__new__ 造出类对象，再 type.__init__ 完成初始化，最后把类名绑定到当前作用域。整个流程等价于手写 Foo = type('Foo', (object,), ns)。\n\n这条路径决定了几件事。类对象是一等公民：它能被赋值、传参、放进列表、被装饰器替换，正因如此 ORM 才能靠声明字段自动生成类，dataclass 才能读完注解回头改类。类体里的 __qualname__ 由编译器按所在作用域写成，函数内定义的类会带 outer.<locals>.Foo 这样的限定名；三参数 type() 默认只把类名填进去，两者在这一点上不等价，这是最稳定的差别。若类体里的方法用了零参 super()，编译器会往命名空间里塞一个 __classcell__ 单元格，type.__new__ 负责填充它；手工构造命名空间时少了这个格子，调用该方法会抛 RuntimeError。\n\n边界有三条。三参数 type 的第二个参数必须是元组，写成 type('Foo', object, {}) 会直接 TypeError；多继承时若各基类的元类互不为子类型，合成失败抛元类冲突；把 '__slots__' 塞进字典同样生效，但之后再往实例加属性就会 AttributeError。\n\n可验证结论：type(Foo) is type 为真，isinstance(Foo, type) 为真，而 type('Foo', (), {}) 的 __bases__ 是 (object,)；用三参数 type() 造出的子类同样会触发父类的 __init_subclass__，说明两条路径在类创建流程上是一致的。",
+        "source": null,
+        "pitfalls": [
+          "把 type('Foo', object, {}) 当成合法写法，第二个参数不是元组，直接抛 TypeError，排查时还以为是类名冲突",
+          "以为三参数 type() 绕过了父类钩子，实际上父类的 __init_subclass__ 照样触发，注册表里凭空多出一条记录",
+          "手工拼命名空间时漏掉 __classcell__，方法里的零参 super() 到运行时才报错，报错位置离真正原因很远"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-04-01-o1",
+          "q": "在一个普通类 Foo 的实例 foo 上，表达式 type(Foo) 与 type(foo) 分别得到什么？",
+          "options": [
+            "前者得到 type，后者得到 type",
+            "前者得到 type，后者得到 Foo",
+            "前者得到 Foo，后者得到 type",
+            "两者都得到 Foo，因为类与实例共享同一个类型"
+          ],
+          "answer": 1,
+          "explain": "A 把类对象和实例混成同一层，类对象本身的类型是元类而不是实例；C 把两个方向对调，type(foo) 不会越过 Foo 去取元类；D 忽略了类与实例分属两层这个前提。B 才对：type(Foo) 是元类 type，type(foo) 是 Foo。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-04-01-o2",
+          "q": "执行一条 class Foo: 语句时，解释器安排类体执行与元类调用的先后顺序是什么？",
+          "options": [
+            "先调用元类造出空类，再把类体里的名字逐个 setattr 上去",
+            "类体与元类调用同时进行，类体每赋值一次就同步写进类字典",
+            "先把类体在独立命名空间里执行完，再把这份命名空间交给元类组装",
+            "先由元类执行 __init__，再由类体填充属性，最后调用 __new__"
+          ],
+          "answer": 2,
+          "explain": "A 把顺序倒过来，元类拿到的是一份已填好的命名空间而不是空类；B 描述的是边执行边写入类字典，实际类体用的是临时映射，执行完才交接；D 连 __new__ 与 __init__ 的次序也弄反了。C 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-04-01-o3",
+          "q": "写出 Foo = type('Foo', object, {}) 时会发生什么？",
+          "options": [
+            "正常创建 Foo，只是它没有基类",
+            "创建成功，但 Foo.__bases__ 是空元组",
+            "抛 ValueError，因为命名空间不允许是空字典",
+            "抛 TypeError，因为第二个参数必须是基类元组"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都假设解释器会自动把单个类型包成元组，三参数形态要求显式传入元组；C 报的不是 ValueError，空字典是合法的命名空间。D 描述的 TypeError 才是真实结果，写成 (object,) 就正常了。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-04-01-o4",
+          "q": "下面代码打印什么？\nclass Base:\n    def __init_subclass__(cls, **kwargs):\n        super().__init_subclass__(**kwargs)\n        cls.tag = cls.__name__.lower()\n\nDynamic = type('Dynamic', (Base,), {})\nprint(Dynamic.tag, type(Dynamic) is type, Base.tag if hasattr(Base, 'tag') else 'none')",
+          "options": [
+            "dynamic True none",
+            "dynamic True dynamic",
+            "抛 TypeError，因为父类钩子收到了未知关键字",
+            "dynamic False none"
+          ],
+          "answer": 0,
+          "explain": "B 以为基类自己也会被钩子处理，钩子只在子类创建时触发；C 误判关键字透传，这里 class 语句并没有多余关键字；D 把动态类的类型判错了，三参数 type() 造出来的普通类仍然由 type 创建。A 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-04-01-o5",
+          "q": "字段名来自外部 JSON 配置，运行时要把每个字段变成一个带默认值的类属性，字段数量事先不知道。最合适的做法是哪个？",
+          "options": [
+            "用 exec 拼一段 class 源码字符串再执行",
+            "写一个固定类，把所有可能字段名都预留成类属性",
+            "用 type(name, bases, ns) 在运行时按配置构造命名空间",
+            "为每个字段手写一个子类，再按配置挑一个用"
+          ],
+          "answer": 2,
+          "explain": "A 把外部数据拼进源码，注入风险与调试难度都高；B 要求字段集合封闭，配置一变就失效；D 无法覆盖未知字段名，退化成手写枚举。C 才对：类体命名空间本来就是普通字典，按配置填好交给 type 即可。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-04-01-s1",
+          "task": "用 type() 实现类工厂 make_record(fields)：为每个字段生成带默认值的类属性，再用断言验证它与等价 class 语句在类型、基类、属性上一致，并覆盖第二个参数必须是元组这一边界。",
+          "scaffold": "def make_record(name, fields):\n    # fields 是 {字段名: 默认值}，返回动态创建的类\n    pass\n\n\ndef main():\n    Record = make_record('Record', {'id': 0, 'title': ''})\n    print(Record, Record.id, Record.title)\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "def make_record(name, fields):\n    \"\"\"按字段名与默认值动态构造类，命名空间直接来自配置。\"\"\"\n    namespace = dict(fields)\n    namespace['__doc__'] = 'record with fields: ' + ', '.join(fields)\n    return type(name, (object,), namespace)\n\n\nclass Manual:\n    id = 0\n    title = ''\n\n\ndef main():\n    record_cls = make_record('Record', {'id': 0, 'title': ''})\n\n    assert type(record_cls) is type\n    assert isinstance(record_cls, type)\n    assert record_cls.__name__ == 'Record'\n    assert record_cls.__bases__ == (object,)\n    assert record_cls.id == 0 and record_cls.title == ''\n\n    instance = record_cls()\n    instance.id = 7\n    assert instance.id == 7\n    assert record_cls.title == '', '实例赋值不能污染类属性'\n    assert Manual.id == record_cls.id\n\n    assert set(record_cls.__dict__) >= {'id', 'title'}\n    assert make_record('Empty', {}).__bases__ == (object,)\n\n    try:\n        type('Bad', object, {})\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('第二个参数必须是元组')\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 class 语句与 type(name, bases, ns) 在什么时候等价、在 __qualname__ 上为什么不等价",
+            "make_record 造出的类是否满足 type(record_cls) is type 与 isinstance(record_cls, type)",
+            "实例赋值后类属性是否仍保持原值",
+            "是否用断言覆盖了第二个参数必须是元组这条边界"
+          ],
+          "hints": [
+            "把类体想成一段在临时字典里跑完的代码，type 只负责把这份字典变成类对象",
+            "先让 make_record 返回一个最简单的空类，跑通 type(record_cls) 再往里加字段"
+          ]
+        }
+      ]
+    },
+    "04-04-02": {
+      "concept": {
+        "oneLine": "父类在子类刚被造好时收到一次回调，注册表这类需求到此为止，不必上元类",
+        "points": [
+          "__init_subclass__ 定义在基类上，触发时机是子类对象创建完成之后、类名绑定之前",
+          "它是隐式的类方法，定义时不用写装饰器，但第一个参数拿到的是新子类而不是基类",
+          "class Child(Base, flag=True) 里的多余关键字会原样转给基类的钩子，钩子不接收就抛 TypeError",
+          "它只能看到已经造好的子类，改不了类体执行期间的命名空间，需要拦截那一段时才轮到元类"
+        ],
+        "terms": [
+          { "name": "__init_subclass__", "def": "基类上定义的钩子，在子类被创建完成后由类型构造流程自动调用一次" },
+          { "name": "注册表模式", "def": "基类维护一张名字到子类的映射，子类定义时自动把自己登记进去" },
+          { "name": "隐式类方法", "def": "不需要写 classmethod 装饰器，但第一个参数绑定到类而非实例的方法" },
+          { "name": "钩子链", "def": "多个基类各自实现钩子时必须逐级调用 super，否则链上游的钩子被跳过" }
+        ]
+      },
+      "principle": {
+        "body": "子类被造出来之后，类型构造流程会去它的基类上找 __init_subclass__ 并调用一次，此时子类对象已经存在，__dict__ 已经装好方法，所以钩子里可以读 cls 的任何属性，也可以往 cls 上写新属性。这个调用由 type.__new__ 发起，实参是新子类本身，加上 class 语句里写在基类之后的那些关键字。定义时不需要 classmethod 装饰器：解释器把它当作隐式类方法来绑定，第一个形参收到的永远是子类。\n\n这条时机线值得记住：类体成员的 __set_name__ 先触发，随后才是 __init_subclass__。也就是说钩子运行时，类体里那些描述符已经知道自己叫什么名字，注册表可以安全地按属性名建键，这一点与直接在类体里写注册代码有本质区别。\n\n注册表之所以能用它实现，是因为钩子拿到的是刚造好、还没绑定到模块全局名的类对象。基类里放一个类级字典，钩子里写 cls.registry[cls.kind] = cls，任何子类一被定义就自动入表。相比之下元类要多写 __new__ 与 super 转发，还要处理元类冲突，收益相同而成本更高。\n\n失效边界集中在继承链。钩子只在子类创建时触发，基类自己不触发，所以注册表里查不到基类；通过三参数 type() 动态建类同样会触发，这一点与 class 语句没有差别；多继承时若某个基类实现了钩子却没有调用 super().__init_subclass__(**kwargs)，链就断在这里，排在它后面的兄弟基类钩子不会执行，而且不报错，只是静默少了一次登记。带关键字时更明显：钩子签名不接受多余关键字，class Child(Base, flag=True) 直接 TypeError。\n\n可验证结论三条：定义子类后注册表立刻多一条记录；基类名不在表里；把钩子里的 super 调用删掉，兄弟基类的注册逻辑就不再执行。",
+        "source": null,
+        "pitfalls": [
+          "多继承时某个基类的钩子忘了调用 super().__init_subclass__(**kwargs)，兄弟基类的注册逻辑静默不执行，表里少一条也很难看出来",
+          "以为 __init_subclass__ 会在基类自身定义时触发，于是在钩子里给基类补属性，结果基类永远拿不到",
+          "子类 class 语句里写了额外关键字，基类钩子签名却没接收，定义处直接 TypeError，堆栈指向 class 那一行"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-04-02-o1",
+          "q": "关于 __init_subclass__ 与元类的关系，下列描述哪一项准确？",
+          "options": [
+            "__init_subclass__ 是元类的简化写法，内部仍会创建一个临时元类",
+            "两者都在子类创建完成后被调用，能力完全等价，只是写法不同",
+            "__init_subclass__ 是基类上的钩子，只能处理已造好的子类；元类参与造类全过程",
+            "__init_subclass__ 只能用于单继承，元类才支持多继承"
+          ],
+          "answer": 2,
+          "explain": "A 编了一个不存在的临时元类机制；B 夸大了能力，元类能改类体命名空间与造类方式，钩子只能改已有的类对象；D 与继承数量无关，多继承时钩子会沿 MRO 逐级调用。C 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-04-02-o2",
+          "q": "在基类里定义 def __init_subclass__(cls, **kwargs) 时没有加 classmethod 装饰器，为什么第一个参数仍能拿到子类？",
+          "options": [
+            "因为解释器把它当隐式类方法绑定，由造类流程以子类为第一个实参调用",
+            "因为类体里的函数默认就是类方法，与是否写装饰器无关",
+            "因为子类创建时会自动把自身塞进所有父类函数的第一个形参",
+            "因为 __init_subclass__ 这个名字被硬编码成静态方法"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了普通类体函数是实例方法这一事实，直接调用会缺 self；C 把所有父类函数都卷进来，实际只有钩子被专门调用；D 说反了，静态方法拿不到 cls。A 才对：隐式类方法绑定让 cls 指向子类。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-04-02-o3",
+          "q": "三个基类都实现了 __init_subclass__ 并各自做注册，其中一个实现里只写了 pass，没有调用 super()，后果是什么？",
+          "options": [
+            "整个 class 语句抛 TypeError，因为钩子链不完整",
+            "三个注册都会执行，super 只影响属性查找，不影响钩子调用",
+            "只有写了 pass 的那个生效，其余两个静默不执行",
+            "排在它后面的兄弟基类钩子被跳过，注册表静默少记录"
+          ],
+          "answer": 3,
+          "explain": "A 与实际相反，缺 super 不会报错，只是链断了；B 把钩子调用当成属性查找，钩子的传播正是靠 super 显式转发；C 顺序说反了，super 之前的代码仍会执行。D 才对：断链导致后续钩子被跳过。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-04-02-o4",
+          "q": "下面代码打印什么？\nclass Base:\n    registry = {}\n\n    def __init_subclass__(cls, **kwargs):\n        super().__init_subclass__(**kwargs)\n        Base.registry[cls.__name__] = cls\n\nclass Alpha(Base):\n    pass\n\nclass Beta(Alpha):\n    pass\n\nprint(list(Base.registry), 'Base' in Base.registry)",
+          "options": [
+            "['Alpha', 'Beta'] False",
+            "['Base', 'Alpha', 'Beta'] True",
+            "['Alpha'] False",
+            "['Alpha', 'Beta'] True"
+          ],
+          "answer": 0,
+          "explain": "B 以为基类自己也会被钩子处理，钩子只在子类创建时触发；C 漏掉间接子类，Beta 仍会沿 MRO 找到 Base 的钩子；D 把最后的判断弄反了，基类名从未入表。A 才对：Alpha 与 Beta 都登记，Base 不在表里。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-04-02-o5",
+          "q": "一个插件系统要求：任何继承 Plugin 的类一被定义就自动进入插件表，并且缺少 name 属性时在定义处立刻报错。最合适的实现方式是？",
+          "options": [
+            "在每个插件模块末尾手工调用 register(PluginClass)",
+            "在 Plugin 里实现 __init_subclass__，检查 cls.name 并写入注册表",
+            "写一个元类，在 __new__ 里检查并登记",
+            "用 ABC 的 abstractmethod 声明 name，等实例化时报错"
+          ],
+          "answer": 1,
+          "explain": "A 靠人工维护，漏写就静默失效；C 能力够但成本过高，为一个注册动作引入元类会连带元类冲突与调试负担；D 把报错时机推迟到实例化，不满足定义处报错。B 才对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-04-02-s1",
+          "task": "实现 Plugin 基类：子类定义时自动登记到 registry，缺少 name 属性或名字重复时在定义处抛错，并断言基类自身不入表、间接子类同样被登记。",
+          "scaffold": "class Plugin:\n    registry = {}\n\n    def __init_subclass__(cls, **kwargs):\n        super().__init_subclass__(**kwargs)\n        # 在这里校验 name 并登记\n        pass\n\n\ndef main():\n    class Demo(Plugin):\n        name = 'demo'\n\n    print(Plugin.registry)\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "class Plugin:\n    registry = {}\n\n    def __init_subclass__(cls, **kwargs):\n        super().__init_subclass__(**kwargs)\n        name = getattr(cls, 'name', None)\n        if not name:\n            raise TypeError(cls.__name__ + ' 必须定义非空的 name 属性')\n        if name in Plugin.registry:\n            raise ValueError('插件名重复: ' + name)\n        Plugin.registry[name] = cls\n\n\ndef main():\n    class Alpha(Plugin):\n        name = 'alpha'\n\n    class Beta(Alpha):\n        name = 'beta'\n\n    assert set(Plugin.registry) == {'alpha', 'beta'}\n    assert Plugin.registry['beta'] is Beta\n    assert 'Plugin' not in Plugin.registry\n    assert issubclass(Beta, Plugin)\n\n    try:\n        class NoName(Plugin):\n            pass\n    except TypeError as exc:\n        assert 'name' in str(exc)\n    else:\n        raise AssertionError('缺少 name 必须报错')\n\n    try:\n        class Dup(Plugin):\n            name = 'alpha'\n    except ValueError:\n        pass\n    else:\n        raise AssertionError('重复 name 必须报错')\n\n    assert len(Plugin.registry) == 2\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "子类定义后 registry 是否立刻出现对应条目，且键是 name 的值而不是类名",
+            "缺少 name 与名字重复两种错误是否都在 class 语句处抛出",
+            "基类 Plugin 自身是否不在 registry 里",
+            "多一层继承的间接子类是否同样被登记，说明钩子沿 MRO 生效"
+          ],
+          "hints": [
+            "先想清楚钩子拿到的 cls 是子类本身，校验与登记都应基于 cls 而不是基类",
+            "用 getattr(cls, 'name', None) 判空，能同时覆盖未定义与定义为空串两种情况"
+          ]
+        }
+      ]
+    },
+    "04-04-03": {
+      "concept": {
+        "oneLine": "元类替换的是造类那一步，能拿到类体执行期的命名空间并改写返回的类对象",
+        "points": [
+          "class Foo(metaclass=M) 时由 M 负责造 Foo，三步是 __prepare__ 拿命名空间、__new__ 造类、__init__ 收尾",
+          "元类不在类的 MRO 里，它只决定类对象怎么被构造，方法查找永远不会走到元类上",
+          "元类会被整条继承树继承，子类无法换成不兼容的元类，与第三方库混用时容易撞冲突",
+          "__prepare__ 能返回自定义映射，这是唯一能在类体执行期间看到赋值顺序的手段"
+        ],
+        "terms": [
+          { "name": "元类", "def": "用来创建类的类，默认是 type，通过 metaclass 关键字或继承传播到子类" },
+          { "name": "__prepare__", "def": "元类上的钩子，在类体执行前返回一个映射作为类体命名空间" },
+          { "name": "元类冲突", "def": "参与合成的基类元类彼此不兼容时抛出的 TypeError" },
+          { "name": "类字典", "def": "类对象上保存方法与属性的映射，对外暴露为只读的 mappingproxy" }
+        ]
+      },
+      "principle": {
+        "body": "元类接管的是类怎么被造出来这一步。写 class Foo(metaclass=M) 时，解释器先调用 M.__prepare__(name, bases) 拿一个映射当类体命名空间，类体在这份映射里执行，所有赋值都写进去，然后调用 M(name, bases, namespace)，也就是 M.__new__ 造对象、M.__init__ 初始化。默认元类 type 的 __prepare__ 返回普通 dict，所以什么都不做时这三步与人手写 type() 完全一致。\n\n真正的能力差在 __prepare__。类体执行期间，命名空间是一个还在生长的映射，返回自定义的 dict 子类就能在 __setitem__ 里看到每个名字被赋值的顺序与次数。这是装饰器和 __init_subclass__ 都拿不到的信息，因为那时类体早已结束。ORM 靠这一点按声明顺序排字段，序列化框架靠它保留字段次序，字段被覆盖时也能留下痕迹。\n\n代价落在继承树上。元类由子类强制继承：一旦 Base 的元类是 M，任何 Base 的子类都必须是 M 的实例，想再混入另一个元类不同的基类，解释器在合成时抛元类冲突，没有任何运行期补救手段。这条约束会传染给使用你的库的下游，是元类最贵的部分。再加上元类的 __new__ 里通常要调 super().__new__(mcls, name, bases, ns)，漏掉 return 会让类名绑定到 None，报错点与真正原因隔了好几层栈帧。\n\n另有两条边界：元类不在 Foo.__mro__ 里，Foo.__mro__ 只含 Foo、基类和 object，所以元类上定义的方法不会被子类实例继承；元类也管不住类创建之后的修改，Foo.attr = 1 照样生效，除非自己实现 __setattr__ 拦截。\n\n可验证结论：type(Foo) is M 为真，isinstance(Foo, M) 为真，而 M not in Foo.__mro__ 也为真，三者同时成立才说明你理解了两层关系。",
+        "source": null,
+        "pitfalls": [
+          "元类的 __new__ 忘了 return super().__new__(...)，类名被绑成 None，后续所有引用都在 None 上炸，堆栈指向使用处而非定义处",
+          "给库的基类加元类，下游想混入另一个元类的基类时直接撞元类冲突，且无法在自己的代码里补救",
+          "以为元类方法会被子类实例继承，把工具函数写在元类上，结果实例上根本找不到",
+          "用元类做自动注册，测试里临时定义的类也被登记进全局表，用例之间互相污染"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-04-03-o1",
+          "q": "类 Foo 由元类 M 创建，关于 M 与 Foo 的关系，下列哪一项成立？",
+          "options": [
+            "M 出现在 Foo.__mro__ 里，排在基类之后",
+            "M 只决定 Foo 如何被构造，不出现在 Foo.__mro__ 中",
+            "M 是 Foo 的基类，所以 Foo 的实例能调用 M 上的方法",
+            "M 与 Foo 无关，只有 type 能出现在类的类型位置上"
+          ],
+          "answer": 1,
+          "explain": "A 与 C 都把元类当基类，而方法查找沿 __mro__ 走，元类不在其中；D 否认了自定义元类的存在，type(Foo) 完全可以返回 M。B 才对：元类只参与构造，不进入方法解析顺序。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-04-03-o2",
+          "q": "元类的 __prepare__ 相比 __init_subclass__，多出来的那部分能力是什么？",
+          "options": [
+            "能在类体执行期间观察命名空间的写入，因为命名空间由它提供",
+            "能把子类自动登记进注册表，钩子完全做不到这件事",
+            "能修改基类，钩子只能修改子类",
+            "能让类支持多继承，钩子只支持单继承"
+          ],
+          "answer": 0,
+          "explain": "B 说反了，注册是钩子的强项；C 编了一种不存在的修改权限，元类改的是被创建的类；D 与继承数量无关。A 才对：__prepare__ 的返回值得以在类体执行期间被逐次写入，顺序信息只在这里存在。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-04-03-o3",
+          "q": "元类 M 的 __new__ 写成 def __new__(mcls, name, bases, ns): mcls.mark = 1 却没有 return，随后 class Foo(metaclass=M): pass 会怎样？",
+          "options": [
+            "Foo 正常创建，只是失去标记属性",
+            "解释器自动补上返回值，Foo 指向 type 新建的类",
+            "class 语句抛 TypeError，提示元类返回值不合法",
+            "Foo 被绑定成 None，之后任何 Foo.xxx 都抛 AttributeError"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都假设解释器会兜底，元类的返回值就是类对象本身，没人替你补；C 不会在校验处报错，类型检查不发生在这里。D 才对：类名绑到 None，错误推迟到第一次使用。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-04-03-o4",
+          "q": "下面代码打印什么？\nclass Meta(type):\n    def __new__(mcls, name, bases, ns):\n        ns['tag'] = name.lower()\n        return super().__new__(mcls, name, bases, ns)\n\nclass Widget(metaclass=Meta):\n    pass\n\nprint(Widget.tag, type(Widget) is Meta, Meta in Widget.__mro__)",
+          "options": [
+            "widget True False",
+            "widget True True",
+            "widget False False",
+            "抛错，因为 Widget 的定义里没有 tag 属性"
+          ],
+          "answer": 0,
+          "explain": "B 把元类塞进了 MRO，而元类只负责构造；C 把 type(Widget) 判成非 Meta，实际上指定 metaclass 之后实例的类型就是它；D 忽略 __new__ 在类对象生成前改了命名空间。A 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-04-03-o5",
+          "q": "框架需要按字段在类体里出现的先后顺序生成序列化布局，字段之间还可能重复赋值覆盖。最合适的实现是？",
+          "options": [
+            "用 __init_subclass__ 遍历 cls.__dict__ 收集字段名",
+            "用装饰器在类定义后读取注解顺序",
+            "用元类提供 __prepare__ 返回记录写入顺序的 dict 子类",
+            "在 __init__ 里按实例属性赋值顺序推断字段次序"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都在类体结束后才介入，普通 dict 只保留最终键集，覆盖与顺序信息已丢失；D 拿到的是实例属性，与类体声明顺序无关。C 才对：只有类体执行期间才能看到每次写入。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-04-03-s1",
+          "task": "实现元类 FieldMeta：用 __prepare__ 记录类体中以下划线 f 开头属性的写入顺序，生成 fields 元组，并断言元类不出现在 MRO 中、子类继承元类、不兼容元类混用会撞冲突。",
+          "scaffold": "class FieldMeta(type):\n    @classmethod\n    def __prepare__(mcls, name, bases, **kwargs):\n        # 返回一个能记录写入顺序的映射\n        return dict()\n\n    def __new__(mcls, name, bases, ns, **kwargs):\n        return super().__new__(mcls, name, bases, ns)\n\n\ndef main():\n    class Model(metaclass=FieldMeta):\n        f_a = 1\n        f_b = 2\n\n    print(getattr(Model, 'fields', None))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "class OrderedNamespace(dict):\n    \"\"\"记录以 f_ 开头的键被写入的先后顺序。\"\"\"\n\n    def __init__(self):\n        super().__init__()\n        self.field_order = []\n\n    def __setitem__(self, key, value):\n        if key.startswith('f_') and key not in self:\n            self.field_order.append(key)\n        super().__setitem__(key, value)\n\n\nclass FieldMeta(type):\n    @classmethod\n    def __prepare__(mcls, name, bases, **kwargs):\n        return OrderedNamespace()\n\n    def __new__(mcls, name, bases, ns, **kwargs):\n        fields = tuple(ns.field_order)\n        cls = super().__new__(mcls, name, bases, dict(ns))\n        cls.fields = fields\n        return cls\n\n\nclass Model(metaclass=FieldMeta):\n    f_id = 0\n    f_title = ''\n    ignored = 'x'\n    f_title = 'again'\n\n\nclass Child(Model):\n    f_extra = 1\n\n\ndef main():\n    assert Model.fields == ('f_id', 'f_title'), Model.fields\n    assert type(Model) is FieldMeta\n    assert isinstance(Model, FieldMeta)\n    assert FieldMeta not in Model.__mro__\n    assert Child.fields == ('f_extra',), Child.fields\n\n    other = type('Other', (type,), {})\n    try:\n        class Clash(Model, metaclass=other):\n            pass\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('不兼容的元类必须撞冲突')\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "Model.fields 是否按类体中出现顺序给出 ('f_id', 'f_title')，且重复赋值不产生重复项",
+            "能否用 type(Model) is FieldMeta 与 FieldMeta not in Model.__mro__ 同时说明两层关系",
+            "子类 Child 是否继承元类并生成自己的 fields",
+            "不兼容元类混用时是否真的抛 TypeError"
+          ],
+          "hints": [
+            "顺序信息只在类体执行期间存在，__prepare__ 是唯一能拿到那段过程的位置",
+            "先让 OrderedNamespace 只做一件事：在 __setitem__ 里追加新键，其余都交给 dict"
+          ]
+        }
+      ]
+    },
+    "04-04-04": {
+      "concept": {
+        "oneLine": "属性访问先经过 __getattribute__ 这张网，只有它报缺失时才轮到 __getattr__ 兜底",
+        "points": [
+          "obj.x 实际调用 type(obj).__getattribute__(obj, 'x')，查找发生在类型上，实例字典里放同名函数无效",
+          "默认实现的顺序是数据描述符、实例字典、非数据描述符与类属性，全落空才抛 AttributeError",
+          "__getattr__ 只在上面那一步抛 AttributeError 后触发，因此它对已存在的属性完全不生效",
+          "两者内部要读别的属性必须用 object.__getattribute__(self, name) 绕开自己，否则无限递归"
+        ],
+        "terms": [
+          { "name": "__getattribute__", "def": "拦截全部属性访问的总入口，每次 obj.x 都会先走它" },
+          { "name": "__getattr__", "def": "常规查找失败后才会被调用的兜底钩子，接收缺失的属性名" },
+          { "name": "隐式特殊方法查找", "def": "解释器对 dunder 的查找直接走类型，不经过实例的 __getattr__" },
+          { "name": "递归自调用", "def": "在钩子内部用 self.attr 读属性，导致再次进入同一个钩子" }
+        ]
+      },
+      "principle": {
+        "body": "obj.x 不是一个原子动作。解释器先取 type(obj)，在类型上找 __getattribute__，用 (obj, 'x') 调它。默认实现按固定顺序走：先在类型的 MRO 里找数据描述符，也就是同时定义了 __get__ 与 __set__ 或 __delete__ 的对象，命中就直接返回它的 __get__ 结果，实例字典被完全忽略；没有数据描述符就查实例 __dict__；再没有就取类上的非数据描述符或普通类属性；四处全空才抛 AttributeError。只有在这个 AttributeError 冒出之后，解释器才去类型上找 __getattr__，把属性名传进去取兜底值。\n\n把顺序记住就能解释一堆现象。property 是数据描述符，所以实例字典里同名键遮不住它；普通函数是非数据描述符，所以给实例赋一个同名属性会盖住方法。__getattr__ 只处理根本没有的名字，它对已有属性做任何加工都无效，想改已有属性的返回值只能上 __getattribute__ 或描述符。\n\n递归陷阱来自调用方式。在 __getattribute__ 里写 self.x，等价于再调一次自己，直接无限递归到 RecursionError；正确写法是 object.__getattribute__(self, name) 或 super().__getattribute__(name)，绕开覆盖层。__getattr__ 里访问同一个缺失名字同样会递归，因为它每次都重新触发自己。\n\n还有一条常被忽略：隐式特殊方法查找绕开实例层。obj + 1 走的是 type(obj).__add__，不会经过 __getattr__('__add__')，所以靠 __getattr__ 动态补运算符是行不通的。\n\n可验证结论：定义 __getattr__ 无条件返回 42 后，hasattr(obj, 任意名字) 恒为 True，这会让 copy 与 pickle 这类靠探测属性的库行为异常；而 __getattribute__ 在热路径上每次访问都多一层 Python 调用，用 timeit 能直接量出差距。",
+        "source": null,
+        "pitfalls": [
+          "在 __getattribute__ 里用 self.attr 读内部状态，每次访问都重新进入自己，几十层后 RecursionError，堆栈全是同一行",
+          "__getattr__ 无条件返回值，hasattr 恒为真，copy 与 pickle 探测到一堆假属性，序列化结果错乱甚至死循环",
+          "以为 __getattr__ 能拦住已存在的属性，写了加工逻辑却发现一次都没执行，问题被误判成缓存",
+          "指望 __getattr__ 动态提供 __add__ 之类的 dunder，运算符表达式完全不触发它，于是报不支持该运算"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-04-04-o1",
+          "q": "对一个普通对象 obj，__getattr__ 与 __getattribute__ 的触发条件分别是什么？",
+          "options": [
+            "两者都在每次属性访问时触发，只是调用顺序相反",
+            "__getattribute__ 每次访问都触发，__getattr__ 只在常规查找抛 AttributeError 后触发",
+            "__getattr__ 每次访问都触发，__getattribute__ 只在访问 dunder 时触发",
+            "两者都只在属性不存在时触发，区别只在参数个数不同"
+          ],
+          "answer": 1,
+          "explain": "A 把按需触发说成每次都触发，__getattr__ 对已有属性根本不执行；C 把两者对调，且 __getattribute__ 与 dunder 无关；D 抹掉了总入口这一层。B 才对：一个负责全部访问，一个只负责缺失兜底。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-04-04-o2",
+          "q": "默认的 __getattribute__ 实现在查实例字典之前先检查什么，为什么这个顺序重要？",
+          "options": [
+            "先检查实例字典，所以实例属性总能覆盖类上的任何定义",
+            "先检查 __getattr__ 的返回值，再回头查实例字典",
+            "先检查基类的字典，再查本类，最后才查实例",
+            "先检查类上的数据描述符，所以 property 不会被实例字典里的同名键遮住"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都把实例或基类的位置提前，实际数据描述符优先级最高；B 把兜底钩子放到最前，而它只在全部落空后才被调用。D 才对：数据描述符先行，正是 property 无法被实例覆盖的原因。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-04-04-o3",
+          "q": "下面这种写法会在运行时造成什么后果？\nclass Probe:\n    value = 1\n\n    def __getattribute__(self, name):\n        if name == 'value':\n            return self.value\n        return object.__getattribute__(self, name)",
+          "options": [
+            "正常返回 1，因为 value 是类属性，不会再次进入 __getattribute__",
+            "抛 AttributeError，提示 value 不存在",
+            "每次访问 value 都重新进入 __getattribute__，递归到 RecursionError",
+            "返回 None，因为 self.value 在解析阶段被替换成常量"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了一点：读 self.value 与外部读 obj.value 走的是同一个入口；B 报的是递归错误而不是 AttributeError；D 编了个常量折叠机制，属性访问不会在编译期定型。C 才对，正确写法是 object.__getattribute__(self, 'value')。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-04-04-o4",
+          "q": "下面代码打印什么？\nclass Bag:\n    def __init__(self):\n        self.real = 1\n\n    def __getattr__(self, name):\n        return 'missing:' + name\n\nbag = Bag()\nprint(bag.real, bag.other, hasattr(bag, 'zzz'), getattr(bag, 'real', 'd'))",
+          "options": [
+            "1 missing:other True 1",
+            "1 missing:other False 1",
+            "1 抛 AttributeError True 1",
+            "1 missing:other True d"
+          ],
+          "answer": 0,
+          "explain": "B 把 hasattr 判成 False，实际它只看 __getattr__ 是否抛异常；C 忽略了兜底钩子会把缺失名字变成返回值；D 把 getattr 的默认值用错了位置，real 是存在的属性。A 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-04-04-o5",
+          "q": "要给一个配置对象做属性回退：实例上已有就用已有的，缺失时才去环境变量里取。最合适的实现是？",
+          "options": [
+            "实现 __getattr__，只在常规查找失败时读环境变量",
+            "实现 __getattribute__，在里面判断属性是否存在再回退",
+            "把每个配置键都写成一个 property",
+            "在 __init__ 里预先把所有环境变量灌进实例字典"
+          ],
+          "answer": 0,
+          "explain": "B 会拦截全部访问，成本高且必须小心绕开递归；C 要求键集合固定，配置项一变就要改代码；D 把所有值提前物化，环境变化后读到的仍是旧值。A 才对：只在缺失时付费，已有属性不受干扰。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-04-04-s1",
+          "task": "实现 LazyConfig（只在属性缺失时回退到内部字典）与 AccessLog（用 __getattribute__ 记录所有公开属性的访问），并断言两者都不会触发递归。",
+          "scaffold": "class LazyConfig:\n    def __init__(self, values):\n        self._values = dict(values)\n\n    def __getattr__(self, name):\n        # 只对缺失属性生效\n        pass\n\n\ndef main():\n    cfg = LazyConfig({'port': 8000})\n    print(cfg.port)\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "class LazyConfig:\n    \"\"\"缺失属性才回退到内部字典，已有属性不受干扰。\"\"\"\n\n    def __init__(self, values):\n        self._values = dict(values)\n\n    def __getattr__(self, name):\n        try:\n            return self._values[name]\n        except KeyError:\n            raise AttributeError(name) from None\n\n\nclass AccessLog:\n    \"\"\"拦截全部属性访问并记录公开属性名，内部取值绕开自身。\"\"\"\n\n    def __init__(self):\n        object.__setattr__(self, '_seen', [])\n        object.__setattr__(self, 'value', 7)\n\n    def __getattribute__(self, name):\n        seen = object.__getattribute__(self, '_seen')\n        if not name.startswith('_'):\n            seen.append(name)\n        return object.__getattribute__(self, name)\n\n\ndef main():\n    cfg = LazyConfig({'port': 8000, 'host': 'localhost'})\n    assert cfg.port == 8000\n    assert cfg.host == 'localhost'\n\n    cfg.port = 9000\n    assert cfg.port == 9000, '已有属性必须优先于回退字典'\n    assert cfg._values['port'] == 8000, '回退不应被写入'\n\n    try:\n        cfg.missing\n    except AttributeError:\n        pass\n    else:\n        raise AssertionError('缺失且无回退时必须抛 AttributeError')\n\n    log = AccessLog()\n    assert log.value == 7\n    assert log.value == 7\n    assert log._seen == ['value', 'value'], log._seen\n    assert '_seen' not in log._seen, '下划线属性不记录'\n\n    log.value = 9\n    assert log.value == 9\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "LazyConfig 在属性已存在时是否完全不进 __getattr__，赋值后读到的仍是新值",
+            "缺失且字典里也没有时是否抛 AttributeError 而不是 KeyError",
+            "AccessLog 内部读 _seen 是否用 object.__getattribute__ 绕开自身，没有递归",
+            "下划线开头的属性是否确实不进入访问日志"
+          ],
+          "hints": [
+            "先分清两种需求：只补缺失，还是审全部访问，这决定你该写哪个钩子",
+            "凡是钩子内部要读自身状态，一律走 object.__getattribute__(self, name)，不要用点号"
+          ]
+        }
+      ]
+    },
+    "04-04-05": {
+      "concept": {
+        "oneLine": "类属性上挂一个实现 __get__ 的对象，就能把该属性的读写过程整段接管",
+        "points": [
+          "描述符必须是类属性，挂在实例字典里不生效，因为协议只在类型上查找",
+          "同时有 __set__ 或 __delete__ 的是数据描述符，只有 __get__ 的是非数据描述符，两者优先级不同",
+          "数据描述符优先于实例字典，非数据描述符排在实例字典之后，这就是函数能被同名实例属性盖住的原因",
+          "__set_name__ 在类创建时把属性名告诉描述符，省掉手写名字字符串，也让同一份描述符可以复用"
+        ],
+        "terms": [
+          { "name": "数据描述符", "def": "定义了 __set__ 或 __delete__ 的描述符，优先级高于实例字典" },
+          { "name": "非数据描述符", "def": "只定义 __get__ 的描述符，会被实例字典里的同名键覆盖" },
+          { "name": "__set_name__", "def": "类创建时自动调用的钩子，把描述符所在属性的名字传进来" },
+          { "name": "绑定方法", "def": "函数描述符在实例上取出的对象，已把实例固化进第一个参数" }
+        ]
+      },
+      "principle": {
+        "body": "描述符是属性访问的一个插入点。把实现了 __get__ 的对象放在类属性上，读 obj.attr 时解释器不会把那个对象原样给你，而是调用它的 __get__(obj, type(obj)) 并把返回值当作 obj.attr 的值。若还实现了 __set__，赋值 obj.attr = v 就走 __set__(obj, v)，实例字典全程不参与。共同点是这段协议只在类型上查找：把描述符对象塞进实例 __dict__，它就是个普通值。\n\n分类决定优先级。有 __set__ 或 __delete__ 的算数据描述符，它排在实例字典之前，所以 property 无法被实例属性覆盖；只有 __get__ 的算非数据描述符，排在实例字典之后，所以给实例赋一个同名属性就能盖住方法，这是 Python 允许把函数挂在实例上的底层原因，也是方法被意外遮蔽时最容易被忽略的解释。\n\n函数本身就是非数据描述符，它的 __get__ 返回绑定方法：把实例塞进第一个参数，self 由此而来。staticmethod 与 classmethod 是包了一层的描述符，前者返回原函数不做绑定，后者把类而不是实例塞进去。property 是数据描述符，内部把读、写、删分派到三个函数上。\n\n写描述符最常见的两个坑都在存储上。描述符实例是类属性，全类共享一份，值不能存在描述符自己身上，否则所有实例串味；正确做法是用 __set_name__ 记下属性名，然后读写 obj.__dict__[self.name]。另一个坑是在 __set__ 里写 obj.attr = value，赋值重新触发 __set__ 直到 RecursionError；写 self.name = value 则改的是描述符自身，不报错但数据全串。\n\n可验证结论：给实例赋同名属性后，非数据描述符失效而数据描述符仍生效；hasattr(type(desc), '__set__') 能直接判断类别；obj.method.__self__ is obj 说明函数确实被绑定了。",
+        "source": null,
+        "pitfalls": [
+          "在 __set__ 里写 obj.attr = value，赋值重新触发 __set__，递归到 RecursionError 才停",
+          "把值存在描述符实例的属性上，所有实例共享同一份数据，后赋值的把前面的覆盖掉",
+          "只实现 __get__ 却指望它拦住赋值，实例字典一写就把描述符盖住，且没有任何报错",
+          "把描述符对象塞进实例字典，协议根本不触发，读到的就是那个对象本身"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-04-05-o1",
+          "q": "判断一个描述符是数据描述符还是非数据描述符，依据是什么？",
+          "options": [
+            "看它是否实现了 __get__，实现了就是数据描述符",
+            "看它是否实现了 __set__ 或 __delete__，实现了就是数据描述符",
+            "看它挂在类上还是实例上，挂在类上的是数据描述符",
+            "看它是否被 property 包装过，包装过的才算数据描述符"
+          ],
+          "answer": 1,
+          "explain": "A 把 __get__ 当成判据，而所有描述符都有它；C 混淆了挂载位置与类别，两种描述符都必须挂在类上；D 把 property 当成唯一来源，任何类只要定义了 __set__ 都算。B 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-04-05-o2",
+          "q": "给实例赋一个与类上方法同名的属性后，为什么 obj.method 拿到的是那个属性而不是绑定方法？",
+          "options": [
+            "因为函数是数据描述符，数据描述符排在实例字典之前",
+            "因为实例赋值会删除类上的同名方法",
+            "因为函数是非数据描述符，排在实例字典之后，被同名键遮住",
+            "因为方法是特殊属性，实例一旦赋值就永久失效"
+          ],
+          "answer": 2,
+          "explain": "A 把函数的类别说反了，函数只有 __get__，属于非数据描述符；B 赋值不会动类字典，其他实例照旧拿到方法；D 编了永久失效的规则。C 才对：非数据描述符让位于实例字典。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-04-05-o3",
+          "q": "描述符的 __set__ 里写成 self.value = val，而不是写 obj.__dict__[self.name] = val，会发生什么？",
+          "options": [
+            "抛 AttributeError，因为描述符不允许有实例属性",
+            "赋值被静默丢弃，读取时永远返回 None",
+            "每次赋值都重新进入 __set__，最终抛 RecursionError",
+            "正常工作，只是值存到了描述符对象身上，所有实例共享一份"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都假设这里会报错或丢弃，实际 self.value 只是往描述符实例上写普通属性，能成功；C 描述的是 obj.value = val 那种写法，那才会递归。D 才对，代价是所有实例共用一份值。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-04-05-o4",
+          "q": "下面代码打印什么？\nclass OnlyGet:\n    def __get__(self, obj, objtype=None):\n        return 'get'\n\nclass WithSet:\n    def __get__(self, obj, objtype=None):\n        return 'get'\n\n    def __set__(self, obj, value):\n        obj.__dict__['with_set'] = value\n\nclass Demo:\n    only_get = OnlyGet()\n    with_set = WithSet()\n\ndemo = Demo()\ndemo.only_get = 'instance'\ndemo.with_set = 'stored'\nprint(demo.only_get, demo.with_set, demo.__dict__)",
+          "options": [
+            "instance get {'only_get': 'instance', 'with_set': 'stored'}",
+            "get get {'with_set': 'stored'}",
+            "instance stored {'only_get': 'instance', 'with_set': 'stored'}",
+            "instance get {'with_set': 'stored'}"
+          ],
+          "answer": 0,
+          "explain": "B 忘了非数据描述符会被实例字典盖住；C 把数据描述符的 __get__ 结果当成存储值，实际它固定返回字符串；D 少了一个键，__set__ 确实把值写进了实例字典。A 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-04-05-o5",
+          "q": "一个类有八个数值字段，都要求赋值时校验为正数，且后续每次赋值都要校验。最合适的做法是？",
+          "options": [
+            "为每个字段写一个 property 加 setter",
+            "实现一个带校验的参数描述符，八个字段各挂一份",
+            "在 __setattr__ 里判断字段名再校验",
+            "用 dataclass 的 __post_init__ 统一校验"
+          ],
+          "answer": 1,
+          "explain": "A 能实现但把同一段校验抄八遍，字段一多就失控；C 把所有字段的规则挤进一个分支，新增字段就改主逻辑；D 只在初始化时校验一次，后续赋值绕过去。B 才对：规则写一次，靠 __set_name__ 复用。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-04-05-s1",
+          "task": "实现 Positive 与 ReadOnly 两个描述符：前者校验正数并借助 __set_name__ 把值存进实例字典，后者首次赋值后禁止再改，并用断言验证数据描述符与非数据描述符的优先级差异。",
+          "scaffold": "class Positive:\n    def __set_name__(self, owner, name):\n        pass\n\n    def __get__(self, obj, objtype=None):\n        pass\n\n    def __set__(self, obj, value):\n        pass\n\n\ndef main():\n    print('scaffold')\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "class Positive:\n    \"\"\"数据描述符：赋值时校验为正数，值存在实例字典里。\"\"\"\n\n    def __set_name__(self, owner, name):\n        self._name = '_' + name\n\n    def __get__(self, obj, objtype=None):\n        if obj is None:\n            return self\n        return obj.__dict__.get(self._name, 0)\n\n    def __set__(self, obj, value):\n        if isinstance(value, bool) or not isinstance(value, (int, float)):\n            raise TypeError('只接受数值')\n        if value <= 0:\n            raise ValueError('必须是正数: ' + repr(value))\n        obj.__dict__[self._name] = value\n\n\nclass ReadOnly:\n    \"\"\"数据描述符：第一次赋值生效，之后再赋直接拒绝。\"\"\"\n\n    def __set_name__(self, owner, name):\n        self._name = '_' + name\n\n    def __get__(self, obj, objtype=None):\n        if obj is None:\n            return self\n        return obj.__dict__[self._name]\n\n    def __set__(self, obj, value):\n        if self._name in obj.__dict__:\n            raise AttributeError('只读字段: ' + self._name)\n        obj.__dict__[self._name] = value\n\n\nclass OnlyGet:\n    \"\"\"非数据描述符，用来对照优先级。\"\"\"\n\n    def __get__(self, obj, objtype=None):\n        return 'descriptor'\n\n\nclass Model:\n    amount = Positive()\n    ident = ReadOnly()\n    plain = OnlyGet()\n\n\ndef main():\n    model = Model()\n    model.amount = 3\n    assert model.amount == 3\n    model.amount = 5\n    assert model.amount == 5\n\n    try:\n        model.amount = -1\n    except ValueError:\n        pass\n    else:\n        raise AssertionError('负数必须被拒绝')\n\n    try:\n        model.amount = 'x'\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('非数值必须被拒绝')\n\n    model.ident = 'abc'\n    assert model.ident == 'abc'\n    try:\n        model.ident = 'def'\n    except AttributeError:\n        pass\n    else:\n        raise AssertionError('只读字段第二次赋值必须失败')\n\n    assert model.plain == 'descriptor'\n    model.plain = 'shadowed'\n    assert model.plain == 'shadowed', '非数据描述符应被实例字典覆盖'\n\n    model.amount = 9\n    assert model.amount == 9, '数据描述符不受实例字典遮蔽'\n    assert hasattr(Model.amount, '__set__')\n    assert not hasattr(Model.plain, '__set__')\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "Positive 是否用 __set_name__ 取得属性名，值存进实例字典而不是描述符自身",
+            "能否用一段赋值实验说明非数据描述符被实例字典覆盖、数据描述符不被覆盖",
+            "ReadOnly 第二次赋值是否抛 AttributeError 而不是静默忽略",
+            "类上访问描述符（obj 为 None）时是否返回描述符自身而不是报错"
+          ],
+          "hints": [
+            "先判断你要写的是哪种描述符：需要拦住赋值就必须实现 __set__",
+            "值一律写进 obj.__dict__[self._name]，绝不写进描述符实例的属性"
+          ]
+        }
+      ]
+    },
+    "04-04-06": {
+      "concept": {
+        "oneLine": "进程里所有类和模块都是可变对象，改它们的字典立刻对现有实例生效",
+        "points": [
+          "setattr 改类字典后，方法解析在调用时才发生，已经创建的实例马上看到新行为",
+          "给实例赋同名函数不会自动绑定 self，实例字典里的值是普通对象，不参与描述符协议",
+          "内建类型与多数 C 扩展类型拒绝改属性，声明了 __slots__ 的类也只能写已声明的槽位",
+          "from mod import func 复制的是引用，改 mod.func 影响不到已经导入的名字，补丁要打在调用方"
+        ],
+        "terms": [
+          { "name": "猴子补丁", "def": "在运行时替换类或模块上的属性，用新实现顶替原实现" },
+          { "name": "绑定方法", "def": "函数描述符在实例上取出的对象，已把实例固化进第一个参数" },
+          { "name": "补丁点", "def": "被替换的那个名字所在的命名空间，决定补丁能否被使用方看到" },
+          { "name": "还原", "def": "补丁退出时把原对象写回，否则调用方在后续代码里看到被污染的行为" }
+        ]
+      },
+      "principle": {
+        "body": "类和模块在运行期都是普通对象，Foo.bar = baz 就是往 Foo.__dict__ 里写一个键，对象本身没有被冻结。方法解析发生在调用那一刻：求值 obj.bar() 时，解释器按 type(obj) 的 MRO 找到 bar，再按函数描述符绑定 obj。所以补丁一旦写进类字典，已经存在的实例立刻用上新实现，不需要重建对象，也不需要重新导入模块。\n\n补丁的边界由三处决定。第一是目标可写性：int、str、list 这类内建类型和多数 C 扩展类型不允许加属性，setattr 直接抛 TypeError；声明了 __slots__ 的类只能写已声明的槽位，写别的名字抛 AttributeError。第二是引用位置：from mod import func 在导入时把函数对象复制进当前命名空间，此时改 mod.func 对已经绑定的本地名毫无影响，必须把补丁打在真正的调用点，或者让调用方通过模块属性访问。这是补丁看起来打了却没生效的头号原因，而且不报任何错。\n\n第三是绑定规则。把函数赋给类属性，取出来会走描述符绑定，self 自动传入；把函数赋给实例属性，取出来就是原函数，调用时没人替你塞 self，参数个数对不上就 TypeError。要造实例级绑定方法必须用 types.MethodType(fn, obj) 显式包一层。\n\n设计上 Python 允许这种自由，是因为类和模块的属性表本来就是可变的字典，语言没有额外的权限层。代价是补丁不可追踪：它在进程内生效、重启即消失、多实例部署时只改了一个进程，而且会污染所有使用该类的代码，包括测试之间互相干扰。\n\n可验证结论：setattr(int, 'x', 1) 抛 TypeError；from m import f 之后改 m.f，本地 f 不变；把函数补在类上时，obj.method.__self__ 仍是 obj。",
+        "source": null,
+        "pitfalls": [
+          "把补丁打在定义模块上，调用方早已 from-import 拿到旧引用，补丁静默失效，行为一点没变",
+          "手工 setattr 打完补丁不还原，同一进程里后续测试或请求继续跑被替换的实现，用例互相污染",
+          "给实例直接赋一个 lambda 当方法，调用时 self 没被传入，参数个数不对抛 TypeError",
+          "拿猴子补丁修线上问题，重启后补丁消失，同一个 bug 在下次发布时重新出现"
+        ]
+      },
+      "objective": [
+        {
+          "id": "04-04-06-o1",
+          "q": "猴子补丁与写一个子类，根本区别在哪里？",
+          "options": [
+            "子类会新建类型，补丁改的是原类对象，所以所有使用者立刻受影响",
+            "补丁只能改方法，子类可以改属性和方法",
+            "补丁在导入时生效，子类在运行时生效",
+            "两者等价，补丁只是子类的一种语法糖"
+          ],
+          "answer": 0,
+          "explain": "B 缩小了补丁的范围，属性同样能改；C 把生效时机说反，补丁正是运行期行为；D 抹掉了改原对象与造新对象这个本质差别。A 才对：补丁的作用域是所有持有该类引用的代码。",
+          "tag": "concept"
+        },
+        {
+          "id": "04-04-06-o2",
+          "q": "为什么给类打完补丁后，之前创建的实例也立刻表现新行为？",
+          "options": [
+            "因为补丁会遍历所有实例并逐个更新它们的字典",
+            "因为实例在创建时缓存了类字典的引用，补丁写的是同一份字典",
+            "因为解释器在补丁后会自动重建所有存活实例",
+            "因为方法解析在调用时按类型的 MRO 进行，实例只持有数据不持有方法"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都编造了遍历或重建实例的机制，解释器不会做这种扫描；B 把缓存引用当成原因，关键在于实例本来就不保存方法，查找发生在调用那一刻。D 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "04-04-06-o3",
+          "q": "在 a.py 里写 from util import now，随后在 b.py 里执行 util.now = fake，a.py 调用 now() 会怎样？",
+          "options": [
+            "调用 fake，因为补丁改的是同一个函数对象",
+            "抛 ImportError，提示模块已被修改",
+            "仍调用原实现，因为 from-import 已把旧引用复制进 a 的命名空间",
+            "抛 AttributeError，提示 now 不存在"
+          ],
+          "answer": 2,
+          "explain": "A 忘了导入时复制的是引用，改模块属性不会回头更新别人的命名空间；B 与 D 都不会发生，模块对象没有被冻结。C 才对，所以补丁必须打在 a.now 这个真正的调用点上。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "04-04-06-o4",
+          "q": "下面代码打印什么？\nclass Greeter:\n    def hi(self):\n        return 'orig'\n\ng = Greeter()\nGreeter.hi = lambda self: 'patched'\nfirst = g.hi()\ng.hi = lambda: 'instance'\nsecond = g.hi()\nthird = Greeter.hi(g)\nprint(first, second, third)",
+          "options": [
+            "patched instance patched",
+            "patched patched patched",
+            "orig instance patched",
+            "抛 TypeError，因为实例上的 lambda 少一个参数"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了实例字典里的函数不会被绑定；C 忘了类属性已被替换，第一次调用拿到的是新实现；D 多虑了，实例上的 lambda 不传 self，正好零参数可调。A 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "04-04-06-o5",
+          "q": "测试里需要让一段代码以为当前时间固定为某个值，且不能影响其他测试。最合适的做法是？",
+          "options": [
+            "直接给 time 模块的 time 函数赋值，测试结束后手工改回",
+            "用 mock.patch 指向被测模块实际引用的名字，退出时自动还原",
+            "在代码里加一个全局开关变量，测试时把它置位",
+            "复制一份被测模块，只改副本里的时间调用"
+          ],
+          "answer": 1,
+          "explain": "A 依赖人工还原，断言中途失败就永久污染后续用例；C 把测试专用分支塞进生产代码，长期维护成本高；D 复制模块后被测对象已不是你发布的那份代码。B 才对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "04-04-06-s1",
+          "task": "实现 patched 上下文管理器：临时替换对象属性并在正常与异常两种退出路径上精确还原，再用断言验证绑定规则与 MethodType 的差别。",
+          "scaffold": "from contextlib import contextmanager\n\n\n@contextmanager\ndef patched(target, name, value):\n    # 替换 target 上的 name，退出时还原\n    yield\n\n\ndef main():\n    print('scaffold')\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import types\nfrom contextlib import contextmanager\n\n_MISSING = object()\n\n\n@contextmanager\ndef patched(target, name, value):\n    \"\"\"临时替换属性，退出时还原；原本不存在的属性会被删除。\"\"\"\n    original = getattr(target, name, _MISSING)\n    setattr(target, name, value)\n    try:\n        yield\n    finally:\n        if original is _MISSING:\n            delattr(target, name)\n        else:\n            setattr(target, name, original)\n\n\nclass Clock:\n    def now(self):\n        return 'real'\n\n\nclass Caller:\n    def read(self, clock):\n        return clock.now()\n\n\ndef main():\n    clock = Clock()\n    assert clock.now() == 'real'\n\n    with patched(Clock, 'now', lambda self: 'fake'):\n        assert clock.now() == 'fake', '补丁对已有实例立即生效'\n        assert Caller().read(clock) == 'fake'\n\n    assert clock.now() == 'real', '退出后必须还原'\n    assert 'extra' not in Clock.__dict__\n\n    with patched(Clock, 'extra', 1):\n        assert Clock.extra == 1\n    assert not hasattr(Clock, 'extra'), '原本没有的属性要删掉'\n\n    try:\n        with patched(Clock, 'now', lambda self: 'boom'):\n            raise RuntimeError('inner')\n    except RuntimeError:\n        pass\n    assert clock.now() == 'real', '异常路径同样要还原'\n\n    def free_function(*args):\n        return args\n\n    instance = Clock()\n    instance.detached = free_function\n    assert instance.detached(1) == (1,), '实例上的函数不绑定 self'\n\n    bound = types.MethodType(free_function, instance)\n    assert bound(1) == (instance, 1), 'MethodType 才造出绑定方法'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "补丁是否对补丁之前创建的实例立即生效",
+            "正常退出与异常退出两条路径是否都把原属性写回，原本不存在的属性是否被删除",
+            "能否用一段实验说明实例上的函数不会自动绑定 self，而 MethodType 可以",
+            "是否避免了只改定义模块、调用方已 from-import 导致补丁无效的那种写法"
+          ],
+          "hints": [
+            "先想清楚补丁打的是哪个命名空间里的名字，而不是哪个函数的定义",
+            "还原逻辑要覆盖异常路径，用 try/finally 而不是在 with 末尾顺序执行"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,666 @@
+{
+  "topicId": "02-04",
+  "leaves": {
+    "02-04-01": {
+      "concept": {
+        "oneLine": "变量只是命名空间里指向对象的键，赋值改的是绑定不是数据",
+        "points": [
+          "名字存在命名空间字典或帧的局部槽里，值是对象地址，赋值只写这个槽位",
+          "id() 返回对象地址且存活期内不变，is 比较地址，== 调用 __eq__ 比较内容",
+          "调用函数时形参拿到同一对象的又一个引用，能不能改到调用方取决于对象是否可变",
+          "小整数与编译期常量字符串会被复用，is 在这些类型上做等值判断随时可能翻车"
+        ],
+        "terms": [
+          { "name": "绑定（binding）", "def": "把一个名字写进命名空间并指向某个对象，改名不改对象" },
+          { "name": "对象身份", "def": "对象在内存中的唯一标识，CPython 用地址表示，id 与 is 都基于它" },
+          { "name": "驻留（interning）", "def": "小整数与部分字符串被复用为同一对象，省内存却让身份比较失去意义" },
+          { "name": "按对象引用传递", "def": "函数收到的是对象引用而非副本，副作用由对象的可变性决定" }
+        ]
+      },
+      "principle": {
+        "body": "在 CPython 里，名字不占对象的存储，它只是命名空间字典（模块的 __dict__、类体的 __dict__、函数帧里的局部槽）中的一个键，值是指向堆上对象结构的指针。语句 a = [1, 2] 分两步完成：先创建列表对象，再把它的地址写进名为 a 的槽位。因此 b = a 只是把这个地址复制到另一个槽位，引用计数加一，没有任何对象被复制。id() 返回的就是这个地址，CPython 保证它在对象存活期间不变；is 直接比较两个地址；== 则调用 __eq__ 比较内容。\n\n对象的存活由对象头部的引用计数决定：新增绑定加一，重新绑定、离开作用域或 del 时减一，归零即释放；互相引用的环形结构计数永不为零，需要分代 GC 兜底。函数调用遵循同一条规则，形参只是同一个对象的又一个名字，所以 f(lst) 内部执行 append 在调用方可见，而 f(lst) 内部执行 lst = [] 只让形参改绑到新对象，调用方的名字一动不动。\n\n这样设计是为了让 int、str、list、函数、类共享一套语义，不必像 C++ 那样维护值语义与引用语义两套规则，赋值、传参、返回、容器存储全部退化成指针拷贝。代价是隔离必须显式申请：需要独立副本时得调用 copy 或重建，语言不会替你做防御性拷贝，读到 b = a 就默认隔离会在嵌套结构上直接出错。\n\n边界有两处。其一是驻留：区间 [-5, 256] 内的小整数与编译期可确定的短字符串会被复用，a = 256 与 b = 256 得到同一个对象，换成 1000 就可能不同，所以 is 只适合与 None 这类单例比较，不能用来判等值。其二是 += 的双重身份：列表实现了原地加法，a += [3] 走就地扩展，所有别名同时看见；没有该协议的类型退化成 a = a + b 并产生新对象。验证方式很直接：a = [1]; b = a; b += [2]; 观察 len(a) 与 id(a)，再把 b += [2] 换成 b = b + [2] 重跑一次做对比。",
+        "source": null,
+        "pitfalls": [
+          "对列表写 b = a 后就当拿到了副本，修改 b 时 a 一起变，线上数据被联动改掉才发现",
+          "用 is 比较整数或字符串，小值驻留让测试通过，真实数据量一大判定就翻转，故障极难复现",
+          "在函数里对形参重新赋值以为能清空调用方的列表，实际只是改了局部名字的绑定，调用方毫无变化"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-04-01-o1",
+          "q": "关于 Python 中变量名与对象的关系，下列说法正确的是哪一项？",
+          "options": [
+            "变量是一块固定内存，赋值把数据抄进这块内存",
+            "变量保存对象的值副本，是一个自动管理的引用计数包装",
+            "变量是命名空间里的键，赋值把该键重新绑定到对象，对象本身不动",
+            "变量保存对象地址，等价于 C 的指针，可以直接参与指针算术"
+          ],
+          "answer": 2,
+          "explain": "A 把名字当成内存盒子，是 C 语言值语义的直觉，Python 的名字里没地方存数据；B 把引用计数机制与赋值语义搅在一起，赋值既不复制值也不额外计数；D 见过一半，名字确实存地址，但不能做指针算术，也没有取地址语法。C 正确：名字是命名空间的键，赋值只改绑定关系。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-04-01-o2",
+          "q": "CPython 依靠引用计数管理对象生命周期，下列描述与它的实际行为一致的是？",
+          "options": [
+            "每次新增绑定让计数加一，计数归零立即释放，环形结构靠循环 GC 兜底",
+            "计数归零后对象延迟到下一次回收周期才统一释放，平时只做标记",
+            "引用计数只统计函数形参，模块级名字与容器元素不计入",
+            "对象一旦被创建，计数在存活期内只增不减，直到程序退出"
+          ],
+          "answer": 0,
+          "explain": "B 描述的是分代回收的清理时机，混淆了两套机制，计数归零是即时释放；C 把计数范围缩到形参，模块字典与容器里的引用同样计数；D 与事实相反，重新绑定、离开作用域与 del 都会让计数下降。A 才是真实行为：计数驱动释放，环形结构留给循环 GC。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-04-01-o3",
+          "q": "下面这行判断在真实项目里最可能导致什么后果？写成 if value is 1000: 之后进入分支。",
+          "options": [
+            "语法错误，is 的右侧只允许写 None",
+            "每次都会抛 TypeError，因为整数不支持身份比较",
+            "只在 32 位解释器上出错，64 位环境下永远正确",
+            "结果依赖整数对象是否被复用，同一段代码可能时对时错"
+          ],
+          "answer": 3,
+          "explain": "A 误判语法，is 两侧可以是任意表达式；B 混淆了类型检查与身份比较，is 对整数完全合法；C 把问题归给字长，真正的变量是对象有没有被驻留复用，与位数无关。D 说明真实风险：字面量是否共享对象不可依赖，判定会随数值改变而翻转。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-04-01-o4",
+          "q": "执行下面这段代码，输出的两个数字是什么？\na = [1, 2]\nb = a\nb += [3]\nc = a + [4]\nprint(len(a), len(c))",
+          "options": [
+            "2 4",
+            "3 4",
+            "2 3",
+            "3 3"
+          ],
+          "answer": 1,
+          "explain": "A 认为 += 会新建列表，但列表实现了原地加法协议，a 也会变成三项；C 以为 c 与 a 指向同一个对象，实际上 + 一定返回新列表，长度是 4；D 在两个环节都判错。B 才对：a 被就地扩到三项，c 是独立的新列表长度 4。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-04-01-o5",
+          "q": "一个函数需要在不影响调用方的前提下修改传入的二维列表，最稳妥的做法是？",
+          "options": [
+            "在函数开头写 lst = list(lst)，之后照常修改 lst",
+            "直接用 lst 修改，序列类型作为参数天然按值传递",
+            "先做能穿透内层的复制，或改为返回新结构而不碰入参",
+            "用 global 声明参数名，让函数持有独立的全局副本"
+          ],
+          "answer": 2,
+          "explain": "A 只复制了外层，内层子列表仍与调用方共享，改内层照样穿透；B 与语言事实相反，传的是对象引用而不是值；D 把 global 当拷贝手段，它只改变名字的解析位置。C 才是正确方向：要么深一层的复制，要么用返回值代替副作用。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-04-01-s1",
+          "task": "实现两个函数：一个对列表原地追加并返回同一对象，另一个返回追加后的新列表。再写一个验证函数，用 id 与断言证明前者被别名看见、后者不碰入参。",
+          "scaffold": "def append_in_place(target, item):\n    # 在这里补全：原地追加，并返回同一个对象\n    pass\n\n\ndef extended_copy(target, item):\n    # 在这里补全：返回新列表，入参保持不变\n    pass\n\n\ndef reference_trace():\n    original = [1, 2]\n    alias = original\n    # 在这里补全：调用上面两个函数，用 assert 校验别名与入参\n    return original\n\n\nif __name__ == '__main__':\n    print(reference_trace())",
+          "solution": "def append_in_place(target, item):\n    # 原地追加并返回同一对象，用于观察别名可见性。\n    target.append(item)\n    return target\n\n\ndef extended_copy(target, item):\n    # 返回新列表，绝不触碰入参。\n    return target + [item]\n\n\ndef reference_trace():\n    original = [1, 2]\n    alias = original\n    before_id = id(alias)\n    append_in_place(alias, 3)\n    assert original == [1, 2, 3], '原地操作应当被别名看见'\n    assert id(alias) == before_id, '原地操作不应替换对象'\n    fresh = extended_copy(original, 4)\n    assert original == [1, 2, 3], '返回新列表不应改动入参'\n    assert fresh is not original, '返回值必须是另一个对象'\n    return original, fresh\n\n\nif __name__ == '__main__':\n    print(reference_trace())",
+          "checks": [
+            "能否用 id() 说明原地追加前后是同一个对象",
+            "能否解释为什么 extended_copy 不会让 original 变成四项",
+            "断言是否同时覆盖了别名可见与入参不变两个方向"
+          ],
+          "hints": [
+            "先想清楚两个函数里哪一个会写下同一个列表对象的内部数组",
+            "before_id 要在调用之前取，否则断言永远成立"
+          ]
+        }
+      ]
+    },
+    "02-04-02": {
+      "concept": {
+        "oneLine": "浅拷贝复制外层指针，深拷贝递归重建并用 memo 保证环形结构收敛",
+        "points": [
+          "浅拷贝只新建外层容器，元素仍是原来那些对象，改内层会从两个容器同时看见",
+          "深拷贝递归复制每一层，并按对象 id 登记已复制的副本，环形引用因此能终止",
+          "切片、list(d)、dict(d)、copy.copy 都是浅拷贝，b = a 根本不是拷贝",
+          "不可变原子在深拷贝中直接返回原对象，不产生新实例"
+        ],
+        "terms": [
+          { "name": "浅拷贝", "def": "只复制容器本身的指针数组，元素对象一个都不新建" },
+          { "name": "深拷贝", "def": "递归复制整张对象图，副本与原图不共享任何可变节点" },
+          { "name": "memo 表", "def": "按 id 记录已复制对象的字典，是深拷贝处理环形结构的依据" },
+          { "name": "__deepcopy__", "def": "自定义类可实现的钩子，接管本类型在深拷贝中的复制方式" }
+        ]
+      },
+      "principle": {
+        "body": "copy.copy 的行为由对象类型决定：列表走 list.copy，新建一个列表对象并把源列表内部的指针数组逐项复制，元素对象一个都不新建；字典与集合同理，只重建哈希表并填入键值指针。所以浅拷贝的成本是 O(n) 次指针拷贝，与元素本身多大毫无关系，一个装着十个大字典的列表做浅拷贝依然很便宜。\n\ncopy.deepcopy 走另一条路：先按类型查模块内的复制分派表选出复制函数，进入复制前先看 memo 字典里有没有这个对象的 id，有就直接返回已建好的副本，没有才创建新对象、登记进 memo，然后递归处理成员。memo 是它能处理环形结构的唯一原因：A 引用 B、B 又引用 A 时，第二次遇到 A 会命中 memo 并返回副本，递归不会无限展开。对 int、str、None 这类不可变原子，深拷贝直接返回原对象；tuple 只有在所有元素都被原样返回时才复用自身，否则重建。\n\n语言把两档能力分开，是因为代价差异悬殊：浅拷贝只与元素个数有关，深拷贝与整张对象图的规模、深度有关，可能把一个 O(n) 操作放大成遍历全图。默认入口（切片、构造函数、copy.copy）统一选便宜的浅档，把昂贵的深档做成显式函数，等于把成本决策交回给写代码的人。自定义类可以通过 __copy__ 与 __deepcopy__ 精确控制这两条路径，用哪个档位成了可读的代码意图。\n\n失效边界集中在三处：深拷贝无法复制打开的文件、套接字、线程锁这类持有外部资源的对象，遇到会直接抛错；memo 的语义是同一个对象只复制一次，所以指向同一子对象的两个槽位在副本里仍指向同一个新子对象，这不是漏复制，而是保持了原图的共享结构；所谓隔离也不绝对，副本里若含模块级全局对象，改它照样穿透。验证方式：a = [[1], [2]]，让 b = a[:] 后执行 b[0].append(9) 再看 a；换成深拷贝重跑，并用 id(a[0]) == id(b[0]) 判断内层是否同一个对象；再造一个自引用列表 lst.append(lst) 交给深拷贝，确认它返回而不是抛递归错误。",
+        "source": null,
+        "pitfalls": [
+          "对嵌套列表用 a[:] 或 list(a) 后就当隔离完成，内层子列表仍是共享对象，改一个等于改两个",
+          "把深拷贝当成通用传递与持久化手段，遇到文件句柄、锁、套接字直接抛错，大对象图的耗时也远超预期",
+          "在 __deepcopy__ 里忘了把新对象登记进 memo，环形结构会退化成无限递归直到抛递归错误"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-04-02-o1",
+          "q": "下列操作中，真正产生了新的容器对象的是哪一个？",
+          "options": [
+            "b = a，其中 a 是一个列表",
+            "b = a[:]，其中 a 是一个列表",
+            "b = a，随后执行 b is a 做检查",
+            "b = a，并把 a 当作实参传进函数"
+          ],
+          "answer": 1,
+          "explain": "A 只是新增一个绑定，两个名字指向同一对象；C 改变不了任何事实，身份检查本身不产生新对象；D 传参同样只复制引用，函数内形参与实参是同一个列表。B 用切片新建了外层列表，虽然元素仍共享，但容器确实是新的。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-04-02-o2",
+          "q": "深拷贝能处理自引用列表（执行 lst.append(lst) 之后再复制）而不无限递归，关键原因是？",
+          "options": [
+            "解释器检测到递归深度上限后会自动截断循环",
+            "列表类型会把自引用元素单独跳过，不参与复制",
+            "深拷贝先把整张对象图转成文本再反序列化回来",
+            "已复制的对象按 id 登记在 memo 表里，第二次遇到直接返回副本"
+          ],
+          "answer": 3,
+          "explain": "A 把递归错误当成正常机制，截断会丢数据而不是完成复制；B 捏造了跳过规则，元素不会因为自指被豁免；C 混淆了实现，深拷贝不走文本序列化，也不要求对象可序列化。D 才是关键：memo 让递归在环形结构上收敛。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-04-02-o3",
+          "q": "同事写下 b = copy.copy(a)，其中 a 是 [[1, 2], [3, 4]]，随后修改 b[0][0]。后果是什么？",
+          "options": [
+            "a[0][0] 一起被改，因为内层子列表仍是同一个对象",
+            "a 完全不受影响，浅拷贝会递归复制所有层",
+            "只有 b[0] 这个槽位被替换，a 的内层长度随之变化",
+            "抛 ValueError，浅拷贝遇到嵌套结构时直接报错"
+          ],
+          "answer": 0,
+          "explain": "B 把 copy.copy 当成深拷贝，两者档位不同；C 描述的是整体替换一个槽位，与修改内层元素不是一回事；D 捏造异常，浅拷贝对嵌套结构照样能正常完成。A 才对：外层是新的、内层是旧的，改动会从两个容器同时看见。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-04-02-o4",
+          "q": "执行下列代码，两次打印的结果依次是什么？\nimport copy\na = [[1], [2]]\nb = a[:]\nc = copy.deepcopy(a)\nb[0].append(9)\nprint(a[0], c[0])",
+          "options": [
+            "[1] [1, 9]",
+            "[1, 9] [1, 9]",
+            "[1, 9] [1]",
+            "[1] [1]"
+          ],
+          "answer": 2,
+          "explain": "A 把两个副本的效果弄反了，切片会传递修改、深拷贝会隔离修改；B 以为深拷贝也共享内层元素；D 以为切片同样隔离。C 正确：b 的内层就是 a[0]，追加可见；c 的内层是独立副本，仍是 [1]。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-04-02-o5",
+          "q": "要在多线程之间传递一份只读配置结构，内部是多层嵌套字典，且不能因为改副本而影响原配置。最合适的选择是？",
+          "options": [
+            "直接传引用，靠约定禁止修改，这样性能最好",
+            "用 copy.copy 逐层复制，每层都调用一次",
+            "把配置转成 JSON 字符串传过去，接收方再解析回来",
+            "用 copy.deepcopy 一次复制整棵结构，或改用不可变映射"
+          ],
+          "answer": 3,
+          "explain": "A 只靠口头约定，任何一处越界写入都会污染全局配置；B 逐层浅拷贝容易漏层，漏一层就留下共享路径；C 能隔离但要求所有值可 JSON 化，元组与日期对象会失真，还多出编解码开销。D 既保证隔离又保留类型，或从源头用不可变结构消除风险。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-04-02-s1",
+          "task": "实现两个函数：compare_copy_modes 用浅拷贝与深拷贝各复制一份嵌套列表，修改副本内层后返回原对象是否被污染的布尔对；self_referencing_demo 构造自引用列表，验证深拷贝返回的副本自引用指向自身。",
+          "scaffold": "import copy\n\n\ndef compare_copy_modes(original):\n    # 在这里补全：分别浅拷贝与深拷贝，改内层后判断原对象是否被污染\n    # 返回 (浅拷贝是否改到原对象, 深拷贝是否改到原对象)\n    pass\n\n\ndef self_referencing_demo():\n    # 在这里补全：构造自引用列表，深拷贝后断言副本的自引用指向自身\n    pass\n\n\nif __name__ == '__main__':\n    print(compare_copy_modes([[1, 2], [3, 4]]))",
+          "solution": "import copy\n\n\ndef compare_copy_modes(original):\n    # 用两个不同的标记，避免判定互相干扰。\n    shallow = copy.copy(original)\n    deep = copy.deepcopy(original)\n    shallow[0].append('via-shallow')\n    deep[0].append('via-deep')\n    shallow_leak = 'via-shallow' in original[0]\n    deep_leak = 'via-deep' in original[0]\n    return shallow_leak, deep_leak\n\n\ndef self_referencing_demo():\n    loop = [1]\n    loop.append(loop)\n    cloned = copy.deepcopy(loop)\n    assert cloned[1] is cloned, '副本的自引用必须指向副本自身'\n    assert cloned[0] == 1, '标量元素应被正常复制'\n    return True\n\n\nif __name__ == '__main__':\n    base = [[1, 2], [3, 4]]\n    shallow_leak, deep_leak = compare_copy_modes(base)\n    print('浅拷贝改到原对象:', shallow_leak)\n    print('深拷贝改到原对象:', deep_leak)\n    print('自引用深拷贝成功:', self_referencing_demo())\n    assert shallow_leak is True\n    assert deep_leak is False",
+          "checks": [
+            "能否说明浅拷贝为什么会让内层修改穿透到原对象",
+            "能否用 id() 证明浅拷贝后内外层元素仍是同一个对象",
+            "能否解释 memo 表如何让自引用的深拷贝终止",
+            "断言是否覆盖了原对象未被深拷贝改动这一点"
+          ],
+          "hints": [
+            "两个副本要用不同的标记字符串，否则判定会串味",
+            "自引用副本的正确形态是 cloned[1] is cloned，而不是指向原始 loop"
+          ]
+        }
+      ]
+    },
+    "02-04-03": {
+      "concept": {
+        "oneLine": "函数会不会改动入参必须写进签名与文档，因为形参与实参是同一个对象",
+        "points": [
+          "形参只是对象的新名字，函数里对可变入参的原地调用会立刻被调用方看见",
+          "原地 API 用返回 None 作为信号，返回新对象的写法则保留入参不动",
+          "可变默认参数在 def 执行时求值一次并挂在函数对象上，所有调用共享同一份",
+          "类型注解只约束形状，不表达是否原地修改，契约要靠命名与文档落字"
+        ],
+        "terms": [
+          { "name": "按对象引用传递", "def": "调用时把对象引用交给形参，不复制也不重绑定调用方的名字" },
+          { "name": "原地操作", "def": "直接修改对象内部状态并返回 None，用返回值标记副作用" },
+          { "name": "可变默认参数", "def": "默认值对象随 def 一起创建，挂在函数上被所有调用复用" },
+          { "name": "防御性拷贝", "def": "函数主动复制入参以获得隔离，代价是内存与时间开销" }
+        ]
+      },
+      "principle": {
+        "body": "调用函数时，Python 把实参对象的一个新引用放进形参槽位，形参与实参共享同一个对象，引用计数因此加一；函数返回、栈帧销毁时计数减一。这条规则对 int 和 list 完全一样，区别只在对象自身是否可变：对列表调 append、sort、clear 会写入同一块内部数组，调用方的名字看得见；而对整数执行 x += 1 只是改绑到新的整数对象，调用方的名字看不见。所以函数有没有副作用，在这里等价于函数有没有对可变入参做原地操作。\n\ndef 语句执行时，默认值表达式只求值一次，结果存进函数对象的 __defaults__ 元组，之后每次调用都复用这份对象。默认值是 int、str、None 时看不出问题，是空列表时第一次调用追加的元素会留到第二次、第三次。修复方式是把默认值写成 None，进函数后 if acc is None: acc = []，让每次调用都拿到新列表。关键不在语法糖，而在默认值属于函数对象而非调用帧，它的生命周期和函数一样长。\n\n不自动复制是刻意的：函数可能收到几百万项的列表或一个大字典，无条件防御性拷贝会把每次调用变成 O(n) 的内存开销，而很多场景调用方就是希望就地整理数据，比如原地排序、原地过滤、原地去重。Python 用返回 None 作为原地操作的约定信号，list.sort 返回 None 而不是列表本身，让调用方一眼看出副作用在哪；代价是这条约定不写在语法里，只能靠命名、文档与类型传递，看漏一处就会把共享状态改掉。\n\n边界在于：不可变入参无法被原地修改，函数只能返回新对象，于是同一个签名在不同类型上语义并不一致；用 tuple 冻住列表能让越界写入抛 AttributeError，但冻结只作用在表层，内层若仍是 list 照样可改。验证方式：把函数对象的 __defaults__ 打出来，看默认值是否被某次调用污染；对同一个列表调用两次原地函数，比较 id 是否不变、长度是否变化；把入参换成 tuple 重跑，观察它是抛错还是静默产生副本。",
+        "source": null,
+        "pitfalls": [
+          "用空列表做默认参数收集结果，函数被多次调用后结果互相污染，污染状态藏在函数对象里难以定位",
+          "函数内部调用 list.sort 或 dict.update，本意是返回整理后的数据，实际把调用方的数据改了",
+          "以为类型注解 list[int] 已经声明了不修改语义，交接时没人看文档，调用方仍按无副作用使用"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-04-03-o1",
+          "q": "关于 Python 的函数参数传递语义，下列描述准确的是？",
+          "options": [
+            "传对象引用：形参与实参指向同一对象，能否改到实参取决于对象是否可变",
+            "传值：所有实参在调用前都被复制一份，函数内的改动与调用方无关",
+            "传引用：形参是实参的别名，函数内重新赋值会改掉调用方的名字",
+            "按类型分派：可变对象传引用，不可变对象传值"
+          ],
+          "answer": 0,
+          "explain": "B 描述的是 C 语言的值语义，Python 不做自动复制；C 只对了一半，重新赋值只改形参自己的绑定，动不到调用方的名字；D 编造了分派规则，两种对象走的是同一条路径。A 准确：共享对象，副作用与否取决于对象能否就地修改。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-04-03-o2",
+          "q": "def f(acc=[]) 里的默认列表，为什么会在多次调用之间保留上次追加的元素？",
+          "options": [
+            "因为列表是可变的，可变对象在 Python 里具有全局作用域",
+            "因为函数返回时解释器缓存了局部变量，下次调用直接恢复",
+            "因为默认值在 def 执行时只求值一次，存在函数对象的 __defaults__ 里被复用",
+            "因为每次调用都会把参数重新绑定到同一个全局常量"
+          ],
+          "answer": 2,
+          "explain": "A 把可变性错误地等同于全局作用域，局部列表照样可以被释放；B 混淆了栈帧回收与默认值存储，返回值缓存不会复活局部变量；D 说的是全局名字，默认值属于函数对象。C 才是机制：默认值一次性求值，之后每次调用复用同一个对象。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-04-03-o3",
+          "q": "一个名为 normalize 的函数在内部对入参执行 items.sort()，然后 return items，调用方继续使用自己原来的 items。最可能出问题的地方是？",
+          "options": [
+            "sort 一定抛 TypeError，因为入参可能不是列表",
+            "调用方的 items 已被就地排序，若它同时是别处的缓存或共享状态，顺序被悄悄改掉",
+            "sort 返回 None，所以 return items 一定也返回 None",
+            "函数返回的是副本，调用方数据不受影响，不存在风险"
+          ],
+          "answer": 1,
+          "explain": "A 只在入参确实是 tuple 时成立，题目场景是列表，不是通用风险点；C 把 sort 的返回值与 items 本身混为一谈，sort 返回 None 但 items 仍是列表；D 与事实相反，sort 是原地操作。B 是真实后果：共享状态被静默改写。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-04-03-o4",
+          "q": "执行下面这段代码，最后打印出来的是什么？\ndef collect(item, bucket=[]):\n    bucket.append(item)\n    return bucket\n\ncollect('a')\ncollect('b')\nprint(collect('c'))",
+          "options": [
+            "['a']",
+            "['b']",
+            "['a', 'b', 'c']，并且 collect.__defaults__[0] 仍是空列表",
+            "['a', 'b', 'c']，并且 collect.__defaults__[0] 就是同一个列表"
+          ],
+          "answer": 3,
+          "explain": "A 以为每次调用都拿到新的空列表，忽略默认值只求值一次；B 把上次的结果当成本次起点，同样不对；C 看出累积却断言函数对象里的默认值没变，与共享同一对象的事实冲突。D 才对：三次调用写的是同一个列表，__defaults__[0] 也就是它。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-04-03-o5",
+          "q": "要给一个公共函数设计参数契约：它需要把传入的记录列表按时间排序后返回，并且不能影响调用方的数据。最合适的是？",
+          "options": [
+            "沿用原地排序后返回入参，少一次复制更省内存",
+            "用内置的 sorted 生成新列表返回，命名与文档明确说明不改入参",
+            "在函数开头对入参原地排序，然后要求调用方自己再复制一份",
+            "把入参标注成 list[int] 类型注解，靠类型系统保证不被修改"
+          ],
+          "answer": 1,
+          "explain": "A 与不影响调用方直接冲突，省下的是复制却换来副作用；C 把复制责任推给调用方，契约反而更模糊；D 误解类型注解能力，注解只描述形状，运行时不拦截修改。B 用 sorted 天然隔离，并把不改入参写进命名与文档。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-04-03-s1",
+          "task": "实现 summarize_records 与 collect_tag：前者按 score 降序返回新列表且不改动入参，后者用 None 哨兵避免可变默认值跨调用共享，并用断言证明这两条契约。",
+          "scaffold": "def summarize_records(records):\n    # 在这里补全：按 score 降序返回新列表，入参保持不变\n    pass\n\n\ndef collect_tag(tag, into=None):\n    # 在这里补全：用 None 哨兵创建每调用独立的结果容器\n    pass\n\n\nif __name__ == '__main__':\n    data = [{'name': 'a', 'score': 3}, {'name': 'b', 'score': 9}]\n    print(summarize_records(data))",
+          "solution": "def summarize_records(records):\n    # 按 score 降序返回新列表，绝不改动入参。\n    ordered = sorted(records, key=lambda item: item['score'], reverse=True)\n    snapshot = [dict(item) for item in records]\n    assert ordered is not records, '返回值必须是新列表'\n    assert snapshot == records, '排序不应改动入参内容'\n    return ordered\n\n\ndef collect_tag(tag, into=None):\n    # 可变默认值一律走 None 哨兵，避免跨调用共享。\n    if into is None:\n        into = []\n    into.append(tag)\n    return into\n\n\nif __name__ == '__main__':\n    data = [{'name': 'a', 'score': 3}, {'name': 'b', 'score': 9}]\n    print(summarize_records(data))\n    print('入参仍为:', data)\n    print(collect_tag('x'), collect_tag('y'))\n    assert collect_tag('p') == ['p']",
+          "checks": [
+            "能否说明 sorted 与原地排序在契约上的差别",
+            "断言是否证明入参内容未被改动",
+            "能否解释 None 哨兵为什么能消除跨调用共享"
+          ],
+          "hints": [
+            "内置的 sorted 天然返回新列表，先看能不能直接用",
+            "核对契约要用调用前后一致的快照，别拿同一个列表自己跟自己比"
+          ]
+        }
+      ]
+    },
+    "02-04-04": {
+      "concept": {
+        "oneLine": "弱引用只旁观对象而不延长其生命周期，对象一死引用立刻失效",
+        "points": [
+          "弱引用不增加目标引用计数，目标被回收后调用引用得到 None",
+          "弱值字典适合做旁路缓存：没有别处引用时条目自动消失，缓存不会无界增长",
+          "list、dict、tuple、int、str 等内置类型不支持弱引用，自定义类默认支持",
+          "只保留弱引用而不留任何强引用的对象会立刻被回收，这是最反直觉的失效方式"
+        ],
+        "terms": [
+          { "name": "弱引用", "def": "指向对象但不参与引用计数的引用，目标释放后自动置空" },
+          { "name": "WeakValueDictionary", "def": "值为弱引用的映射，值被回收时对应条目随之删除" },
+          { "name": "__weakref__ 槽", "def": "对象上供弱引用登记的入口，__slots__ 类必须显式声明" },
+          { "name": "缓存泄漏", "def": "缓存持有强引用使对象无法回收，内存随插入次数单调上涨" }
+        ]
+      },
+      "principle": {
+        "body": "weakref.ref(obj) 创建一个独立的小对象，它记录目标地址并把自己挂进目标对象的弱引用链表，但不碰目标的引用计数，因此创建前后 sys.getrefcount 的数值不变。目标计数归零时，释放路径遍历这条链表，把每个弱引用指向置空并依次调用注册的回调，之后 ref() 返回 None。WeakValueDictionary 在此基础上做了一层字典：内部保存键与弱引用的映射，值被回收时通过回调删除对应条目，于是缓存大小随活跃对象数量浮动，而不随插入次数单调增长。\n\n用普通 dict 做缓存，键和值都是强引用：缓存持有对象，对象就永远活着，进程内存只涨不落，这是缓存泄漏的典型形态。理想语义是有人用就留着、没人用就丢掉，而引用计数正好能回答还有没有人用，弱引用就是把这个问题暴露给应用程序的入口。代价是命中不再可预期：条目可能在两次读取之间消失，调用方必须把取到空值当作正常情况处理，不能当成异常。\n\n边界有三处。内置的 list、dict、tuple、int、str 没有 __weakref__ 槽，对它们创建弱引用会抛 TypeError；自定义类默认带这个槽，但一旦声明 __slots__ 就必须显式列出 '__weakref__'。更隐蔽的是把弱引用当强引用用：ref = weakref.ref(HeavyConfig()) 之后临时对象计数已是零，ref() 立刻返回 None，看起来像弱引用失灵，其实是没人持有它。涉及环形引用时回收时机由分代 GC 决定，弱引用失效会推迟到显式回收之后，而不是计数归零的瞬间。\n\n验证手段很直接：定义一个普通类，对比 sys.getrefcount 在创建弱引用前后的数值是否相同；删掉唯一强引用后断言 ref() is None；用弱值字典插入若干对象，删掉一半强引用再看长度与键集合的变化；对 list 尝试创建弱引用，确认抛出的 TypeError 文本，这样就能把可弱引用的类型边界钉死。",
+        "source": null,
+        "pitfalls": [
+          "用普通 dict 缓存昂贵对象，缓存命中越多内存越难释放，进程常驻内存持续攀升",
+          "只保留弱引用而不留任何强引用，对象创建后立刻被回收，缓存永远拿不到值",
+          "给自定义类加 __slots__ 时忘了写 __weakref__，原本能弱引用的对象突然抛 TypeError"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-04-04-o1",
+          "q": "弱引用与普通引用的根本区别在于哪一点？",
+          "options": [
+            "弱引用只能指向不可变对象，普通引用没有类型限制",
+            "弱引用访问速度更慢，因为每次都要走一次哈希查找来定位目标",
+            "弱引用是线程安全的，普通引用在多线程下会失效",
+            "弱引用不增加目标引用计数，目标被回收后引用自动失效"
+          ],
+          "answer": 3,
+          "explain": "A 把可变性与可弱引用性混为一谈，自定义可变类完全可以被弱引用；B 描述的是实现开销而非本质区别，解析弱引用只是一次指针判空；C 编造了线程语义差异，引用计数本身不提供线程安全承诺。D 才是区别所在：不延长生命周期，失效是设计好的结果。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-04-04-o2",
+          "q": "为一个对象创建弱引用之后，该对象的引用计数会发生什么变化？",
+          "options": [
+            "加一，因为弱引用同样是一次绑定",
+            "不变，弱引用只在目标旁登记，不计入计数",
+            "减一，弱引用会把一次所有权转移出去",
+            "变成两倍，弱引用与普通引用各算一份"
+          ],
+          "answer": 1,
+          "explain": "A 把弱引用当成普通名字，只有普通绑定才加一；C 方向反了，弱引用不承担所有权也不削减计数；D 无依据地翻倍，计数是按绑定次数逐次加减的。B 才是定义：它登记在目标的弱引用链表上，不参与计数，因此创建前后 getrefcount 数值一致。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-04-04-o3",
+          "q": "执行 ref = weakref.ref(SomeClass()) 之后立刻调用 ref() 得到 None，最可能的原因是？",
+          "options": [
+            "weakref.ref 需要一个回调参数，缺省时引用立即失效",
+            "SomeClass 没有定义 __weakref__，引用被静默丢弃",
+            "临时实例没有任何强引用，创建完就被回收，弱引用自然指向空",
+            "ref() 返回 None 说明对象还活着，只是内容为空"
+          ],
+          "answer": 2,
+          "explain": "A 捏造了必需参数，回调是可选的，且在目标释放时才调用；B 混淆了报错与静默，不支持弱引用会直接抛 TypeError 而不是返回 None；D 把 None 的语义读反了，返回 None 恰恰表示目标已不存在。C 描述了真实成因：没有强引用，计数立刻归零。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-04-04-o4",
+          "q": "关于下面这段代码的两次打印，正确的是？\nimport weakref\nclass Node:\n    pass\nn = Node()\nr = weakref.ref(n)\nprint(r() is None)\ndel n\nprint(r() is None)",
+          "options": [
+            "先 False，后 True",
+            "先 True，后 True",
+            "先 False，后 False",
+            "抛 TypeError，因为 Node 缺少 __weakref__"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了 n 这个强引用，只要它还活着弱引用就能取到对象；C 以为弱引用会阻止对象释放，这正是弱引用不会做的事；D 判断错类型支持，普通类默认带 __weakref__ 槽。A 正确：删掉唯一强引用后目标被回收，弱引用解析为空。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-04-04-o5",
+          "q": "要为解析结果做进程内缓存：对象体积大、构造耗时长，且不希望缓存阻止对象被回收。最合适的结构是？",
+          "options": [
+            "用模块级 dict，键用文件路径字符串，值存解析结果",
+            "用 lru_cache 且不设上限，让所有结果长期驻留",
+            "用 weakref.WeakValueDictionary，值为解析结果，键为路径字符串",
+            "用全局列表追加每次结果，使用前先遍历比对路径"
+          ],
+          "answer": 2,
+          "explain": "A 用强引用缓存，值一旦存入就不再释放，正是要避免的泄漏形态；B 不设上限等于让缓存无界增长，与允许被回收相反；D 遍历查找是线性复杂度，而且同样持有强引用。C 用弱值字典，别处仍在用对象时命中，没人用时条目自动消失。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-04-04-s1",
+          "task": "用 WeakValueDictionary 实现一个解析结果缓存：命中时返回已有对象，未命中时构造并写入；再写一个证明函数，删掉所有强引用后断言缓存条目已消失。",
+          "scaffold": "import gc\nimport weakref\n\n\nclass ParsedDocument:\n    def __init__(self, path, payload):\n        self.path = path\n        self.payload = payload\n\n\ndef load_document(cache, path):\n    # 在这里补全：先查缓存，未命中则构造并写入，返回 (对象, 是否命中)\n    pass\n\n\ndef prove_collection():\n    # 在这里补全：建立缓存，取两次验证命中，删引用后断言条目消失\n    pass\n\n\nif __name__ == '__main__':\n    print(prove_collection())",
+          "solution": "import gc\nimport weakref\n\n\nclass ParsedDocument:\n    def __init__(self, path, payload):\n        self.path = path\n        self.payload = payload\n\n\ndef load_document(cache, path):\n    cached = cache.get(path)\n    if cached is not None:\n        return cached, True\n    document = ParsedDocument(path, 'x' * 1024)\n    cache[path] = document\n    return document, False\n\n\ndef prove_collection():\n    cache = weakref.WeakValueDictionary()\n    first, hit = load_document(cache, 'a.txt')\n    assert hit is False, '第一次应当未命中'\n    second, hit = load_document(cache, 'a.txt')\n    assert hit is True and second is first, '第二次应命中同一个对象'\n    del first, second\n    gc.collect()\n    assert 'a.txt' not in cache, '没有强引用后条目应消失'\n    return True\n\n\nif __name__ == '__main__':\n    print('缓存回收验证:', prove_collection())",
+          "checks": [
+            "能否说明弱值缓存为什么不会阻止对象被回收",
+            "断言是否证明了命中与未命中两条路径",
+            "能否解释 gc.collect 在环形引用场景下为什么是必要的"
+          ],
+          "hints": [
+            "命中的返回值必须与写入时的对象是同一个，用 is 比内容更严格",
+            "先想清楚谁还持有对象，再决定 del 哪些名字"
+          ]
+        }
+      ]
+    },
+    "02-04-05": {
+      "concept": {
+        "oneLine": "可哈希要求哈希值在驻留期内不变，可变对象因此被排除在键之外",
+        "points": [
+          "字典与集合先用哈希值定位桶，再用相等比较确认，两步都依赖同一个稳定的哈希",
+          "list、dict、set 把哈希入口设为不可用，作为键会直接抛 unhashable 类型错误",
+          "自定义类定义相等之后哈希入口会被自动置空，必须显式实现才能进集合",
+          "把对象放进集合后再改参与哈希的字段，条目会失联：找不到也删不掉"
+        ],
+        "terms": [
+          { "name": "哈希值", "def": "由对象内容算出的整数，用于把键映射到哈希表的具体桶位" },
+          { "name": "桶（bucket）", "def": "哈希表中存放键值对指针的槽位，由哈希值取掩码得到" },
+          { "name": "不可哈希", "def": "对象未提供可用的哈希入口，不能作为字典键或集合元素" },
+          { "name": "哈希与相等契约", "def": "相等对象必须有相同哈希，否则哈希表无法正确定位条目" }
+        ]
+      },
+      "principle": {
+        "body": "dict 和 set 是哈希表：插入时先算键的哈希值，用它对表的容量取掩码得到桶下标，桶里存键指针与值指针；发生冲突时按探测序列往后推。查找时用同一个哈希重算起点，逐个比较候选键的身份或相等结果。注意查找只走哈希这一条路，不会遍历全部键去比对内容。因此键的哈希值必须在整个驻留期内保持不变，否则插入时落在某个桶，查找时被送到另一个桶，明明存在也取不出来。\n\nlist、dict、set 的哈希入口被显式设为不可用，作为键会抛 unhashable 类型错误。这不是遗漏，而是与哈希表前提的直接冲突：列表可以 append，内容一变哈希就该变，而哈希表没有能力就地重排已有条目。tuple 是否可哈希取决于元素，元组里塞一个列表，整个元组同样不可哈希；frozenset 不可变，因此可以做键，常用来给一组无序值当标识。\n\n选择不可变性作为可哈希的必要条件，是用最便宜的方式保证稳定性，也让键可以安全地被共享与复用。代价是需要变通写法：以一组值为键时用 frozenset 或排好序的 tuple；以可变记录为键时，把参与相等判断的字段提出来做成不可变标识，而不是把整个对象塞进字典，因为容器无法跟踪对象内部变化。\n\n自定义类有两段容易踩的语义。默认哈希基于身份，默认相等也基于身份，两者一致。一旦定义相等，解释器会把哈希入口置空，因为它无法推断你的相等语义对应什么哈希，而相等对象必须有相等哈希。于是定义了相等的类默认不能进集合，需要手写哈希（对参与比较的字段元组求哈希）并保证这些字段之后不再修改。验证方式：定义一个哈希依赖可变字段的类，把它放进集合后修改该字段，断言成员判断返回 False 而长度仍为 1；以及确认含列表的元组求哈希时抛类型错误。",
+        "source": null,
+        "pitfalls": [
+          "把列表或字典直接当字典键或塞进集合，运行时抛不可哈希错误，静态检查阶段看不出来",
+          "自定义类里让可变字段参与哈希，对象进集合后再改字段，条目失联且删不掉，集合悄悄泄漏",
+          "只定义相等忘了实现哈希，类突然不可哈希，原本能放进集合的代码在改名后崩溃"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-04-05-o1",
+          "q": "下列对象中，可以直接作为字典键使用的是哪一个？",
+          "options": [
+            "[1, 2]，一个两元素列表",
+            "(1, [2])，含列表的元组",
+            "frozenset({1, 2})，一个不可变集合",
+            "{'a': 1}，一个单键字典"
+          ],
+          "answer": 2,
+          "explain": "A 的列表没有可用的哈希入口，直接抛不可哈希错误；B 的元组本身没问题，但内含列表导致整体不可哈希；D 的字典内容会变，同样不可哈希。C 是不可变集合，哈希值由元素决定且永不改变，可以稳定当键。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-04-05-o2",
+          "q": "字典查找一个键时，解释器实际做的第一件事是什么？",
+          "options": [
+            "从头遍历所有键，逐个用相等比较直到命中",
+            "按插入顺序做二分查找，前提是键本身有序",
+            "比较键对象的身份编号，编号相同即视为同一个键",
+            "计算键的哈希值并映射到桶下标，再在桶内做相等确认"
+          ],
+          "answer": 3,
+          "explain": "A 描述的是线性查找，那会让字典退化成 O(n)；B 与实现无关，字典不维护有序数组，也不要求键可排序；C 用身份比较会让内容相同的两个键被当成不同键。D 是真实流程：哈希定位桶，桶内再确认相等，这就是哈希必须稳定的原因。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-04-05-o3",
+          "q": "一个类把哈希写成对 self.tags 求哈希，而 tags 是列表属性。把实例放进集合后再修改 tags，会发生什么？",
+          "options": [
+            "对象仍在集合里，但成员判断失败、discard 也删不掉，形成失联条目",
+            "集合会自动重排，把对象移到新的桶位置，一切正常",
+            "修改 tags 的瞬间抛 TypeError，集合拒绝这次变更",
+            "对象被自动移出集合，集合长度减一"
+          ],
+          "answer": 0,
+          "explain": "B 把哈希表想成会自动重建索引，实际上只有扩容或显式重建才会重排；C 混淆了不可哈希与禁止修改，失败发生在查找阶段而不是赋值阶段；D 没有任何自动移除机制。A 是真实后果：桶位置按旧哈希算，新哈希找不到它。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-04-05-o4",
+          "q": "执行下面这段代码，最后打印的数字是多少？\nclass Box:\n    def __init__(self, v):\n        self.v = v\n    def __eq__(self, other):\n        return isinstance(other, Box) and self.v == other.v\n    def __hash__(self):\n        return hash(self.v)\n\ns = {Box(1)}\ns.add(Box(1))\nprint(len(s))",
+          "options": [
+            "2，因为两个实例是不同对象",
+            "1，因为相等且哈希相同，插入时命中了已有条目",
+            "抛 TypeError，定义了相等的类不能进集合",
+            "1，但第二个对象被垃圾回收了"
+          ],
+          "answer": 1,
+          "explain": "A 只看对象身份，忽略了自定义的相等与哈希契约；C 说反了，正是显式实现哈希才让类可哈希，缺哈希才会抛错；D 编造了回收机制，去重发生在插入比较阶段。B 正确：哈希相同且相等为真，视为同一个键。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-04-05-o5",
+          "q": "需要以一组标签作为缓存键，标签集合无序且可能含重复项，最合适的键类型是？",
+          "options": [
+            "直接用集合，反正集合支持相等比较",
+            "把集合转成字符串再当键，保留原始书写顺序",
+            "用列表，比较时逐项比对速度也够快",
+            "先去重再转成 frozenset，用 frozenset 作为键"
+          ],
+          "answer": 3,
+          "explain": "A 的集合不可哈希，作为键直接抛错；B 依赖字符串顺序，同一组标签换个顺序就成了不同键，命中率塌陷；C 的列表同样不可哈希，且逐项比较是线性而非哈希定位。D 用不可变集合，去重不影响语义，集合语义与键语义一致。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-04-05-s1",
+          "task": "实现不可变的 TagSet 值对象（标签去重、可作字典键、创建后禁止修改），再写一个可变键类作为反例，用断言证明修改哈希字段后条目失联但集合长度不变。",
+          "scaffold": "class TagSet:\n    __slots__ = ('_tags',)\n\n    def __init__(self, tags):\n        # 在这里补全：去重并冻结成不可变集合\n        pass\n\n    def __eq__(self, other):\n        # 在这里补全：按标签集合比较\n        pass\n\n    def __hash__(self):\n        # 在这里补全：对不可变标签集合求哈希\n        pass\n\n\nclass MutableKey:\n    pass\n\n\nif __name__ == '__main__':\n    pass",
+          "solution": "class TagSet:\n    # 不可变标签集合，可作为字典键。\n    __slots__ = ('_tags',)\n\n    def __init__(self, tags):\n        object.__setattr__(self, '_tags', frozenset(tags))\n\n    def __setattr__(self, name, value):\n        raise AttributeError('TagSet 是值对象，创建后不允许修改')\n\n    def __eq__(self, other):\n        return isinstance(other, TagSet) and self._tags == other._tags\n\n    def __hash__(self):\n        return hash(self._tags)\n\n    def __repr__(self):\n        return 'TagSet(' + repr(sorted(self._tags)) + ')'\n\n\nclass MutableKey:\n    def __init__(self, score):\n        self.score = score\n\n    def __eq__(self, other):\n        return isinstance(other, MutableKey) and self.score == other.score\n\n    def __hash__(self):\n        return hash(self.score)\n\n\ndef prove_tagset_is_usable_key():\n    cache = {TagSet(['a', 'b']): 'hit'}\n    assert TagSet(['b', 'a', 'a']) in cache, '去重与乱序应命中同一个键'\n    assert cache[TagSet(['b', 'a'])] == 'hit'\n    try:\n        TagSet(['x'])._tags = frozenset()\n    except AttributeError:\n        pass\n    else:\n        raise AssertionError('值对象不应允许修改属性')\n    return True\n\n\ndef prove_mutable_key_gets_lost():\n    key = MutableKey(1)\n    index = {key}\n    key.score = 2\n    return key in index, len(index)\n\n\nif __name__ == '__main__':\n    print('TagSet 可作键:', prove_tagset_is_usable_key())\n    found, size = prove_mutable_key_gets_lost()\n    print('修改后成员判断:', found, '集合长度:', size)\n    assert found is False and size == 1",
+          "checks": [
+            "能否解释为 tagset 去重后仍能命中同一个字典键的原因",
+            "断言是否同时证明了成员判断失败与集合长度不变",
+            "能否说明为什么值对象要禁止属性赋值"
+          ],
+          "hints": [
+            "哈希要落在不可变的东西上，frozenset 是现成的选择",
+            "反例类的哈希字段必须真的可改，否则失联现象复现不出来"
+          ]
+        }
+      ]
+    },
+    "02-04-06": {
+      "concept": {
+        "oneLine": "内存视图把一段已有内存映射成可切片窗口，切片只挪边界不复制",
+        "points": [
+          "bytes 不可变，任何切片都新建对象并复制数据，成本与切片长度成正比",
+          "memoryview 实现缓冲区协议，切片只新建视图对象，读写仍落在同一块内存上",
+          "bytearray 可变，配合视图可以原地改写大块字节而不产生副本",
+          "导出视图期间底层缓冲区不能改变尺寸，否则抛缓冲区错误"
+        ],
+        "terms": [
+          { "name": "缓冲区协议", "def": "对象向外界暴露自身内存的接口，视图据此跨类型共享同一段字节" },
+          { "name": "零拷贝", "def": "只传递窗口参数而不复制底层数据，切分成本与数据量无关" },
+          { "name": "视图（view）", "def": "持有源缓冲引用与偏移、长度、格式的轻量对象，读写映射到源内存" },
+          { "name": "导出计数", "def": "源缓冲区被多少个视图引用，非零时禁止改变尺寸" }
+        ]
+      },
+      "principle": {
+        "body": "bytes 切片的实现是分配一个新的字节对象，把源对象对应区间的字节逐个拷过去，复杂度与切片长度成正比；对 1MB 的报文切 1000 次，就复制了将近 1GB 数据。memoryview 走另一条路：它不复制数据，而是持有对源对象缓冲区的引用，外加偏移、长度、元素格式、步长这几个窗口参数；切一段只创建新的视图对象并调整偏移，复杂度是常数，真正访问某个元素时才按窗口参数换算到源缓冲区里的那一个字节。\n\n支撑这套行为的是缓冲区协议：bytes、bytearray、array.array、mmap，以及第三方库的数组都实现同一套取缓冲区的接口，视图因此能在不同类型之间传递同一段内存而不做转换。设计动机来自二进制数据的实际形态：解网络包要把头部与载荷分开，读大文件只处理其中一段，图像处理按行访问同一块像素缓冲。如果每一步都复制，内存占用与 CPU 会被无意义的拷贝吃掉，就地修改也会变得不可能。\n\n三个边界必须记住。视图不是字节序列：它不能与 str 直接拼接，比较也不走内容比较，需要先落地成 bytes 或转成十六进制文本。源为 bytes 时视图只读，赋值抛类型错误，要写必须基于 bytearray。导出期间源缓冲区不允许改变尺寸，对持有视图的 bytearray 做 append 或扩容会抛缓冲区错误，因为扩容可能搬移内存，让已有视图指向已释放的地址。此外视图持有对源对象的强引用，视图不释放，源就不会被回收。\n\n验证方式：对一个 bytearray 取视图，切出中间一段并赋新字节，再看源对象是否随之改变；用 sys.getsizeof 对比 bytes 切片与视图切片的对象大小差异；对持有视图的 bytearray 调用 extend，捕获缓冲区错误；对 10MB 数据分别做 1000 次 bytes 切片与视图切片，比较耗时量级是否相差两个数量级以上。",
+        "source": null,
+        "pitfalls": [
+          "对大 bytes 反复切片解析协议字段，每一刀都产生副本，内存峰值与耗时随包体线性上涨",
+          "持有视图时对 bytearray 扩容，抛缓冲区错误却不是每次都复现，排查方向容易跑偏",
+          "把视图当字节串去做字符串拼接或正则匹配，得到的是类型错误而不是预期结果"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-04-06-o1",
+          "q": "memoryview 与 bytes 切片的关键区别是什么？",
+          "options": [
+            "memoryview 只能用于只读数据，bytes 切片的结果可以写入",
+            "memoryview 切片只产生新视图不复制数据，bytes 切片必定复制",
+            "memoryview 切片返回 bytes，bytes 切片返回视图",
+            "memoryview 支持字符串编码转换，bytes 切片不支持"
+          ],
+          "answer": 1,
+          "explain": "A 把可写性说反了，视图能否写入取决于源对象是不是 bytearray；C 把返回类型颠倒了，视图切片仍然是视图；D 编造了编码能力，视图不做编解码。B 是区别所在：视图只调整窗口参数，切片成本与长度无关。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-04-06-o2",
+          "q": "memoryview 能跨不同类型共享同一段内存，依赖的语言机制是哪一个？",
+          "options": [
+            "缓冲区协议：bytes、bytearray、array、mmap 等都实现了统一的取缓冲区接口",
+            "序列协议：只要实现了按下标取元素就能被视图包装",
+            "序列化协议：视图内部先把对象转成统一的字节流再暴露",
+            "引用计数：视图通过增加源对象计数来保证数据不被复制"
+          ],
+          "answer": 0,
+          "explain": "B 混淆了两套协议，实现了下标访问的列表并不能被视图包装；C 与实现相反，正是不做序列化才谈得上零拷贝；D 只解释了生命周期保障，说明不了按窗口读取同一块内存。A 是机制：统一缓冲区接口让视图直接映射源内存。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-04-06-o3",
+          "q": "已经持有某个 bytearray 的视图，此时再执行 extend 追加更多字节，最可能发生什么？",
+          "options": [
+            "视图自动跟着变长，能读到新追加的字节",
+            "extend 静默失败，缓冲区长度不变且不抛异常",
+            "视图被自动置空，之后读取返回空字节",
+            "抛缓冲区错误，因为存在导出的缓冲区时不允许改变尺寸"
+          ],
+          "answer": 3,
+          "explain": "A 假设视图会跟随内存重分配，实际扩容可能搬移内存，旧视图无法安全跟随；B 不是静默失败，解释器会明确报错；C 编造了自动失效，视图不会被置空。D 是真实行为：导出中的缓冲区禁止改变尺寸，避免视图指向已释放内存。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-04-06-o4",
+          "q": "执行下面这段代码，两次打印依次是什么？\nbuf = bytearray(b'abcdef')\nmv = memoryview(buf)\nmv[1:3] = b'XY'\nprint(bytes(buf), mv[0:3].tobytes())",
+          "options": [
+            "b'abcdef' b'abc'",
+            "b'aXYdef' b'abc'",
+            "b'aXYdef' b'aXY'",
+            "b'aXYdef' b'XYd'"
+          ],
+          "answer": 2,
+          "explain": "A 以为视图是只读副本，忽略了 bytearray 源本身可写；B 写对了源对象却漏看切片生效后视图内容同样改变；D 把切片起点算错，从下标 0 开始取三个字节得到的是前三项。C 正确：写入落在源缓冲区，视图读到的也是同一块内存。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-04-06-o5",
+          "q": "要解析一个 200MB 的二进制文件，按固定长度逐段处理，且只需要读不需要改。最合适的做法是？",
+          "options": [
+            "用 mmap 映射文件，再用 memoryview 逐段取窗口处理",
+            "一次性读成 bytes，再用循环切片逐段取出",
+            "用 open 反复 seek 并 read 小段，每段读一次",
+            "读成 bytes 后先复制一份 bytearray，再切片处理"
+          ],
+          "answer": 0,
+          "explain": "B 把 200MB 全量读进内存，再对切片逐段复制，内存与拷贝成本双高；C 每段一次系统调用，调用次数过多且没有利用顺序读的优势；D 先整体复制成 bytearray，等于把内存占用翻倍。A 用 mmap 让内核按页提供数据，视图切片不复制，适合大文件顺序扫描。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-04-06-s1",
+          "task": "实现分段打标：给定 bytearray 与块大小，用 memoryview 在不复制数据的前提下把每块首字节改成块序号，返回各块长度之和，并用断言证明源对象被就地修改且对象身份不变。",
+          "scaffold": "def stamp_chunks(buf, chunk_size):\n    # 在这里补全：用 memoryview 逐块取窗口，把首字节改为块序号\n    # 返回各块长度之和\n    pass\n\n\ndef prove_in_place(buf, chunk_size):\n    # 在这里补全：调用上面的函数并用断言证明对象身份不变、长度守恒\n    pass\n\n\nif __name__ == '__main__':\n    data = bytearray(range(16))\n    print(stamp_chunks(data, 4))",
+          "solution": "def stamp_chunks(buf, chunk_size):\n    # 用视图逐块打标，全程不复制底层字节。\n    if chunk_size <= 0:\n        raise ValueError('chunk_size 必须为正')\n    view = memoryview(buf)\n    total = 0\n    for index, start in enumerate(range(0, len(buf), chunk_size)):\n        chunk = view[start:start + chunk_size]\n        chunk[0] = index % 256\n        total += len(chunk)\n    view.release()\n    return total\n\n\ndef prove_in_place(buf, chunk_size):\n    before_id = id(buf)\n    total = stamp_chunks(buf, chunk_size)\n    assert id(buf) == before_id, '不得替换源对象'\n    assert total == len(buf), '各块长度之和应等于原始长度'\n    return buf\n\n\nif __name__ == '__main__':\n    data = bytearray(range(16))\n    prove_in_place(data, 4)\n    print(list(data))\n    print('各块首字节:', [data[i] for i in range(0, 16, 4)])\n    assert [data[i] for i in range(0, 16, 4)] == [0, 1, 2, 3]",
+          "checks": [
+            "能否说明视图切片为什么不会复制底层字节",
+            "断言是否证明了源对象身份不变而内容被修改",
+            "能否解释释放视图与后续扩容之间的关系"
+          ],
+          "hints": [
+            "块序号直接写进视图元素就等于写进源缓冲区",
+            "视图用完主动释放，后续若要对源对象扩容才不会报错"
+          ]
+        }
+      ]
+    }
+  }
+}

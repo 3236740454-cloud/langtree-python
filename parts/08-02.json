@@ -1,0 +1,749 @@
+{
+  "topicId": "08-02",
+  "leaves": {
+    "08-02-01": {
+      "concept": {
+        "oneLine": "宿主靠安装元数据里的声明找到插件，而不是自己扫目录 import",
+        "points": [
+          "插件在 pyproject.toml 的 [project.entry-points.\"组名\"] 下声明「名字 = 模块:对象」，安装后这段声明被写进该分发包的 dist-info 元数据。",
+          "宿主用 importlib.metadata.entry_points(group=...) 读元数据，拿到名字与惰性加载器，只有真正调用时才 import，启动成本与插件数量解耦。",
+          "发现顺序来自元数据遍历顺序，不是宿主源码里的书写顺序，需要稳定输出就得自己按名字排序。",
+          "它只解决「找到谁」，不解决「插件坏了怎么办」：单个插件导入失败必须由宿主捕获，否则一个坏扩展拖垮整个启动。"
+        ],
+        "terms": [
+          {
+            "name": "entry point group",
+            "def": "一组插件声明的命名空间，组名就是宿主与插件之间唯一的契约字符串"
+          },
+          {
+            "name": "importlib.metadata",
+            "def": "标准库里读取已安装分发包元数据的模块，插件发现走的正是它"
+          },
+          {
+            "name": "惰性加载",
+            "def": "先只取入口的名字与引用，真正需要时才导入模块，避免启动时全量加载"
+          },
+          {
+            "name": "dist-info",
+            "def": "wheel 安装时写入的元数据目录，entry_points.txt 就放在里面"
+          }
+        ]
+      },
+      "principle": {
+        "body": "插件机制要解决的是「宿主先写完，别人后扩展」，两边代码不能互相 import。entry_points 把耦合点从代码挪到安装元数据：插件在 pyproject.toml 里声明组名与「名字 = 模块:对象」，构建时写进 wheel，安装后解压到该分发包的 dist-info 目录，entry_points.txt 就是一份纯文本清单。\n\n宿主的动作只有两步。先按组名向 importlib.metadata 要全部条目，此时只得到名字和「模块:对象」字符串，没有任何插件代码被执行；真正使用某个插件时，才 import_module 取出对象。这条「先发现、后加载」的分离是它优于全量导入的根本原因：装二十个插件不等于付二十次导入成本，坏插件也不会连累启动——前提是加载处做了异常隔离。\n\n设计动因在于「谁有资格回答装了什么」。宿主自己扫目录再 import，要约定目录布局、处理同名模块、猜导入顺序，插件装在别处就找不到。元数据方案把这个问题交给包管理器，宿主只读标准位置，pip 安装、可编辑安装都能被看见。\n\n失效边界有三条。可编辑安装与从源码目录运行会改变可见性，同一份代码在 venv 里能发现插件、打成 zipapp 就发现不到。元数据遍历顺序不承诺稳定，依赖顺序的初始化会在不同机器上表现不同。entry_points 只做发现不做隔离，插件导入时执行顶层代码，拥有与宿主相同的进程权限，因此只适合可信扩展。\n\n可验证结论：对同一环境连续两次遍历同一组名，条目集合相同但顺序不保证一致；把某个插件的导入改成抛异常，宿主若在加载处捕获，其余插件仍可用，不捕获则整体启动失败。",
+        "source": null,
+        "pitfalls": [
+          "组名在宿主与插件两边写成不同字符串，插件装上了却永远发现不到，排查时容易先怀疑加载代码而白白耗掉半天。",
+          "在插件模块顶层就执行注册逻辑，仅一次探测式 import 就改了全局状态，宿主还没决定用不用它。",
+          "不捕获单个插件的导入异常，一个第三方插件的语法错误让整个命令行工具无法启动。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-02-01-o1",
+          "q": "entry_points 与「扫描插件目录再 import」相比，最本质的差别是什么？",
+          "options": [
+            "前者把发现依据放在安装元数据里，后者依赖宿主编死的路径约定",
+            "前者只能发现标准库模块，后者能发现任意第三方模块",
+            "前者在导入时就执行插件代码，后者只在调用时执行",
+            "前者不需要插件提供声明，后者必须另写配置文件"
+          ],
+          "answer": 0,
+          "explain": "B 说反了，entry_points 正是为第三方扩展设计的，与是否标准库无关；C 把加载时机讲颠倒了，元数据发现阶段并不执行插件代码；D 也错，插件必须在元数据里显式声明组名与入口。A 正确：发现依据从「宿主猜路径」变成「包管理器记录的元数据」。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-02-01-o2",
+          "q": "宿主调用 importlib.metadata.entry_points(group=...) 拿到条目时，插件模块处于什么状态？",
+          "options": [
+            "模块已导入并执行完顶层代码，只等宿主调用",
+            "只读到名字与「模块:对象」字符串，模块尚未导入",
+            "模块被编译成字节码缓存，但还没有被求值",
+            "模块在独立子进程里预热，宿主拿到的是进程句柄"
+          ],
+          "answer": 1,
+          "explain": "A 把发现与加载混成一步，元数据遍历不会触发 import；C 描述的是写 .pyc 的过程，与这里无关；D 编造了并不存在的进程模型，entry_points 全在宿主进程内完成。B 正确：拿到的是惰性入口，真正的 import 发生在加载器被调用那一刻。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-02-01-o3",
+          "q": "插件包把组名声明成 myapp.plugins，宿主却按 myapp.plugin 查询，后果是什么？",
+          "options": [
+            "插件加载时报 ImportError，因为模块路径对不上",
+            "宿主启动直接崩溃，元数据解析失败",
+            "插件静默不出现，宿主看到的组是空的，没有任何异常",
+            "pip 安装阶段就拒绝，提示组名非法"
+          ],
+          "answer": 2,
+          "explain": "A 误判成模块导入问题，实际连加载器都没拿到；B 也不会，元数据本身合法，只是没人查这个组；D 错，pip 不校验组名的语义。C 正确：组名只是一个约定字符串，写错只表现为查不到，不抛异常，因此这类问题最难查。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-02-01-o4",
+          "q": "下面用字典模拟宿主按元数据读到的插件入口，程序输出是什么？\n\nimport importlib\n\nPLUGINS = {\"good\": \"string:capwords\", \"bad\": \"not_a_real_module_xyz:run\"}\nloaded = []\nfor name, target in PLUGINS.items():\n    mod_path, _, attr = target.partition(\":\")\n    try:\n        loaded.append(getattr(importlib.import_module(mod_path), attr))\n    except Exception as exc:\n        loaded.append(type(exc).__name__)\nprint([callable(x) for x in loaded])",
+          "options": [
+            "[True, False]",
+            "[True, True]",
+            "程序在第二个插件处抛出 ModuleNotFoundError 并退出",
+            "[False, False]"
+          ],
+          "answer": 0,
+          "explain": "B 以为异常对象也被存成可调用对象，实际存进去的是异常类名的字符串；C 忽略了 try/except 已经把异常接住，循环会继续；D 把第一个正常插件也判成失败。A 正确：第一个位置是 capwords 函数，第二个位置是字符串 ModuleNotFoundError，callable 分别为 True 与 False。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-02-01-o5",
+          "q": "内部平台要给多个团队提供扩展点，扩展包由各团队自己发版安装，最合适的发现方式是哪一种？",
+          "options": [
+            "宿主启动时递归扫描 site-packages 下所有模块，挑出带 register 函数的",
+            "在配置文件里列出插件模块的绝对路径，由宿主逐个 import",
+            "用环境变量传一段逗号分隔的模块名，宿主启动时解析",
+            "约定一个 entry point 组，各扩展包在元数据里声明，宿主按组名读取"
+          ],
+          "answer": 3,
+          "explain": "A 要导入所有模块才能判断，启动慢且任一坏模块都会连锁失败；B 依赖绝对路径，换机器即失效，还把部署细节泄漏给配置；C 把契约塞进环境变量，无法随包版本一起管理。D 正确：声明随包发布，宿主只读标准元数据，安装即生效。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-02-01-s1",
+          "task": "实现一个最小插件宿主：按 entry point 组读取插件，按名字排序后逐个加载并调用 run()，单个插件失败只记录不中断，最后打印成功与失败名单。",
+          "scaffold": "from importlib.metadata import entry_points\n\nGROUP = \"demo.plugins\"\n\n\ndef discover(group=GROUP):\n    \"\"\"返回按名字排序的 (name, loader) 列表。\"\"\"\n    # 在此实现发现逻辑\n    pass\n\n\ndef load_all(entries):\n    \"\"\"逐个调用 loader，返回 (ok, failed) 两个名单。\"\"\"\n    # 在此实现加载与隔离\n    pass\n",
+          "solution": "\"\"\"最小插件宿主：按 entry point 组发现插件，隔离单个插件的失败。\"\"\"\nfrom importlib.metadata import entry_points\n\nGROUP = \"demo.plugins\"\n\n\ndef discover(group=GROUP):\n    \"\"\"从安装元数据读取插件入口，按名字排序返回 (name, loader) 列表。\"\"\"\n    eps = entry_points(group=group)\n    return sorted(((ep.name, ep.load) for ep in eps), key=lambda item: item[0])\n\n\ndef load_all(entries):\n    \"\"\"逐个调用 loader，成功与失败分开收集，单点失败不中断整体。\"\"\"\n    ok, failed = [], []\n    for name, loader in entries:\n        try:\n            plugin = loader()\n            runner = getattr(plugin, \"run\", plugin)\n            runner()\n        except Exception as exc:  # 插件自身的错误不该拖垮宿主\n            failed.append((name, type(exc).__name__))\n        else:\n            ok.append(name)\n    return ok, failed\n\n\ndef self_check():\n    \"\"\"用假入口验证隔离逻辑，不依赖任何已安装插件。\"\"\"\n\n    class Good:\n        def run(self):\n            return \"ok\"\n\n    class Broken:\n        def run(self):\n            raise RuntimeError(\"plugin failure\")\n\n    fake = [(\"good\", Good), (\"broken\", Broken)]\n    ok, failed = load_all(fake)\n    assert ok == [\"good\"], ok\n    assert failed == [(\"broken\", \"RuntimeError\")], failed\n    print(\"自测:\", ok, failed)\n\n\ndef main():\n    entries = discover()\n    if not entries:\n        print(f\"组 {GROUP} 下没有已安装的插件\")\n    ok, failed = load_all(entries)\n    print(\"成功:\", ok)\n    print(\"失败:\", failed)\n    self_check()\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否说明发现与加载是两步，发现阶段不会导入任何插件模块",
+            "能否让某个插件抛异常时其余插件仍然正常执行",
+            "能否让同名或无序的元数据遍历结果按名字稳定排序",
+            "能否在没有任何插件安装时给出提示而不是直接报错"
+          ],
+          "hints": [
+            "先确认 entry_points(group=...) 返回的对象可迭代，且每个条目都有 name 与 load。",
+            "把「加载」和「调用」放进同一个 try，否则加载成功、调用失败这一类会被漏掉。",
+            "排序放在 discover 里做，调用方就不必关心元数据遍历顺序。"
+          ]
+        }
+      ]
+    },
+    "08-02-02": {
+      "concept": {
+        "oneLine": "把对象需要的协作者从外部传进来，而不是在内部自己创建",
+        "points": [
+          "注入的形式可以很轻：构造参数、函数参数、默认参数或一个工厂函数，Python 不依赖容器框架也能做。",
+          "分层的意义是依赖方向单向：外层（接口、调度）依赖内层（领域逻辑），内层不 import 外层。",
+          "注入点就是替换点，测试传假实现即可，不需要打补丁去改全局状态。",
+          "代价是多一层参数传递与组装代码，装配必须集中在一处，否则替换时仍要改许多地方。"
+        ],
+        "terms": [
+          {
+            "name": "组合根",
+            "def": "应用启动时集中创建依赖并完成装配的那一处代码，其它地方只接收不创建"
+          },
+          {
+            "name": "协作者",
+            "def": "一个对象为完成工作而调用的另一个对象，注入就是把它从外部交进来"
+          },
+          {
+            "name": "依赖方向",
+            "def": "谁 import 谁；分层要求单向指向更稳定的内层，避免形成环"
+          },
+          {
+            "name": "测试替身",
+            "def": "测试中顶替真实协作者的对象，通过注入点塞入，行为可控且可断言"
+          }
+        ]
+      },
+      "principle": {
+        "body": "依赖注入常被误解成框架功能，它其实只做一件事：不要在函数体里创建协作者。写成 def report(rows): client = HttpClient() 时，函数的正确性同时绑定了网络、超时、重试与证书，测试它必须真的发请求。改成 def report(rows, client) 后，函数只声明「我需要一个能取数的东西」，创建责任上移到调用方。\n\n机制上是控制反转：调用方不再决定用哪个实现，由更外层选择后传入，替换成本从「改函数体」降到「换一个参数」。测试传记录调用的假对象，线上传真实客户端，代码路径完全一致，唯一变动的是装配处。这也比 monkeypatch 可靠：补丁改的是进程内共享的全局状态，测试之间互相污染，而注入改的是局部参数，作用域天然收敛。\n\n分层与注入是同一件事的两个视角。注入点通常落在层边界上：路由层持有领域服务，领域服务持有仓储接口，仓储实现持有连接。依赖方向必须单向，内层不 import 外层，否则层次退化成目录分类——上层改一个字段，内层跟着编译期报错，就说明方向反了。\n\n失效边界要说清。注入不等于让每个函数都收一堆参数，那只是把复杂度从创建挪到传递。需要注入的是跨边界且有副作用的协作者：网络、时钟、随机源、文件、外部服务；纯计算函数直接 import 更省事。另一个边界是组装点分散：每个模块各自 new 一部分，替换时要改多处，注入收益被抵消，装配要收敛到组合根。\n\n可验证结论：把同一业务函数在测试中传入假协作者，若断言只依赖函数自身逻辑就能通过，说明依赖已被外部化；反之测试仍需联网或打补丁，说明注入点没找对，通常是因为函数内部还留着一处隐式创建。",
+        "source": null,
+        "pitfalls": [
+          "把连接或 HTTP 客户端做成模块级单例再当默认参数传，测试里改不动，因为对象在导入时就建好了。",
+          "只注入了一半，函数体里又临时创建一个，替换点形同虚设，问题恰好出现在没注入的那一半。",
+          "为注入引入容器并给每个类注册一遍，装配比业务代码还长，维护成本超过收益。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-02-02-o1",
+          "q": "依赖注入与「用 monkeypatch 在测试里替换全局变量」的核心区别是什么？",
+          "options": [
+            "前者改的是参数传递路径，后者改的是进程内全局状态",
+            "前者只在生产环境生效，后者只在测试环境生效",
+            "前者必须依赖第三方容器，后者不需要任何工具",
+            "前者替换的是实现类型，后者替换的是函数返回值"
+          ],
+          "answer": 0,
+          "explain": "B 把使用场景说死了，注入在生产里同样存在，只是装配处不同；C 错，构造参数与函数参数就够，容器不是必要条件；D 混淆了替换对象，两者替换的都是实现。A 正确：注入把选择权交给调用方，补丁改的是共享全局，后者会跨测试泄漏。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-02-02-o2",
+          "q": "把 def report(rows) 改成 def report(rows, client) 后，可测试性提升的直接原因是什么？",
+          "options": [
+            "函数变短了，执行路径更少",
+            "函数不再负责创建协作者，创建时机从调用内挪到了调用前",
+            "参数变多后 Python 会自动做类型检查",
+            "函数从同步变成可以并发执行"
+          ],
+          "answer": 1,
+          "explain": "A 只是代码长度的偶然变化，与可替换性无关；C 错，Python 运行时不会因为参数变多而校验类型；D 无依据，注入不改变执行模型。B 正确：创建被移出函数体，测试可以在调用前塞进一个行为可控的假协作者。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-02-02-o3",
+          "q": "某服务在 __init__ 收了一个 clock 参数，但超时判断里又写了 time.time()，测试会怎样？",
+          "options": [
+            "测试仍然可控，因为注入的 clock 会覆盖 time.time",
+            "测试可控，只要把 time 模块也打成补丁即可",
+            "超时分支依赖真实时钟，注入只覆盖一部分，测试出现偶发失败",
+            "代码会直接抛 TypeError，因为 time 未被注入"
+          ],
+          "answer": 2,
+          "explain": "A 错，注入的 clock 只是普通参数，不会改写模块函数；B 虽然能靠补丁救，但那说明注入点没做完整，属于绕过而非解决；D 也不成立，time.time() 是正常调用。C 正确：一半时间来自注入、一半来自真实时钟，这类混合依赖最难复现。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-02-02-o4",
+          "q": "下面代码的输出是什么？\n\nclass FakeClock:\n    def __init__(self):\n        self.calls = 0\n\n    def now(self):\n        self.calls += 1\n        return self.calls\n\nclass Service:\n    def __init__(self, clock):\n        self.clock = clock\n\n    def tick(self):\n        return self.clock.now() * 10\n\nclock = FakeClock()\nsvc = Service(clock)\nprint(svc.tick(), svc.tick(), clock.calls)",
+          "options": [
+            "10 10 2",
+            "10 20 1",
+            "10 10 1",
+            "10 20 2"
+          ],
+          "answer": 3,
+          "explain": "A 假设每次 now() 返回同一个值，但假对象每次自增；B 把调用次数记成一次，tick 实际调了两次；C 两处都错。D 正确：tick 每次都调用注入对象的 now()，返回 1 与 2，乘 10 得 10 与 20，计数为 2。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-02-02-o5",
+          "q": "一个纯字符串处理模块要被另一个模块调用，下面哪种做法最合适？",
+          "options": [
+            "直接 import 该模块的函数，因为它是无状态纯计算",
+            "抽一个接口类，再写工厂与注册表，方便以后换实现",
+            "通过构造函数把函数对象传进去，保证任何情况都能替换",
+            "用环境变量决定运行时加载哪个实现"
+          ],
+          "answer": 0,
+          "explain": "B 为没有变化预期的纯函数造接口，多出的层次只增加阅读成本；C 过度设计，纯函数没有副作用，替换需求并不存在；D 把选择推到部署期，反而更难追踪。A 正确：注入的价值在跨边界副作用，纯计算直接 import 最省事。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-02-02-s1",
+          "task": "把一个在内部创建 HTTP 客户端的报表函数改成依赖注入形式，并写假客户端验证成功与超时两条分支，全程不联网。",
+          "scaffold": "class ReportService:\n    def __init__(self):\n        # 在这里接收协作者\n        pass\n\n    def fetch_rows(self, url, timeout=5):\n        \"\"\"从 url 取回行数据，上游超时则抛 TimeoutError。\"\"\"\n        # 在此实现\n        pass\n\n\nclass FakeClient:\n    def get(self, url, timeout=5):\n        return {\"rows\": [1, 2, 3]}\n",
+          "solution": "\"\"\"报表服务：协作者从外部注入，测试用假客户端顶替真实 HTTP。\"\"\"\n\n\nclass ReportService:\n    def __init__(self, client):\n        self.client = client\n\n    def fetch_rows(self, url, timeout=5):\n        payload = self.client.get(url, timeout=timeout)\n        return list(payload[\"rows\"])\n\n\nclass FakeClient:\n    def __init__(self, payload=None, error=None):\n        self.payload = payload\n        self.error = error\n        self.calls = []\n\n    def get(self, url, timeout=5):\n        self.calls.append((url, timeout))\n        if self.error is not None:\n            raise self.error\n        return self.payload\n\n\ndef main():\n    ok_client = FakeClient(payload={\"rows\": [1, 2, 3]})\n    svc = ReportService(ok_client)\n    assert svc.fetch_rows(\"/rows\") == [1, 2, 3]\n    assert ok_client.calls == [(\"/rows\", 5)]\n\n    slow_client = FakeClient(error=TimeoutError(\"upstream timeout\"))\n    svc2 = ReportService(slow_client)\n    try:\n        svc2.fetch_rows(\"/rows\", timeout=1)\n    except TimeoutError as exc:\n        print(\"超时分支被触发:\", exc)\n    else:\n        raise AssertionError(\"超时分支没有抛出\")\n\n    print(\"注入点验证通过\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否让 ReportService 在构造时接收客户端，且类内不再出现客户端类名",
+            "能否用假客户端覆盖成功与超时两条分支，全程不联网",
+            "能否断言 url 与 timeout 按预期传给了协作者",
+            "能否说明记录 calls 比只看返回值更能定位参数错误"
+          ],
+          "hints": [
+            "先把创建客户端那一行从方法里删掉，改成构造参数。",
+            "假客户端只需实现真实客户端被用到的那一个方法，不必继承。",
+            "超时分支用 try/except 断言，而不是仅凭日志判断。"
+          ]
+        }
+      ]
+    },
+    "08-02-03": {
+      "concept": {
+        "oneLine": "模式是解法骨架，Python 用函数与协议承载它，多数情况不需要类层次",
+        "points": [
+          "策略在 Python 里通常就是一个可调用对象：传函数、传偏函数，或用字典把名字映射到函数。",
+          "适配器负责把第三方接口对齐成本项目形状，改动集中在边界一处，不会外溢到业务。",
+          "模板方法可以用接收钩子函数的高阶函数实现，不必为每个变体新建子类。",
+          "模式的目的是降低变化成本；若引入后改动点反而变多，说明照搬了别的语言的实现形态。"
+        ],
+        "terms": [
+          {
+            "name": "策略",
+            "def": "把可互换的算法抽成参数传进来，调用方按场景选择，运行时可替换"
+          },
+          {
+            "name": "适配器",
+            "def": "把外部接口翻译成本项目期望的形状，让改动只发生在边界一层"
+          },
+          {
+            "name": "模板方法",
+            "def": "固定流程骨架、留出可变步骤，Python 里常用回调参数代替继承"
+          },
+          {
+            "name": "可调用对象",
+            "def": "函数、方法或实现 __call__ 的实例，都能直接当作策略使用"
+          }
+        ]
+      },
+      "principle": {
+        "body": "设计模式与语言无关，但落地形态强依赖语言表达力。策略模式在静态语言里需要接口加若干实现类，因为传入类型必须在编译期确定；Python 传的是对象引用，只要求「有这个方法」，最轻的实现就是一个函数。sorted(items, key=lambda r: r.age) 已经是最小策略：key 是策略，排序算法是上下文；把它写成类并实现 __call__，只在需要携带状态时才划算。\n\n适配器解决接口形状不一致。第三方 SDK 的方法名、参数顺序、异常类型都不可控，业务代码若直接调用，供应商换版就是全项目改。做法是在边界写一层薄翻译，把外部形状换成项目内统一形状，并在这里做异常归一、补默认参数、字段改名。判断适配器是否必要，看同一外部依赖被多少处直接 import：超过一处，边界就开始漏。\n\n模板方法的动机是「流程固定、步骤可变」。Java 里它表现为抽象父类加受保护的钩子方法，因为无法传函数；Python 里同一个东西可以是一个高阶函数，形如 run_pipeline(load, transform, save)。继承式写法仍有用：当步骤之间要共享大量中间状态时，把状态放在实例上比在参数里传来传去更清楚。\n\n失效边界有两处。模式不是质量指标：一个只被调用一次、没有第二个实现的策略，等于给代码加了一层间接，读代码的人要多跳一次才看到真正的逻辑。Python 的协议是隐式的，「实现了接口」没有编译期保证，改了策略签名不会有任何提示，必须靠类型注解或测试兜住。\n\n可验证结论：若删掉某个抽象层后，调用处只改一行、测试全绿，这层抽象大概率是负债；若删掉后要改三处以上，说明它确实在承担变化隔离。",
+        "source": null,
+        "pitfalls": [
+          "把所有 if/elif 都改写成策略字典，只有两个分支时反而更难读，调试还得来回跳文件。",
+          "适配器只改方法名而不归一异常类型，上游换个异常类就直接穿透到业务层。",
+          "为每个变体建一个只有一个方法的类，注册表越来越长，实际差异只是一个参数。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-02-03-o1",
+          "q": "在 Python 里实现策略模式，最小可行的载体是什么？",
+          "options": [
+            "一个带 __call__ 的类，且必须继承统一基类",
+            "一个可调用对象，函数、lambda 或偏函数都算",
+            "一个抽象基类，配 register 装饰器注册实现",
+            "一个只暴露 execute 方法的数据类"
+          ],
+          "answer": 1,
+          "explain": "A 增加了不必要的类与继承约束，Python 不要求策略共享基类；C 是注册机制，不是策略载体；D 把策略窄化成单方法类，正是照搬静态语言形态。B 正确：只要可调用就能当策略，普通函数已经满足全部条件。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-02-03-o2",
+          "q": "把策略写成函数而不是写成实现某接口的类，选型的真实依据是什么？",
+          "options": [
+            "函数没有类型而类有类型，所以类更安全",
+            "函数调用更快，因为它跳过了属性查找",
+            "两者都是对象，差别在是否需要共享状态与配置",
+            "函数不能被序列化，类一定可以"
+          ],
+          "answer": 2,
+          "explain": "A 混淆了类型的存在与校验，两者都有类型，运行时都不做强校验；B 的差别属于解释器实现细节，不构成选型依据；D 说反了，普通类实例默认也不能直接序列化。C 正确：需要携带配置或统计信息时用实例，纯算法直接传函数更省。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-02-03-o3",
+          "q": "某项目的适配层只改方法名，第三方抛 SDKTimeout 时直接冒到业务层，根因是什么？",
+          "options": [
+            "适配层没有把外部异常归一成本项目的异常类型",
+            "业务层没有捕获所有 Exception，应该加裸 except",
+            "第三方 SDK 版本太旧，升级即可解决",
+            "适配层应该继承第三方客户端才能拿到异常"
+          ],
+          "answer": 0,
+          "explain": "B 用裸 except 只会把问题藏起来，调用方仍然无法区分超时与业务错误；C 把接口契约问题当成版本问题；D 继承会把外部实现绑得更死。A 正确：适配器的职责之一就是异常归一，否则「唯一改动点」这个承诺在错误路径上失效。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-02-03-o4",
+          "q": "下面代码输出什么？\n\nPRICING = {\n    \"normal\": lambda total: total,\n    \"vip\": lambda total: total * 0.9,\n}\n\ndef checkout(total, plan):\n    return round(PRICING.get(plan, PRICING[\"normal\"])(total), 2)\n\nprint(checkout(100, \"vip\"), checkout(100, \"unknown\"))",
+          "options": [
+            "90.0 90.0",
+            "抛出 KeyError 异常并中断程序",
+            "90.0 None",
+            "90.0 100"
+          ],
+          "answer": 3,
+          "explain": "A 以为未知方案会沿用上一个分支，实际每次都按传入的 plan 重新选择；B 忽略了 get 的默认值已经兜住未知键；C 误判默认值是空值，实际默认落到 normal 策略。D 正确：vip 打九折得 90.0，未知方案回落到 normal 得 100。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-02-03-o5",
+          "q": "上传流程固定为「校验、压缩、上传、写记录」，只有压缩算法会变，怎么组织最合适？",
+          "options": [
+            "为流程建抽象基类，四个步骤各留抽象方法，子类实现压缩",
+            "写成接收 compress 回调的单个函数，其余三步写死在函数体",
+            "把四个步骤各封成一个类，用责任链串起来",
+            "用一个配置项切换 if/elif 分支调用不同压缩函数"
+          ],
+          "answer": 1,
+          "explain": "A 为只有一个可变点建四个抽象方法，其它三步还得在每个子类重复；C 把顺序固定的流程拆成链，额外引入传递协议；D 把选择散进条件分支，新增算法就要改这个函数。B 正确：模板方法在 Python 里就是一个高阶函数，可变步骤做参数，骨架留在函数体。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-02-03-s1",
+          "task": "写一个文本清洗管道：固定「读取、清洗、写出」骨架，清洗步骤用可调用对象注入，并实现无状态与带状态两种可互换策略。",
+          "scaffold": "def run_pipeline(source, clean, sink):\n    \"\"\"固定骨架：读 source，逐条 clean，写 sink，返回写出条数。\"\"\"\n    # 在此实现\n\n\ndef strip_clean(line):\n    return line.strip()\n\n\nclass DedupClean:\n    \"\"\"带状态策略：重复行返回 None，由管道跳过。\"\"\"\n\n    def __init__(self):\n        self.seen = set()\n\n    def __call__(self, line):\n        # 在此实现\n        ...\n",
+          "solution": "\"\"\"文本清洗管道：骨架固定，清洗步骤以可调用对象注入。\"\"\"\n\n\ndef run_pipeline(source, clean, sink):\n    count = 0\n    for line in source:\n        cleaned = clean(line)\n        if cleaned is None:\n            continue\n        sink(cleaned)\n        count += 1\n    return count\n\n\ndef strip_clean(line):\n    return line.strip() or None\n\n\nclass DedupClean:\n    \"\"\"带状态策略：重复行返回 None，由管道跳过。\"\"\"\n\n    def __init__(self):\n        self.seen = set()\n\n    def __call__(self, line):\n        text = line.strip()\n        if not text or text in self.seen:\n            return None\n        self.seen.add(text)\n        return text\n\n\ndef main():\n    raw = [\"  a \", \"\", \"b\", \"a\", \"  b  \"]\n\n    plain = []\n    n1 = run_pipeline(raw, strip_clean, plain.append)\n    print(\"strip:\", n1, plain)\n\n    unique = []\n    dedup = DedupClean()\n    n2 = run_pipeline(raw, dedup, unique.append)\n    print(\"dedup:\", n2, unique)\n\n    assert n1 == 4, n1\n    assert unique == [\"a\", \"b\"], unique\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否在不改 run_pipeline 的前提下替换成另一个清洗策略",
+            "能否让带状态的策略在多次调用间正确累积、且不同实例互不干扰",
+            "能否用 None 表示「跳过」并让管道统一处理，而不是在管道里写判断分支",
+            "能否说明为什么这里不必要为策略建抽象基类"
+          ],
+          "hints": [
+            "管道只负责流程，任何「保留还是丢弃」的判断都交给策略返回 None 或文本。",
+            "带状态的策略把状态放实例属性，别用闭包外的可变默认参数。",
+            "先写两个策略再回填管道，能更早发现骨架里缺了哪一步。"
+          ]
+        }
+      ]
+    },
+    "08-02-04": {
+      "concept": {
+        "oneLine": "只有一个实现、且没有真实变化预期时，多一层间接只增加成本",
+        "points": [
+          "判断标准不是代码是否重复，而是变化是否真的到来：一个实现、没有第二条变化轴，抽象就没有服务对象。",
+          "错误的抽象比重复更贵：重复改两处是线性成本，错接口要改全部实现、全部调用方与测试替身。",
+          "「将来可能换」不算变化预期，能说出替换对象与触发事件才叫预期。",
+          "保持具体并在测试里固化行为，第二次变化真正出现时再提取，边界来自真实差异。"
+        ],
+        "terms": [
+          {
+            "name": "过早抽象",
+            "def": "在第二个实现出现前就造出接口与间接层，用想象的变化换真实的复杂度"
+          },
+          {
+            "name": "变化轴",
+            "def": "一个会独立变化的方向，接入哪家支付与怎么计费属于两条不同的轴"
+          },
+          {
+            "name": "间接层成本",
+            "def": "多一次跳转、多一个文件、多一处要同步修改的位置，读代码的人要额外跳一步"
+          },
+          {
+            "name": "规则三次",
+            "def": "同一段逻辑出现第三次时才提取，前两次的差异还不足以看清抽象边界"
+          }
+        ]
+      },
+      "principle": {
+        "body": "抽象的成本结构与重复不同。重复是线性的：两处相同的代码，改的时候改两遍，成本可预测，测试与报错都能指出遗漏。抽象是超线性的：接口一旦定下来，所有实现、所有调用方、所有测试替身都对齐到它，后来发现边切错了，要动的是一整片。判断该不该抽象，本质是在比较「未来重复的次数」与「改错接口的代价」。\n\n判据可以落到两条。现在有几个实现？只有一个时，接口的每一行都是为想象服务。有没有第二条独立变化轴？如果两个变体的差异只是一个常量或一个布尔开关，那是配置，不是策略，加一层多态等于拿结构去表达参数。\n\n「以后可能要换」几乎总是伪需求，它无法被证伪。可操作的写法是把预期写具体：换成什么、由什么事件触发、在哪个迭代落地；写不出来就是对未知的焦虑。真正会到来的变化有外部信号：第二个供应商的报价单、第二个部署环境的需求。\n\n保持具体也有正面收益。具体实现没有中间层，异常栈更短、调试更直接；测试直接测真实路径，不必先造替身再验证替身。把这些测试留下，它们就是将来提取抽象时的行为基线：重构后测试不改，说明抽象没改变语义。\n\n提取时机可以靠信号触发：同一段逻辑第三次出现、同一处改动连续两个迭代都要动、第二个实现真的进入排期。到那时再提取，边界来自真实差异，接口的每个方法都有对应调用方。\n\n可验证结论：把某层抽象临时删掉，若调用处只改一两行、测试全部通过，这层抽象是负债；若删掉后要改三处以上并新增条件分支，它在承担真实的变化隔离。",
+        "source": null,
+        "pitfalls": [
+          "给只有一个实现的模块加接口与工厂，读代码时要在三个文件间跳转才能看到真正的逻辑。",
+          "用「将来要支持多数据库」当理由，结果两年只接了 MySQL，抽象层还挡住了数据库专属能力。",
+          "把差异只有一个常量的两个实现拆成两个类，配置被写进类型系统，改参数就得改代码。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-02-04-o1",
+          "q": "「代码有重复就应当抽象」这个说法的问题出在哪？",
+          "options": [
+            "重复本身不产生成本，只有超过三行才值得处理",
+            "重复是线性成本，错误抽象的改错代价覆盖全部实现与调用方",
+            "抽象只对库作者有效，业务代码不该使用",
+            "重复在运行时更慢，抽象能提升性能"
+          ],
+          "answer": 1,
+          "explain": "A 用行数当唯一标准，忽略了变化频率与变化轴；C 把所有抽象一刀切掉，业务代码同样需要边界；D 把结构问题说成性能问题，抽象通常还会多一次调用。B 正确：比较的是两种成本结构，不是「重复好」或「抽象好」。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-02-04-o2",
+          "q": "为什么「以后可能要换实现」不足以支撑现在就造接口？",
+          "options": [
+            "因为它无法被证伪，也无法据此判断该切哪条边界",
+            "因为 Python 无法在运行时替换实现",
+            "因为接口一旦定义就再也不能修改",
+            "因为接口会增加进程的内存占用"
+          ],
+          "answer": 0,
+          "explain": "B 与事实相反，Python 替换实现很容易；C 说绝对了，接口可以改，只是改动面大；D 把结构成本说成内存成本。A 正确：没有具体的替换对象与时间点，接口边界只能靠猜，猜错后代价由所有调用方承担。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-02-04-o3",
+          "q": "某项目给「消息发送」定义了抽象基类，两年里只有短信一个实现，最可能的后果是什么？",
+          "options": [
+            "系统稳定性下降，因为抽象层引入了额外网络调用",
+            "运行时多一次继承查找，延迟明显上升",
+            "短信实现的能力被接口裁剪，接入新能力时要先改抽象层",
+            "代码无法通过类型检查"
+          ],
+          "answer": 2,
+          "explain": "A 编造了抽象层发起网络调用的因果；B 把继承查找的耗时夸大到可观测级别；D 与类型检查无关，代码可以完全合法。C 正确：接口只为当时那一个实现设计，真实新能力往往落在接口外，每次扩展都要先改这层本不该动的抽象。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-02-04-o4",
+          "q": "下面代码输出什么？\n\ndef double(x):\n    return x * 2\n\nclass Base:\n    def handle(self, x):\n        raise NotImplementedError\n\nclass Doubler(Base):\n    def handle(self, x):\n        return x * 2\n\nprint(double(3) == Doubler().handle(3), len(Doubler.__mro__))",
+          "options": [
+            "True 2",
+            "False 3",
+            "抛出 NotImplementedError",
+            "True 3"
+          ],
+          "answer": 3,
+          "explain": "A 漏算 object，MRO 是 Doubler、Base、object 三层；B 误判两者结果不同，其实都是 6；C 混淆了父类方法未被调用这件事，raise 只在 Base().handle 被调用时触发。D 正确：两种写法结果相同，而类版本多出三层 MRO，功能上没有任何增益。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-02-04-o5",
+          "q": "某模块现在只有一个 CSV 导出实现，产品经理说以后可能要支持 Excel，本周排期已满，最合适的做法是？",
+          "options": [
+            "现在就抽出 Exporter 接口与工厂，避免以后改调用方",
+            "保持具体函数，把导出行为写进测试，等 Excel 需求进排期再提取",
+            "直接写 if/elif，用文件扩展名切换实现",
+            "引入第三方导出框架，把两种格式一次做完"
+          ],
+          "answer": 1,
+          "explain": "A 为一个未排期的需求先付结构成本，接口边界只能靠猜；C 现在只有一个实现，条件分支没有可切换的对象；D 用重依赖解决不存在的问题，还带来升级与维护面。B 正确：保持具体并把行为固化在测试里，第二次变化真正到来时再提取。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-02-04-s1",
+          "task": "先为一个单实现导出模块补行为测试，再在测试不变的前提下提取可替换策略，并用对比断言证明提取前后输出一致。",
+          "scaffold": "ROWS = [{\"id\": 1, \"name\": \"a\"}, {\"id\": 2, \"name\": \"b\"}]\n\n\ndef export(rows):\n    return \"\\n\".join(f\"{r['id']},{r['name']}\" for r in rows)\n\n\ndef test_default_format():\n    # 在这里锁住当前行为\n    ...\n\n\ndef test_unknown_format():\n    # 提取后补上：未知格式必须报错\n    ...\n",
+          "solution": "\"\"\"先锁住单一实现的行为，再提取策略，测试保持不变。\"\"\"\n\nROWS = [{\"id\": 1, \"name\": \"a\"}, {\"id\": 2, \"name\": \"b\"}]\n\n\ndef export_csv(rows):\n    return \"\\n\".join(f\"{r['id']},{r['name']}\" for r in rows)\n\n\ndef export_tsv(rows):\n    return \"\\n\".join(f\"{r['id']}\\t{r['name']}\" for r in rows)\n\n\nEXPORTERS = {\"csv\": export_csv, \"tsv\": export_tsv}\n\n\ndef export(rows, fmt=\"csv\"):\n    try:\n        writer = EXPORTERS[fmt]\n    except KeyError:\n        raise ValueError(f\"不支持的格式: {fmt}\") from None\n    return writer(rows)\n\n\ndef test_default_format():\n    assert export(ROWS) == \"1,a\\n2,b\"\n\n\ndef test_explicit_csv():\n    assert export(ROWS, \"csv\") == \"1,a\\n2,b\"\n\n\ndef test_new_format_added():\n    assert export(ROWS, \"tsv\") == \"1\\ta\\n2\\tb\"\n\n\ndef test_unknown_format():\n    try:\n        export(ROWS, \"xlsx\")\n    except ValueError:\n        return\n    raise AssertionError(\"未知格式应当报错\")\n\n\ndef main():\n    for name, fn in sorted(globals().items()):\n        if name.startswith(\"test_\"):\n            fn()\n            print(\"通过\", name)\n    print(export(ROWS))\n    print(export(ROWS, \"tsv\"))\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否在提取前后保持同一组测试不变且全部通过",
+            "能否说明这次提取是由真实出现的第二个实现触发，而不是假想需求",
+            "能否为未知格式给出明确报错而不是静默回落到默认值",
+            "能否指出如果这次改动同时加了新功能，回滚会失去什么"
+          ],
+          "hints": [
+            "先把行为写成断言，不要先想接口长什么样。",
+            "第二个实现只差分隔符时，先判断它是配置还是策略：有没有独立调用方决定这一点。",
+            "提取后用同一组测试回归，测试要改就说明语义变了。"
+          ]
+        }
+      ]
+    },
+    "08-02-05": {
+      "concept": {
+        "oneLine": "跨进程只传字节，契约测试验证的是编解码与字段约定这一层",
+        "points": [
+          "跨边界会丢类型：dict 变成 JSON 对象，datetime 变成字符串，Decimal 可能退化为 float。",
+          "单元测试把边界替换成假对象，正好绕过序列化与反序列化，字段错误在那里看不见。",
+          "契约测试双向验证：消费方的请求能被提供方解析，提供方的响应能被消费方解析。",
+          "要能版本化：加可选字段通常兼容，改名与删字段属于破坏性变更，需要过渡方案。"
+        ],
+        "terms": [
+          {
+            "name": "契约",
+            "def": "双方对请求与响应形状的约定，含字段名、类型、必填性与错误码"
+          },
+          {
+            "name": "契约测试",
+            "def": "用真实编解码验证双方对齐的测试，不替代单元测试，也不等于端到端"
+          },
+          {
+            "name": "破坏性变更",
+            "def": "会让旧调用方解析失败或行为改变的改动，例如删字段、改类型、改语义"
+          },
+          {
+            "name": "消费方驱动",
+            "def": "由调用方写出依赖的最小交互样本，提供方按此验证，避免实现自说自话"
+          }
+        ]
+      },
+      "principle": {
+        "body": "进程内调用靠对象引用传递，跨进程只能传字节。这条落差是接口事故的源头：签名写的是 dict，序列化后变成 JSON 文本，datetime 变成 ISO 字符串，Decimal 变成 float 丢精度，None 与缺字段在多数编码里无法区分。类型注解在这一层不生效，对端可能是另一种语言，也可能只是读同一份报文的不同版本。\n\n单元测试为什么挡不住？因为替换点通常就在边界上。测试里把 HTTP 客户端换成返回预置 dict 的假对象，被测逻辑拿到的已是解析后的对象，序列化与反序列化两步完全没被执行。字段名在真实请求里被改成 user_id，假对象仍返回 user_id，测试全绿，线上对端读 user_name 得到空值。替换应发生在传输层之下，或用录制的真实报文回放，让编解码真实发生。\n\n契约测试补的正是这一段。它验证两件事：消费方构造的请求能被提供方的真实解析器接受；提供方返回的响应能被消费方的真实解析器接受。样本要来自实际抓取的报文，而非手写 JSON，因为真实报文常有多余字段、可空字段与字符串化数字。执行可以双向：消费方对着模拟服务跑，提供方拿消费方样本做回放。\n\n变更规则从契约推出。新增带默认值的可选字段通常兼容，只要双方解析器容忍未知字段；改名等于删除加新增，必须双写过渡；把 int 换成 string 最隐蔽，强类型语言直接报错，弱类型语言静默通过。契约测试应对每条规则有对应用例，让破坏性变更在合并前失败。\n\n可验证结论：把某个响应字段改名后重跑测试，若只有契约测试变红、单元测试全绿，说明替换点确实绕过了序列化；若两组都红，说明单元测试用了真实编解码，替换点位置正确。",
+        "source": null,
+        "pitfalls": [
+          "单元测试里用假客户端返回已解析的 dict，序列化从未执行，字段改名一路绿灯到联调。",
+          "契约样本手写而非录制，漏掉真实报文里的多余字段与字符串化数字，上线即解析失败。",
+          "把契约测试当成端到端测试，每次都要起全链路环境，慢到没人愿意在合并前执行。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-02-05-o1",
+          "q": "契约测试与单元测试在跨服务场景下的分工，下面哪种说法准确？",
+          "options": [
+            "契约测试替代单元测试，因为它更接近真实环境",
+            "单元测试替代契约测试，只要覆盖率足够高",
+            "单元测试验证内部逻辑，契约测试验证编解码与字段约定",
+            "两者都验证性能指标，只是执行环境不同"
+          ],
+          "answer": 2,
+          "explain": "A 把补充关系当成替代，契约测试不覆盖分支逻辑；B 用覆盖率掩盖替换点问题，覆盖率再高也不会执行被替换掉的序列化；D 与性能无关，两者验证的是行为与形状。C 正确：分工在验证对象上，一个管逻辑分支，一个管边界上的字节与字段。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-02-05-o2",
+          "q": "把 HTTP 客户端替换成返回 dict 的假对象后，为什么字段改名这类问题测不出来？",
+          "options": [
+            "因为假对象返回的 dict 已经跳过了序列化与反序列化",
+            "因为 dict 在 Python 里不可哈希，无法被断言",
+            "因为字段改名只影响数据库，不影响接口层",
+            "因为假对象会缓存上一次的响应内容"
+          ],
+          "answer": 0,
+          "explain": "B 混淆了可哈希与可断言，dict 完全可以比较；C 错，字段名正是接口层的事；D 编造了缓存行为，假对象通常无状态。A 正确：替换点落在解析之后，编码解码这两步根本没被执行，字段名错在哪一侧都看不见。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-02-05-o3",
+          "q": "提供方把响应里的 user_name 改成 userName，属于哪类变更，后果是什么？",
+          "options": [
+            "兼容变更，因为语义没变，调用方会自动适配",
+            "破坏性变更，读旧字段名的调用方拿到空值或解析错误",
+            "兼容变更，只要同时保留两个字段就永远安全",
+            "破坏性变更，但只影响日志，不影响业务逻辑"
+          ],
+          "answer": 1,
+          "explain": "A 把「语义相同」当成「形状相同」，程序读的是字段名不是语义；C 描述的是过渡手段而不是变更性质，双写本身也需要计划下线；D 低估了影响面，字段缺失会让业务分支拿到空值。B 正确：字段名是契约的一部分，改名等于删除加新增。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-02-05-o4",
+          "q": "下面代码输出什么？\n\nimport json\nfrom datetime import datetime, timezone\n\npayload = {\"id\": 7, \"at\": datetime(2024, 1, 1, tzinfo=timezone.utc)}\nback = json.loads(json.dumps(payload, default=str))\nprint(type(back[\"at\"]).__name__, back[\"id\"] == payload[\"id\"])",
+          "options": [
+            "datetime True",
+            "str False",
+            "抛出 TypeError，datetime 不能被序列化",
+            "str True"
+          ],
+          "answer": 3,
+          "explain": "A 期待类型被保留，但 JSON 没有日期类型，回来只能是字符串；B 误判 id 的比较，整数经过往返仍是整数；C 忽略了 default=str 已把不可序列化对象转成字符串。D 正确：跨边界后时间退化为字符串，这正是契约要显式声明时间格式的原因。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-02-05-o5",
+          "q": "两个团队的服务要联调，接口字段频繁调整，最该优先补的测试是哪一类？",
+          "options": [
+            "把单元测试覆盖率从七成提到九成",
+            "加一轮人工联调，每次发版前手动点一遍",
+            "用真实报文样本做双向契约测试，纳入合并门禁",
+            "加压力测试，确认接口在高并发下不崩"
+          ],
+          "answer": 2,
+          "explain": "A 覆盖率提升不改变替换点位置，序列化仍被绕过；B 人工联调不可重复，也无法在每次提交时执行；D 压测验证容量，与字段对齐无关。C 正确：频繁改字段的场景里最容易坏的是形状而不是逻辑，双向契约测试能在合并前定位是哪一侧偏离。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-02-05-s1",
+          "task": "为用户接口写一组契约测试：用录制的报文样本验证解析器能容忍多余字段，并断言字段改名与类型漂移都会导致解析失败。",
+          "scaffold": "SAMPLE = {\n    \"user_id\": 7,\n    \"user_name\": \"ada\",\n    \"created_at\": \"2024-01-01T00:00:00Z\",\n    \"extra\": {\"trace\": \"abc\"},\n}\n\n\nclass ContractError(ValueError):\n    \"\"\"报文不符合契约。\"\"\"\n\n\ndef parse_user(payload):\n    \"\"\"把报文解析成内部结构，缺字段或类型不符时抛 ContractError。\"\"\"\n    # 在此实现\n    ...\n",
+          "solution": "\"\"\"用户接口的契约测试：字段形状、未知字段与类型漂移。\"\"\"\n\n\nclass ContractError(ValueError):\n    \"\"\"报文不符合契约。\"\"\"\n\n\nREQUIRED = (\"user_id\", \"user_name\", \"created_at\")\n\nSAMPLE = {\n    \"user_id\": 7,\n    \"user_name\": \"ada\",\n    \"created_at\": \"2024-01-01T00:00:00Z\",\n    \"extra\": {\"trace\": \"abc\"},\n}\n\n\ndef parse_user(payload):\n    missing = [key for key in REQUIRED if key not in payload]\n    if missing:\n        raise ContractError(\"缺少字段: \" + \", \".join(missing))\n    uid = payload[\"user_id\"]\n    if not isinstance(uid, int) or isinstance(uid, bool):\n        raise ContractError(\"user_id 应为 int，收到 \" + type(uid).__name__)\n    return {\n        \"id\": uid,\n        \"name\": payload[\"user_name\"],\n        \"at\": payload[\"created_at\"],\n    }\n\n\ndef test_accepts_sample():\n    assert parse_user(SAMPLE) == {\n        \"id\": 7,\n        \"name\": \"ada\",\n        \"at\": \"2024-01-01T00:00:00Z\",\n    }\n\n\ndef test_ignores_unknown_fields():\n    payload = dict(SAMPLE, future_field=[1, 2])\n    assert parse_user(payload)[\"id\"] == 7\n\n\ndef test_renamed_field_breaks_old_contract():\n    payload = dict(SAMPLE)\n    payload[\"userName\"] = payload.pop(\"user_name\")\n    try:\n        parse_user(payload)\n    except ContractError as exc:\n        assert \"user_name\" in str(exc)\n    else:\n        raise AssertionError(\"改名后旧解析路径不应通过\")\n\n\ndef test_wrong_type_rejected():\n    payload = dict(SAMPLE, user_id=\"7\")\n    try:\n        parse_user(payload)\n    except ContractError:\n        return\n    raise AssertionError(\"字符串 id 应被拒绝\")\n\n\ndef main():\n    for name, fn in sorted(globals().items()):\n        if name.startswith(\"test_\"):\n            fn()\n            print(\"通过\", name)\n    print(parse_user(SAMPLE))\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否用真实样本验证解析通过，而不是只测手写的理想 JSON",
+            "能否证明未知字段被忽略、不会导致解析失败",
+            "能否让字段改名在解析层直接失败，而不是返回缺字段的空值",
+            "能否拦住字符串化的数字，避免弱类型下的静默通过"
+          ],
+          "hints": [
+            "先列必填字段清单，缺失与类型两件事分开报错，定位更快。",
+            "多余字段不要报错，兼容性正是靠容忍未知字段实现的。",
+            "断言错误信息里带上出问题的字段名，联调时能省一轮沟通。"
+          ]
+        }
+      ]
+    },
+    "08-02-06": {
+      "concept": {
+        "oneLine": "把偏离设计的代价记成有还款计划的债，让重构拆成可单独回滚的小步",
+        "points": [
+          "技术债是「现在省时间、以后多花时间」的一笔账，关键在记账、定价与还款节奏。",
+          "重构改变结构不改变外部可观察行为，必须有行为测试作为前后可比的基线。",
+          "重构与功能混在一个变更里，出问题时无法二分定位，只能整体回滚。",
+          "一次只动一个维度，每一步都能单独发布与撤销，回滚单位等于风险单位。"
+        ],
+        "terms": [
+          {
+            "name": "技术债",
+            "def": "为换取短期速度而接受的粗糙设计，代价是后续每次改动都要多付的成本"
+          },
+          {
+            "name": "行为保持重构",
+            "def": "只改结构不改外部行为的改动，用同一组测试在前后各跑一次来验证"
+          },
+          {
+            "name": "可回滚",
+            "def": "单次变更能被独立撤销而不必连带撤销其它改动，是拆小提交的目的"
+          },
+          {
+            "name": "绞杀者模式",
+            "def": "新旧实现并行，逐步把流量切到新实现，直到旧路径可以删除"
+          }
+        ]
+      },
+      "principle": {
+        "body": "技术债容易被当成情绪，它其实是一笔可记账的结构性成本。判断某处是不是债，标准很具体：它是否让下一次改动变慢。重复的常量不是债，改起来很快；为兼容旧接口而存在的适配层是债，每次改业务都要同步改它。把债写下来：位置、成因、每次改动多付的成本、何时必须还，它就变成排期项而不是抱怨。\n\n重构的定义要卡死：外部行为不变，内部结构改变。这条定义决定验证方式——同一组测试在改动前后都要通过，且断言行为而非实现细节。若测试断言私有方法名或调用次数，重构会把测试改红，改造者顺手改测试，行为基线就断了，这时的「重构」实际是一次没有保护的改写。\n\n节奏比技巧更重要。把重构与功能塞进同一个变更，后果有两层：评审者要同时判断新逻辑是否正确、结构调整是否安全，注意力必然分散；出问题时无法二分定位，只能整体回滚，把功能一起丢掉。拆成独立提交后，每个都能单独发布、单独撤销。\n\n顺序上先加护栏再动手。护栏包括覆盖待改区域的行为测试、可对比的输入输出样本、出问题能快速切回的开关。没有护栏的重构只能靠读代码确认，风险随时间上升。有了护栏，重构可以拆成小步：改签名、改调用、删旧路径，每步都独立成立。\n\n失效边界在于「行为」的定义。性能特征、日志格式、异常类型、字段顺序都属于外部可观察行为，改掉就不是纯重构。错误信息措辞尤其容易被当成内部细节，实际常被监控与支持流程依赖。\n\n可验证结论：同一个重构拆成 N 个小提交后，若每个提交单独回退都能让测试通过，说明拆解正确；若某次回退导致测试失败，说明该提交里混入了跨提交依赖，它不该单独存在。",
+        "source": null,
+        "pitfalls": [
+          "重构与新功能混在一个 PR，线上出问题时只能整体回退，新功能随之丢失，最后选择带病硬修。",
+          "重构时顺手把断言实现细节的测试改掉，行为基线断掉，之后无法证明结构改动没改语义。",
+          "把性能特征当成内部细节，重构后接口变慢，监控报警才发现，此时回滚成本已经很高。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-02-06-o1",
+          "q": "「重构」与「改写」在工程定义上的分界是什么？",
+          "options": [
+            "重构必须用自动化工具，改写只能手工完成",
+            "重构只针对函数，改写只针对模块",
+            "重构保持外部可观察行为不变，改写允许行为改变",
+            "重构不改变文件数量，改写必然新增文件"
+          ],
+          "answer": 2,
+          "explain": "A 把工具当成定义，手工做也可以是重构；B 用代码粒度区分，与定义无关；D 混淆了产出形态与行为约束。C 正确：定义落在行为上，行为不变才叫重构，因此可以用同一组测试在前后各跑一次来验证。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-02-06-o2",
+          "q": "为什么重构要拆成能单独回滚的小提交？",
+          "options": [
+            "为了在出问题时能用一次回退恢复，且不牵连同时在做的功能",
+            "为了让提交记录看起来更整齐",
+            "因为版本控制系统对提交大小有硬上限",
+            "因为小提交能自动提升测试覆盖率"
+          ],
+          "answer": 0,
+          "explain": "B 只说了形式收益，没触及风险控制；C 编造了并不存在的限制；D 把提交粒度与覆盖率混为一谈。A 正确：回滚单位等于风险单位，提交越小，出事时的撤销范围越可控，功能分支也不会被一起丢掉。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-02-06-o3",
+          "q": "某次重构把接口错误信息从 timeout 改成 request timed out，而监控依赖旧字符串告警，后果是什么？",
+          "options": [
+            "没有影响，错误信息属于内部实现细节",
+            "监控规则失配，超时不再触发告警，故障静默持续",
+            "只要测试通过就没有影响",
+            "会直接导致接口返回 500"
+          ],
+          "answer": 1,
+          "explain": "A 把错误措辞当内部细节，实际它常被监控与支持流程依赖；C 忽略了测试未必覆盖监控规则，绿灯不代表外部契约没变；D 与状态码无关，接口仍会正常返回超时错误。B 正确：可观察行为包含错误信息，改动它属于契约变更，需要同步更新消费方。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-02-06-o4",
+          "q": "下面代码输出什么？\n\ndef total_v1(items):\n    s = 0\n    for it in items:\n        s += it[\"price\"] * it[\"qty\"]\n    return s\n\ndef total_v2(items):\n    return sum(it[\"price\"] * it[\"qty\"] for it in items)\n\ndata = [{\"price\": 3, \"qty\": 2}, {\"price\": 5, \"qty\": 1}]\nprint(total_v1(data) == total_v2(data), total_v2([]))",
+          "options": [
+            "True None",
+            "False 0",
+            "抛出异常，空列表上 sum 无初值",
+            "True 0"
+          ],
+          "answer": 3,
+          "explain": "A 误判空列表的返回值，sum 的默认初值是 0 而非 None；B 以为两种写法结果不同，实际都算出 11；C 混淆了 sum 与不带初值的 reduce。D 正确：两种实现结果一致，这正是行为保持重构可以用对比断言验证的原因。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-02-06-o5",
+          "q": "一个核心计费模块要重构，同时下周要上线新的折扣规则，怎么安排最稳妥？",
+          "options": [
+            "把重构与折扣规则放进同一个 PR，一次评审覆盖两件事",
+            "先上线折扣规则，重构推到没有需求时再说",
+            "先补行为测试并完成独立的重构提交，折扣规则基于新结构另开分支",
+            "直接重写计费模块，用新实现同时满足折扣需求"
+          ],
+          "answer": 2,
+          "explain": "A 让评审同时判断两件事，出问题时无法二分定位；B 把债无限期推迟，后续每次改折扣都要多付成本；D 重写把行为变更与结构调整叠在一起，缺少可比基线。C 正确：先建护栏再做纯重构，功能在稳定结构上单独演进，两步都能独立回滚。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-02-06-s1",
+          "task": "为一段聚合逻辑补行为测试，然后把它拆成两个可独立回退的等价改动：先提取累加机制，再替换调用点，每步都用对比断言证明结果一致。",
+          "scaffold": "ROWS = [\n    {\"dept\": \"a\", \"amount\": 10},\n    {\"dept\": \"b\", \"amount\": 5},\n    {\"dept\": \"a\", \"amount\": 7},\n]\n\n\ndef summarize_before(rows):\n    out = {}\n    for r in rows:\n        key = r[\"dept\"]\n        if key not in out:\n            out[key] = {\"count\": 0, \"total\": 0}\n        out[key][\"count\"] += 1\n        out[key][\"total\"] += r[\"amount\"]\n    return out\n\n\ndef summarize_after(rows):\n    \"\"\"第一步只提取累加逻辑，第二步再替换调用点。\"\"\"\n    # 在此实现\n    ...\n\n\ndef test_same_result():\n    # 在这里对比两个实现\n    ...\n",
+          "solution": "\"\"\"行为保持重构：先建基线，再分步替换，用对比断言证明等价。\"\"\"\n\nROWS = [\n    {\"dept\": \"a\", \"amount\": 10},\n    {\"dept\": \"b\", \"amount\": 5},\n    {\"dept\": \"a\", \"amount\": 7},\n]\n\n\ndef summarize_before(rows):\n    out = {}\n    for row in rows:\n        key = row[\"dept\"]\n        if key not in out:\n            out[key] = {\"count\": 0, \"total\": 0}\n        out[key][\"count\"] += 1\n        out[key][\"total\"] += row[\"amount\"]\n    return out\n\n\ndef accumulate(out, key, amount):\n    \"\"\"把一行累加进聚合表，独立成函数便于单独回退。\"\"\"\n    bucket = out.setdefault(key, {\"count\": 0, \"total\": 0})\n    bucket[\"count\"] += 1\n    bucket[\"total\"] += amount\n    return out\n\n\ndef summarize_after(rows):\n    out = {}\n    for row in rows:\n        accumulate(out, row[\"dept\"], row[\"amount\"])\n    return out\n\n\ndef test_same_result():\n    assert summarize_before(ROWS) == summarize_after(ROWS)\n\n\ndef test_empty_input():\n    assert summarize_before([]) == summarize_after([])\n\n\ndef test_repeated_calls_are_independent():\n    summarize_after(ROWS)\n    assert summarize_after(ROWS) == summarize_before(ROWS)\n\n\ndef main():\n    for name, fn in sorted(globals().items()):\n        if name.startswith(\"test_\"):\n            fn()\n            print(\"通过\", name)\n    print(summarize_after(ROWS))\n\n\nif __name__ == \"__main__\":\n    main()\n",
+          "checks": [
+            "能否用同一组断言验证重构前后行为一致",
+            "能否把一次重构拆成两个独立可回退的步骤，每步结束测试都通过",
+            "能否说明输出顺序与错误信息为什么也算可观察行为",
+            "能否指出本次改动中哪一步若混入新功能就会失去回滚能力"
+          ],
+          "hints": [
+            "先写基线版本并用断言固定住，不要边改边写测试。",
+            "把累加逻辑抽成小函数是一次独立提交，替换调用点留到下一步。",
+            "对比断言两个实现输出相等，比断言具体数值更容易抓住行为变化。"
+          ]
+        }
+      ]
+    }
+  }
+}

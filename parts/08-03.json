@@ -1,0 +1,677 @@
+{
+  "topicId": "08-03",
+  "leaves": {
+    "08-03-01": {
+      "concept": {
+        "oneLine": "把源码做成安装器可直接解压落盘的分发文件，并用干净环境验证产物",
+        "points": [
+          "sdist 是源码归档，安装时要在目标机器上重新构建，需要构建后端与编译器在场",
+          "wheel 是已构建归档，本质是一个 zip，安装时只解压并按清单落盘，不执行构建脚本",
+          "两种产物的分工由构建后端决定，构建前端只负责调用约定钩子并收集结果",
+          "发布前必须把产物装进空虚拟环境验证，而不是直接跑源码目录里的那个模块"
+        ],
+        "terms": [
+          { "name": "wheel 标签", "def": "文件名末尾的 python-abi-platform 三段，决定这个包能装到哪些解释器与平台" },
+          { "name": "构建后端", "def": "实现出包钩子的模块，真正决定产物里放哪些文件、元数据长什么样" },
+          { "name": "RECORD", "def": "wheel 内 dist-info 目录下的文件清单，卸载时按它逐个删除" },
+          { "name": "manylinux", "def": "约定在较旧 glibc 上编译的 Linux 平台标签，让二进制轮子跨发行版可用" }
+        ]
+      },
+      "principle": {
+        "body": "装一个包时，工具先取元数据解析依赖，再到索引里找匹配当前解释器标签的 wheel。找到就下载、校验哈希、解压到 site-packages，并按包内清单记下每个文件，卸载时照单删。找不到匹配标签的 wheel，才回退到源码归档：建一个临时构建环境，装上构建所需的依赖，调用构建后端的出包钩子产出 wheel，再把产出的 wheel 走一遍上面的安装流程。\n\n这套设计的目标是「构建一次，到处安装」。带 C 扩展的包如果每次安装都现场编译，用户机器缺编译器就直接装不上；wheel 把编译结果固化，安装退化为解压。代价是平台矩阵：每个解释器版本乘每种 ABI 乘每个平台都要单独出一个文件，只有纯 Python 包才能用一个通用标签覆盖全部环境。\n\n失效点集中在「产物不等于源码目录」。出包工具收集文件靠包发现规则与数据文件声明，没声明的文件不会进产物。本地测试之所以通过，是因为导入命中的是工作目录里的源码树，而不是安装到 site-packages 的那份副本。同样，用可编辑安装去验证发布物也没意义：它装的是指回源码的链接，产物里缺什么完全看不出来。\n\n可验证的判断有两条。构建完成后用 zipfile 列出 wheel 内的全部条目，与预期的数据文件清单逐项做差集，差集为空才算齐。再新建一个空虚拟环境装进产物，打印模块的 __file__，路径必须落在 site-packages 下；如果仍指向工作目录，说明验证的其实是源码。",
+        "source": null,
+        "pitfalls": [
+          "只在仓库根目录跑测试就发布，导入命中的是源码目录，产物缺文件也发现不了",
+          "用可编辑安装验证发布物，装的是指向源码的链接，wheel 里少了什么完全看不见",
+          "把带编译扩展的包打成通用标签，用户装上后在导入阶段就报二进制不兼容"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-03-01-o1",
+          "q": "关于源码归档与 wheel 的区别，下列说法正确的是哪一项？",
+          "options": [
+            "源码归档是已构建产物，安装时只需解压到 site-packages",
+            "wheel 是已构建归档，安装过程不执行项目的构建脚本",
+            "两者内容完全等价，只是压缩格式与后缀名不同",
+            "wheel 只能由源码归档二次生成，不能直接构建出来"
+          ],
+          "answer": 1,
+          "explain": "A 把源码归档说成了已构建产物，它恰恰要在目标机器上重新构建；C 忽略了两者在安装阶段是否执行构建这一根本差异；D 方向反了，wheel 可以单独构建。B 正确：装 wheel 只做解压与登记。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-03-01-o2",
+          "q": "索引里找不到匹配当前解释器标签的 wheel 时，安装工具会走哪条路径？",
+          "options": [
+            "直接报错，要求用户自行编译并上传一个 wheel",
+            "把源码归档当作 wheel 解压，忽略标签不匹配",
+            "回退到源码归档，在隔离环境里调构建后端产出 wheel 再安装",
+            "跳过该依赖，继续装其余包并在结束时汇总缺失项"
+          ],
+          "answer": 2,
+          "explain": "A 高估了工具的严格程度，源码分发本就是合法回退路径；B 会让平台相关的二进制错配；D 会破坏依赖完整性。C 描述了真实链路：取源码、建隔离构建环境、调出包钩子、再安装产出的 wheel。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-03-01-o3",
+          "q": "项目在仓库根目录跑测试全绿就发布，最可能漏掉哪一类问题？",
+          "options": [
+            "导入命中工作目录而非安装产物，产物里缺失的数据文件不会被发现",
+            "在仓库根目录无法收集用例，测试其实一条都没有真正跑过",
+            "发布后 wheel 会自动包含未声明的数据文件，不需要额外验证",
+            "只要配置文件里写了版本号，构建过程就绝不会漏文件"
+          ],
+          "answer": 0,
+          "explain": "B 与实际相反，根目录跑测试通常能正常收集；C 把自动包含说反了，未声明的数据文件恰恰最容易漏；D 混淆了版本声明与文件收集规则。A 才是真实后果：源码目录优先于安装目录。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-03-01-o4",
+          "q": "执行下面这段代码，输出会是什么？\nfrom pathlib import Path\nimport zipfile\nwheel = next(Path('dist').glob('*.whl'))\nwith zipfile.ZipFile(wheel) as zf:\n    names = zf.namelist()\nprint(sorted(n for n in names if n.endswith('RECORD')))",
+          "options": [
+            "打印 wheel 文件自身的绝对路径",
+            "抛出 BadZipFile，因为 wheel 并不是 zip 格式",
+            "打印空列表，清单只存在于源码归档中",
+            "打印一个位于 dist-info 目录下的清单文件名"
+          ],
+          "answer": 3,
+          "explain": "B 误判了格式，wheel 就是 zip；C 记错了位置，清单在 wheel 的 dist-info 里；A 混淆了目录检索结果与包内条目。D 正确：能列出包内条目，清单落在 dist-info 目录下。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-03-01-o5",
+          "q": "内部服务要发布一个纯 Python 库给几十个团队安装，最省事且可复现的做法是？",
+          "options": [
+            "只发源码归档，让每个使用方在自己机器上构建一遍",
+            "同时发源码归档与通用 wheel，并附哈希供校验",
+            "把源码压缩包放共享盘，让使用方手动解压到 site-packages",
+            "只发 wheel，不提供源码归档，减少需要维护的文件"
+          ],
+          "answer": 1,
+          "explain": "A 让使用方各自构建，环境差异直接变成支持成本；C 绕过了依赖解析与卸载记录，后续无法管理；D 丢掉了可审计的源码入口。B 覆盖两类消费者：要速度的装 wheel，要审计或改编译参数的拿源码。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-03-01-s1",
+          "task": "写一个发布前自检脚本：用 zipfile 打开 dist 下最新的 wheel，核对必需文件是否齐全，并对每个缺失项逐条报出，最后用退出码区分通过、缺文件、环境不对三种情况。",
+          "scaffold": "import sys\nimport zipfile\nfrom pathlib import Path\n\nREQUIRED = ['mypkg/__init__.py', 'mypkg/py.typed']\n\n\ndef newest_wheel(dist_dir: Path) -> Path | None:\n    # 补全：按修改时间挑出最新的 wheel\n    raise NotImplementedError\n\n\ndef missing_entries(wheel: Path, required: list[str]) -> list[str]:\n    # 补全：返回 wheel 中缺失的条目\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    sys.exit(main())",
+          "solution": "from __future__ import annotations\n\nimport sys\nimport zipfile\nfrom pathlib import Path\n\nREQUIRED = ['mypkg/__init__.py', 'mypkg/py.typed']\n\n\ndef newest_wheel(dist_dir: Path) -> Path | None:\n    wheels = sorted(dist_dir.glob('*.whl'), key=lambda p: p.stat().st_mtime)\n    return wheels[-1] if wheels else None\n\n\ndef missing_entries(wheel: Path, required: list[str]) -> list[str]:\n    with zipfile.ZipFile(wheel) as archive:\n        present = set(archive.namelist())\n    return [name for name in required if name not in present]\n\n\ndef main() -> int:\n    dist_dir = Path(sys.argv[1] if len(sys.argv) > 1 else 'dist')\n    if not dist_dir.is_dir():\n        print(f'产物目录不存在: {dist_dir}')\n        return 2\n    wheel = newest_wheel(dist_dir)\n    if wheel is None:\n        print(f'在 {dist_dir} 下没有找到 wheel 产物')\n        return 2\n    missing = missing_entries(wheel, REQUIRED)\n    print(f'检查 {wheel.name}')\n    if not missing:\n        print(f'必需文件齐全，共核对 {len(REQUIRED)} 项')\n        return 0\n    for name in missing:\n        print(f'缺失: {name}')\n    return 1\n\n\nif __name__ == '__main__':\n    sys.exit(main())",
+          "checks": [
+            "能否在产物目录为空或不存在时返回非零退出码并说明原因，而不是抛栈",
+            "能否在 wheel 缺少某个数据文件时精确报出该条目的完整路径",
+            "能否对多个 wheel 稳定挑出最新一个，而不是随机取到任意文件",
+            "能否把脚本挂进流水线，在构建后立刻执行一次并依据退出码拦截"
+          ],
+          "hints": [
+            "wheel 就是 zip，先用 zipfile 列出全部条目，再与必需清单做差集",
+            "挑最新产物按修改时间排序取末尾，注意通配只匹配扩展名",
+            "退出码是给流水线看的：零通过、一缺文件、二环境不对，别都返回一"
+          ]
+        }
+      ]
+    },
+    "08-03-02": {
+      "concept": {
+        "oneLine": "用三段数字编码兼容性承诺，让下游能自动判断这次升级是否安全",
+        "points": [
+          "主版本号变化表示公开接口有不兼容改动，下游必须人工确认后再升级",
+          "次版本号增加表示向后兼容地新增能力，补丁号只修缺陷不改接口",
+          "Python 生态用自家的版本规范表达版本，与语义化版本在预发布段上有细微差别",
+          "变更日志按类型分组记录，与版本号一起构成对下游的书面契约"
+        ],
+        "terms": [
+          { "name": "预发布版本", "def": "形如 1.0.0rc1 的版本，排序低于同号正式版，安装工具默认不选它" },
+          { "name": "兼容版本约束", "def": "波浪号写法同时给出下界与同系列上界，表示只跟补丁级更新" },
+          { "name": "约定式提交", "def": "按特性、修复等类型前缀写提交信息，让版本号与日志可被自动推导" },
+          { "name": "版本单一来源", "def": "版本号只在打包元数据里写一份，其余位置从它读取，避免两处不一致" }
+        ]
+      },
+      "principle": {
+        "body": "版本号的权威值只存在一处：打包元数据。构建时它被写进 wheel 的元数据文件，安装后的元数据查询读的也是它。下游解析依赖时，先把自己声明的约束翻译成版本区间，再拿索引里的候选版本逐个比较，挑最高且落在区间内的那个。比较不是字符串比较：数字段按整数比大小，预发布段按规范排在正式版之前，补丁与开发段各有固定位置，所以 1.9.0 高于 1.10.0 这种字符串错觉不会出现。\n\n设计动因是把「这次能不能自动升级」从人脑挪进约束表达式。主版本号是唯一的破坏性信号，于是下游可以写「大于等于 1.4 且小于 2」，表示跟着补丁和次版本走、但不吃破坏性更新。这套机制成立的前提是维护者诚实：一旦把破坏性改动塞进补丁号，所有下游的区间约束同时失效，而且没有任何工具会在发布时拦下来。\n\n两处典型失效。第一处是 0.x 阶段：规范允许在次版本号里做破坏性改动，下游却照旧写波浪号约束，自动升级到下一个次版本时直接挂。第二处是来源被拆成两份：版本号同时写在打包元数据与包的初始化模块里，发布后两者不一致，用户查到的版本与元数据对不上，排障时极难定位。\n\n可验证结论有三条：预发布版本比较结果小于同号正式版；带补丁后缀的版本大于同号正式版；波浪号兼容约束会接受同系列的更高补丁号，但拒绝下一系列的版本。这三条都能用版本解析库直接断言。",
+        "source": null,
+        "pitfalls": [
+          "把带行为变更的功能发成补丁号，写波浪号约束的下游自动升级后直接踩到新行为",
+          "版本号在打包元数据与包内各写一份，发布后两处对不上，排障时无法判断跑的是哪个",
+          "把预发布版推到生产，安装工具的选择规则让一部分机器装上、一部分装不上"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-03-02-o1",
+          "q": "语义化版本中，主版本号递增所承诺的含义是什么？",
+          "options": [
+            "本次发布只包含缺陷修复，公开接口完全没有变化",
+            "本次发布新增了向后兼容的功能，下游可以放心自动升级",
+            "公开接口存在不兼容改动，下游需要人工确认后再升级",
+            "仅表示构建产物的序号变化，与接口约定无关"
+          ],
+          "answer": 2,
+          "explain": "A 描述的是补丁号语义；B 描述的是次版本号语义；D 把版本号当成构建序号，混淆了构建元数据。C 才是主版本号的定义：它唯一承载破坏性变更这个信号。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-03-02-o2",
+          "q": "依赖约束为什么通常要写成上下界区间，而不是只写最低版本？",
+          "options": [
+            "只写下限会让下一次破坏性更新被自动选中，上界正好挡住它",
+            "区间写法能加快索引查询，让解析器少下载一批元数据",
+            "只写下限时安装工具会拒绝安装，必须补上界才合法",
+            "上界可以让同一个包的不同版本共存于一个环境里"
+          ],
+          "answer": 0,
+          "explain": "B 把解析语义误解成性能优化，区间不改变检索方式；C 与事实相反，只写下限是合法约束；D 混淆了约束与多版本共存，一个环境里同名包只能装一个。A 说清了上界的防护作用。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-03-02-o3",
+          "q": "维护者把一次破坏性重构发成了 1.4.3，而上一版是 1.4.2，最直接的后果是？",
+          "options": [
+            "下游无法安装该版本，因为补丁号不允许携带代码改动",
+            "索引会拒绝接收这个版本，上传阶段就直接报错",
+            "下游写的区间约束会立刻失效并报出解析冲突",
+            "写波浪号约束的下游自动升级后行为变化，且没有任何提示"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都把规范当成了强校验，发布流程不会拦截语义错误；C 说反了，上界仍覆盖 1.4.3，不会冲突。D 是真实后果：约束照旧放行，破坏性改动静默进入生产。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-03-02-o4",
+          "q": "下面代码的输出是什么？\nfrom packaging.specifiers import SpecifierSet\nfrom packaging.version import Version\nspec = SpecifierSet('~=1.4.2')\nprint([v for v in ('1.4.2', '1.4.9', '1.5.0') if Version(v) in spec])",
+          "options": [
+            "['1.4.2', '1.4.9', '1.5.0']",
+            "['1.4.2', '1.4.9']",
+            "['1.5.0']",
+            "[]"
+          ],
+          "answer": 1,
+          "explain": "A 把波浪号当成了单纯的下界；C 反过来只留下越界项；D 忽略了 1.4.2 正是区间下界本身。B 正确：该约束等价于不小于 1.4.2 且仍是 1.4 系列，1.5.0 被上界挡掉。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-03-02-o5",
+          "q": "团队要发布一个 0.9 版内部库，下游有十几个服务跟着升级，版本策略最稳妥的是？",
+          "options": [
+            "沿用 0.x，靠变更日志提醒下游每次升级都要逐条读",
+            "直接跳到 1.0.0，之后所有改动一律按补丁号发布",
+            "先升到 1.0.0 明确接口边界，破坏性改动走主版本号",
+            "停在 0.9 并冻结版本，让下游各自 fork 出去维护"
+          ],
+          "answer": 2,
+          "explain": "A 依赖人读日志，0.x 允许次版本号破坏，自动升级仍然危险；B 把破坏性改动塞进补丁号，等于放弃版本契约；D 用 fork 换稳定，长期维护成本更高。C 让主版本号承载破坏性变更，约束表达式才重新有意义。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-03-02-s1",
+          "task": "写一个版本号校验与升级建议工具：判断新版本相对旧版本属于主版本、次版本还是补丁级变更，并给出下游约束是否需要人工介入的结论。",
+          "scaffold": "from dataclasses import dataclass\n\n\n@dataclass\nclass Bump:\n    level: str\n    breaking: bool\n\n\ndef classify(old: str, new: str) -> Bump:\n    # 补全：按三段数字比较，判定变更级别\n    raise NotImplementedError\n\n\ndef advice(bump: Bump) -> str:\n    # 补全：破坏性变更要求人工确认，其余提示可自动升级\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    for pair in [('1.4.2', '1.4.3'), ('1.4.2', '1.5.0'), ('1.4.2', '2.0.0')]:\n        print(pair, classify(*pair).level)",
+          "solution": "from __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Bump:\n    level: str\n    breaking: bool\n\n\ndef parse(version: str) -> tuple[int, int, int]:\n    core = version.split('+', 1)[0].split('-', 1)[0]\n    parts = core.split('.')\n    if len(parts) != 3 or not all(part.isdigit() for part in parts):\n        raise ValueError(f'不是三段数字版本: {version}')\n    major, minor, patch = (int(part) for part in parts)\n    return major, minor, patch\n\n\ndef classify(old: str, new: str) -> Bump:\n    old_key = parse(old)\n    new_key = parse(new)\n    if new_key <= old_key:\n        return Bump(level='none', breaking=False)\n    if new_key[0] > old_key[0]:\n        return Bump(level='major', breaking=True)\n    if new_key[1] > old_key[1]:\n        return Bump(level='minor', breaking=False)\n    return Bump(level='patch', breaking=False)\n\n\ndef advice(bump: Bump) -> str:\n    if bump.level == 'none':\n        return '版本未前进，无需升级'\n    if bump.breaking:\n        return '主版本变更，要求下游人工确认后升级'\n    return '向后兼容，可自动升级'\n\n\nif __name__ == '__main__':\n    for pair in [('1.4.2', '1.4.3'), ('1.4.2', '1.5.0'), ('1.4.2', '2.0.0'), ('2.0.0', '1.9.9')]:\n        bump = classify(*pair)\n        print(f'{pair[0]} -> {pair[1]}: {bump.level} / {advice(bump)}')",
+          "checks": [
+            "能否把 1.4.2 到 1.4.3 判为补丁级，并给出可自动升级的结论",
+            "能否在版本回退或完全相同时返回未变更，而不是误报成主版本变更",
+            "能否对缺段或含非数字的版本串抛出带原始输入的明确异常",
+            "能否把结论映射成流水线里的标记，供下游升级流程自动消费"
+          ],
+          "hints": [
+            "先写一个解析函数把三段拆成整数，比较时用元组一次比完",
+            "级别判定从大到小短路：先看主版本，再看次版本，剩下的才算补丁",
+            "异常信息里带上原始输入串，排障时才知道是哪个版本写错了"
+          ]
+        }
+      ]
+    },
+    "08-03-03": {
+      "concept": {
+        "oneLine": "把文件系统改动切成可复用的只读层，靠缓存命中顺序决定构建快慢",
+        "points": [
+          "每条产生文件改动的构建指令形成一层，层只读，命中缓存就跳过重建",
+          "缓存按指令文本与它读取的输入内容共同命中，任一层失效会让其后所有层重建",
+          "把变化频率低的依赖安装放在前面，把频繁变动的源码放在后面",
+          "多阶段构建让编译工具链留在构建阶段，运行镜像只带走运行期需要的产物"
+        ],
+        "terms": [
+          { "name": "层缓存", "def": "按指令文本与输入文件摘要命中的复用单元，命中即跳过执行" },
+          { "name": "多阶段构建", "def": "一个构建文件里声明多个阶段，靠后的阶段可从靠前阶段拷贝产物" },
+          { "name": "构建上下文", "def": "发送给构建器的目录内容，未排除的大目录会拖慢每次构建" },
+          { "name": "镜像摘要", "def": "按内容算出的不可变标识，用它引用镜像不会随时间漂移" }
+        ]
+      },
+      "principle": {
+        "body": "构建器逐条执行指令，每条产生一个新的只读层，层里只记录相对上一层的增删。缓存键由指令文本与这条指令读取的输入内容摘要共同决定。命中就复用已有层、不执行指令；一旦某条没命中，它以及它之后的全部层都要重新生成，因为后续层的输入是前面层的结果，前一层变了，后面的输入也就变了。\n\n设计动因是让「改一行代码」不必重装整套依赖。把依赖清单的拷贝与依赖安装放在源码拷贝之前，源码变动只会让最后几层失效，依赖层继续命中。反过来把虚拟环境与源码塞进同一条拷贝指令，任何一处改动都会让依赖层失效，构建时间从秒级回到分钟级。\n\n约束有三个。缓存是内容敏感的：同一句安装指令，只要清单文件内容变了就必然重算，所以锁文件必须稳定，不能每次构建都重写时间戳。构建上下文里混进虚拟环境、版本库目录或字节码缓存，会让上下文摘要频繁变化，未排除的文件也会被拷进镜像。多阶段构建解决的是体积与攻击面而非速度：跨阶段拷贝走产物文件，编译中间件不会进入最终镜像，但阶段本身照样要跑。\n\n可验证结论：连续构建两次，第二次除最后一两层外应全部显示命中；改一行源码再构建，只有源码层及其后重建。用镜像历史逐层查看体积，能直接定位是哪一层把工具链留了下来；用摘要而不是浮动标签引用基础镜像，能让两次构建的结果可比。",
+        "source": null,
+        "pitfalls": [
+          "先把整个项目拷进镜像再装依赖，改一行代码就让依赖层全部重建",
+          "构建上下文没排除虚拟环境与版本库目录，镜像被带大还把缓存打散",
+          "用浮动标签引用基础镜像，某天上游更新后同样的构建文件产出不同结果"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-03-03-o1",
+          "q": "关于镜像分层，下列描述正确的是哪一项？",
+          "options": [
+            "层是只读的，构建期每条产生文件改动的指令形成一层",
+            "层是可写的，运行时的改动会写回原有层并持久保留",
+            "所有指令会合并成一层，层数与构建速度没有关系",
+            "层只在推送镜像仓库时才生成，本地构建不产生层"
+          ],
+          "answer": 0,
+          "explain": "B 混淆了只读层与容器顶部的可写层，运行改动不落回原层；C 忽略了每条指令各出一层的事实；D 把层与推送阶段搞混。A 正确：构建期的层只读且逐条累积。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-03-03-o2",
+          "q": "为什么依赖安装指令通常要放在整体源码拷贝之前？",
+          "options": [
+            "因为构建器要求安装类指令必须排在文件拷贝之前才能执行",
+            "因为先装依赖能减少层数，从而把最终镜像的体积压小",
+            "因为整体拷贝会清空已安装的依赖，顺序反了根本装不上",
+            "因为源码变动只会让其后层失效，依赖层可以继续命中缓存"
+          ],
+          "answer": 3,
+          "explain": "A 编造了构建器约束，顺序完全由作者决定；B 把层数与体积混为一谈，顺序不改变层数；C 与事实相反，拷贝源码不会清掉已装依赖。D 说中了缓存失效往哪个方向传播。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-03-03-o3",
+          "q": "构建上下文里带着几 GB 的虚拟环境目录且没有排除文件，会发生什么？",
+          "options": [
+            "构建器会自动跳过该目录，对构建过程没有任何影响",
+            "每次都要传输并计算摘要，缓存频繁失效且镜像可能被塞大",
+            "只会让最终镜像变大，构建速度完全不受影响",
+            "构建会直接失败，因为虚拟环境里的符号链接无法拷贝"
+          ],
+          "answer": 1,
+          "explain": "A 高估了构建器的判断力，未排除的目录会进入上下文；C 只看到体积，忽略了摘要变化导致缓存失效；D 把符号链接问题当成必然失败。B 同时点出传输成本与缓存后果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-03-03-o4",
+          "q": "构建文件里有三条指令依次是拷贝依赖清单、安装依赖、整体拷贝源码。只改了一个业务源码文件后重新构建，哪一步会重新执行？\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .",
+          "options": [
+            "三条全部重新执行，因为上下文整体摘要已经变化",
+            "只有安装依赖那条重新执行，因为源码内容变了",
+            "只有最后一条整体拷贝源码的指令重新执行",
+            "三条都不执行，构建器按文件名判断内容没有变化"
+          ],
+          "answer": 2,
+          "explain": "A 把上下文整体摘要当成了每层的键，实际按各指令输入分别计算；B 方向反了，依赖清单没变就不该重装；D 编造了按文件名判断的机制。C 正确：只有输入变化的层及其后续层重建。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-03-03-o5",
+          "q": "一个需要编译扩展的 Python 服务要出运行镜像，体积与构建速度都要顾及，最合适的做法是？",
+          "options": [
+            "在最终镜像里装编译器并现场编译，省掉整个中间阶段",
+            "用多阶段构建，构建阶段编译装依赖，运行阶段只拷虚拟环境与源码",
+            "只用一个阶段，把所有构建工具留在镜像里方便现场排障",
+            "把源码与虚拟环境打进同一层，用减少层数换取构建简单"
+          ],
+          "answer": 1,
+          "explain": "A 把工具链长期留在运行镜像，体积与攻击面同时变大；C 同样保留了编译器；D 用层数换简单，代价是任何改动都重建依赖。B 把编译期与运行期分开，两头都拿到。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-03-03-s1",
+          "task": "写一个构建文件分层检查器：解析 Dockerfile 的指令序列，报出依赖安装与源码拷贝的顺序问题、浮动的基础镜像标签、以及缺失的排除文件。",
+          "scaffold": "from pathlib import Path\n\n\ndef parse_instructions(text: str) -> list[tuple[str, str]]:\n    # 补全：跳过注释与空行，返回指令与参数组成的列表\n    raise NotImplementedError\n\n\ndef check(dockerfile: Path) -> list[str]:\n    # 补全：按规则收集问题描述\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    for issue in check(Path('Dockerfile')):\n        print(issue)",
+          "solution": "from __future__ import annotations\n\nfrom pathlib import Path\n\n\ndef parse_instructions(text: str) -> list[tuple[str, str]]:\n    instructions: list[tuple[str, str]] = []\n    for raw in text.splitlines():\n        line = raw.strip()\n        if not line or line.startswith('#'):\n            continue\n        parts = line.split(None, 1)\n        if len(parts) == 2:\n            instructions.append((parts[0].upper(), parts[1]))\n    return instructions\n\n\ndef check(dockerfile: Path) -> list[str]:\n    if not dockerfile.is_file():\n        return [f'找不到构建文件: {dockerfile}']\n    instructions = parse_instructions(dockerfile.read_text(encoding='utf-8'))\n    issues: list[str] = []\n\n    install_at = None\n    copy_all_at = None\n    for index, (name, args) in enumerate(instructions):\n        tokens = args.split()\n        if name == 'RUN' and 'pip install' in args and install_at is None:\n            install_at = index\n        if name in {'COPY', 'ADD'} and tokens and tokens[0] in {'.', './'} and copy_all_at is None:\n            copy_all_at = index\n        if name == 'FROM' and ':' not in args and '@' not in args:\n            issues.append(f'第 {index} 条 FROM 使用浮动标签: {args}')\n\n    if install_at is not None and copy_all_at is not None and copy_all_at < install_at:\n        issues.append('整体源码拷贝出现在依赖安装之前，改动源码会让依赖层缓存失效')\n    if copy_all_at is None:\n        issues.append('未发现整体源码拷贝指令，请确认构建文件是否完整')\n    if not dockerfile.with_name('.dockerignore').is_file():\n        issues.append('缺少所在目录下的排除文件，构建上下文可能带入虚拟环境或版本库目录')\n    return issues\n\n\nif __name__ == '__main__':\n    findings = check(Path('Dockerfile'))\n    if not findings:\n        print('未发现问题')\n    for item in findings:\n        print(item)",
+          "checks": [
+            "能否识别把整体源码拷贝放在依赖安装之前的顺序问题",
+            "能否区分拷贝单个清单文件与整体拷贝源码，不把前者误判",
+            "能否对既无标签也无摘要的基础镜像引用报出浮动问题",
+            "能否在构建文件不存在时给出可读提示而不是抛栈"
+          ],
+          "hints": [
+            "先把指令规整成指令名与参数组成的列表，注释与空行直接丢掉",
+            "判断整体拷贝看源参数是不是点，目标参数永远是点，别弄反",
+            "基础镜像引用是否固定，看有没有冒号分隔的标签或摘要符号"
+          ]
+        }
+      ]
+    },
+    "08-03-04": {
+      "concept": {
+        "oneLine": "让新旧版本同时接流量，用指标决定继续放量还是切回旧制品",
+        "points": [
+          "灰度把一小部分流量导向新版本，用真实流量而不是预发环境做验证",
+          "判定需要三类信号：错误率、延迟分位、业务成功率，缺一类就会漏判",
+          "回滚的前提是上一版制品仍然可运行，回滚动作是切流量而不是改代码",
+          "不可逆的数据结构变更会让回滚彻底失效，必须先安排兼容期"
+        ],
+        "terms": [
+          { "name": "金丝雀发布", "def": "把极小比例流量先导到新版本，观察固定窗口后再决定放量或撤回" },
+          { "name": "基线对比", "def": "同期对照新旧两版的同一指标，抵消流量结构变化带来的偏差" },
+          { "name": "最小样本量", "def": "下结论前必须攒够的请求数，样本不足时任何比率都不可信" },
+          { "name": "回滚预案", "def": "事先写定的切回步骤与判定条件，包含数据兼容处理方式" }
+        ]
+      },
+      "principle": {
+        "body": "分流在入口层完成：按比例或按主体标识的哈希把请求分成两批，两批分别打到新旧版本。两版把同一组指标打上版本标签上报，判定器在观察窗口内持续比较。窗口结束且样本量达标，才允许放量或撤回；样本不足就延长窗口，不给出结论。\n\n设计动因是预发环境复现不了生产的流量结构。真实请求的参数分布、缓存命中率、下游超时比例只有生产才有，所以验证只能放在生产做，但必须限制爆炸半径。灰度把一次全量换成多次小步，每一步都能反悔。\n\n判定会在两个地方失效。一是样本量不足就下结论：百分之一流量下五分钟可能只有几十个请求，一次偶发失败就能把错误率推过阈值，触发一轮误回滚，然后容量来回抖动。二是只比错误率不比延迟分位：新版本错误率没涨但慢了一倍，用户侧已经在客户端超时，判定器却认为一切正常。\n\n回滚的硬边界是数据。代码可以切回旧制品，但已经写入的新格式数据切不回去。涉及表结构或字段语义变更时，必须先走扩展期：新旧两版都能读旧格式、都能容忍新字段，等旧版全量下线后再收缩。没有这一步，回滚预案只是纸面动作。\n\n可验证的做法有两条：把灰度期间两版的请求数与错误数分别记录，构造一个样本不足的用例，确认判定器会拒绝下结论；按摘要保留上一版制品，演练一次只切流量就能恢复的回滚，记录耗时。",
+        "source": null,
+        "pitfalls": [
+          "用百分之一流量灰度却只观察五分钟，几十个请求就触发回滚，版本来回抖动",
+          "只监控错误率不监控延迟分位，新版本慢一倍仍被判定为正常并继续放量",
+          "回滚只准备了旧镜像却没考虑新写入的数据格式，切回后旧版读不了新数据"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-03-04-o1",
+          "q": "灰度发布与蓝绿部署的核心区别是什么？",
+          "options": [
+            "灰度只能跑在容器环境里，蓝绿只能跑在虚拟机环境里",
+            "灰度回滚更快，蓝绿回滚必须重新构建一遍镜像",
+            "灰度需要双倍机器，蓝绿反而只需要一半的资源",
+            "灰度按比例逐步放量并持续对比指标，蓝绿是整批切换"
+          ],
+          "answer": 3,
+          "explain": "A 编造了技术前提，两种方式都依赖制品与分流；B 把回滚速度归因错了，两者都靠切流量；C 的资源账说反了，蓝绿通常要两套完整环境。D 点出本质差异：渐变对比与整批切换。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-03-04-o2",
+          "q": "灰度判定为什么必须设置最小样本量门槛？",
+          "options": [
+            "因为监控系统按请求数计费，样本太少在经济上不划算",
+            "因为小样本下比率波动大，偶发失败就能把错误率推过阈值",
+            "因为分流层在请求数不足时会拒绝把流量转发到新版本",
+            "因为只有样本量足够大才能算出可用的平均延迟"
+          ],
+          "answer": 1,
+          "explain": "A 把工程判据换成了成本问题；C 编造了分流层行为；D 说反了，平均延迟小样本也能算，问题在于它不可靠。B 说清统计理由：小样本比率的波动幅度大，阈值判定会失去意义。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-03-04-o3",
+          "q": "灰度期间只对比错误率，新版本的第 99 百分位延迟从 80 毫秒涨到 900 毫秒，通常会发生什么？",
+          "options": [
+            "判定器会把延迟上涨自动折算成错误率，仍然能拦住问题",
+            "延迟上涨必然让请求超时，错误率一定会同步上涨不会被漏掉",
+            "错误率没越阈值，判定器认为正常并继续放量，体验已经劣化",
+            "只要延迟分位上涨，分流层就会自动把流量整批切回旧版本"
+          ],
+          "answer": 2,
+          "explain": "A 编造了指标折算机制；B 过度乐观，客户端超时阈值高于九百毫秒时错误率根本不动；D 把自动回滚说成无条件触发，实际依赖判定规则。C 描述了只盯单一指标的典型漏判。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-03-04-o4",
+          "q": "下面函数在给定参数下的返回值是什么？\ndef verdict(base_req, base_err, can_req, can_err, min_samples=1000):\n    if can_req < min_samples or base_req < min_samples:\n        return 'hold'\n    if can_err / can_req > base_err / base_req * 2:\n        return 'rollback'\n    return 'promote'\n\nprint(verdict(5000, 50, 300, 30))",
+          "options": [
+            "hold",
+            "rollback",
+            "promote",
+            "抛出 ZeroDivisionError"
+          ],
+          "answer": 0,
+          "explain": "B 只看比率十分之一就下结论，忽略了样本门槛先被触发；C 更不可能，比率本身已经超标；D 误判除零风险，两个请求数都非零。A 正确：灰度侧样本量小于门槛，判定器拒绝下结论。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-03-04-o5",
+          "q": "要上线一次涉及订单表字段语义变更的发布，回滚预案最该优先保证什么？",
+          "options": [
+            "把旧镜像留在仓库里，出问题直接重新部署旧镜像",
+            "准备一个功能开关，出问题时用开关关掉新逻辑",
+            "提前通知客服与运营，把用户侧的影响面控制住",
+            "让新旧两版都能读旧格式并容忍新字段，先扩展后收缩"
+          ],
+          "answer": 3,
+          "explain": "A 只解决了代码，数据格式已经变了，旧版读不了；B 的开关管不住已经写入的数据；C 是沟通动作，不改变技术后果。D 保证任意时刻回滚都可用，这正是兼容期的意义。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-03-04-s1",
+          "task": "写一个灰度判定器：读入基线与灰度两侧的请求数和错误数，按最小样本量与相对阈值给出 hold、promote、rollback 三种结论，并在样本不足时明确说明原因。",
+          "scaffold": "from dataclasses import dataclass\n\nMIN_SAMPLES = 1000\nERROR_RATIO_LIMIT = 2.0\n\n\n@dataclass\nclass Window:\n    requests: int\n    errors: int\n\n\ndef verdict(base: Window, canary: Window) -> tuple[str, str]:\n    # 补全：先卡样本门槛，再按相对阈值判定\n    raise NotImplementedError\n\n\nif __name__ == '__main__':\n    print(verdict(Window(5000, 50), Window(300, 30)))",
+          "solution": "from dataclasses import dataclass\n\nMIN_SAMPLES = 1000\nERROR_RATIO_LIMIT = 2.0\n\n\n@dataclass\nclass Window:\n    requests: int\n    errors: int\n\n    @property\n    def error_rate(self) -> float:\n        if self.requests <= 0:\n            return 0.0\n        return self.errors / self.requests\n\n\ndef verdict(base: Window, canary: Window) -> tuple[str, str]:\n    if canary.requests < MIN_SAMPLES or base.requests < MIN_SAMPLES:\n        detail = f'样本不足: 基线 {base.requests} / 灰度 {canary.requests}'\n        return 'hold', detail\n    limit = base.error_rate * ERROR_RATIO_LIMIT\n    if canary.error_rate > limit:\n        detail = f'灰度错误率 {canary.error_rate:.2%} 超过上限 {limit:.2%}'\n        return 'rollback', detail\n    return 'promote', f'灰度错误率 {canary.error_rate:.2%} 在阈值内'\n\n\ndef main() -> None:\n    cases = [\n        (Window(5000, 50), Window(300, 30)),\n        (Window(5000, 50), Window(1200, 60)),\n        (Window(5000, 50), Window(1200, 20)),\n        (Window(0, 0), Window(1200, 20)),\n    ]\n    for base, canary in cases:\n        state, reason = verdict(base, canary)\n        print(f'{state:<8} {reason}')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否在任一侧样本不足时返回 hold 并说明缺多少，而不是给出放量结论",
+            "能否用相对阈值而不是写死百分比，让基线本身的错误率被考虑进去",
+            "能否在请求数为零时不除零崩溃，而是落到样本不足分支",
+            "能否把结论与原因一起输出，便于事后复盘判定依据"
+          ],
+          "hints": [
+            "先把样本门槛判断放在最前面，它是一票否决项",
+            "相对阈值用基线错误率乘倍数，比写死一个百分比更能适应不同接口",
+            "比率计算要防零，请求数为零时直接走样本不足分支"
+          ]
+        }
+      ]
+    },
+    "08-03-05": {
+      "concept": {
+        "oneLine": "配置从外部注入、代码只读不判断环境，同一制品可跑在任意环境",
+        "points": [
+          "配置是随环境变化的值，代码是随版本变化的值，两者变更节奏完全不同",
+          "同一份制品应该在开发、预发、生产都能跑，差别只来自注入的那份配置",
+          "密钥属于配置里最敏感的一档，不写进镜像、不写进仓库、不打进日志",
+          "启动时集中校验必需项并快速失败，比运行到一半才发现缺项更省事"
+        ],
+        "terms": [
+          { "name": "环境变量注入", "def": "由运行环境提供键值，进程启动时读取，制品本身不含环境差异" },
+          { "name": "快速失败", "def": "启动阶段校验配置齐全与类型正确，不合格立即退出而不是带病运行" },
+          { "name": "配置分层", "def": "安全默认值、非敏感配置文件、环境变量、密钥服务按优先级依次覆盖" },
+          { "name": "字符串化陷阱", "def": "环境变量只能给字符串，布尔与数值必须显式解析，否则判断全错" }
+        ]
+      },
+      "principle": {
+        "body": "进程启动时按固定优先级把多层来源合并成一份只读配置：代码里的安全默认值在最底层，非敏感配置文件覆盖它，环境变量再覆盖，密钥从密钥服务取到后覆盖最上层。合并完成后做一次声明校验：必填项缺失、类型转不过去、取值越界，都在这一步直接退出，进程不进入请求处理阶段。\n\n设计动因是代码与配置的变更节奏不同。代码随版本走，配置随部署环境走。把环境判断写进代码，就得到按环境名分支的结构，分支数随环境数相乘，而且只有主环境那条路径没人测过。配置外置之后，同一份制品在任何环境都能跑，预发验证过的就是生产要跑的那个二进制。\n\n第一处失效在类型层。环境变量的值全是字符串，这一步转换不做就会出错：非空字符串转布尔恒为真，填了假值也当开启；端口保留为字符串参与比较，会得到与数值比较不同的结果。第二处失效在默认值：一个看起来能用但其实错误的默认值，会让缺项在启动时静默通过，直到某个分支才炸，而那时已经在处理真实请求。\n\n密钥的边界更硬。镜像层按内容寻址，任何人都能把层解包出来看文件，写在构建文件里的密钥等于公开；日志同理，配置对象被打进异常栈或调试输出，密钥就进了日志系统。\n\n可验证结论：把同一份制品分别用两组环境变量启动，打印解析后的配置，差异应只出现在被覆盖的字段上；删掉一个必填项再启动，进程应在读取配置阶段退出，而不是进入请求处理。",
+        "source": null,
+        "pitfalls": [
+          "用布尔转换读环境变量里的假值字符串，结果仍为真，调试模式被长期打开",
+          "把密钥写进构建文件或镜像层里，镜像被拉走就等于密钥一起公开",
+          "给必填项配一个看似合理的默认值，缺项在启动时静默通过直到某个分支才崩"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-03-05-o1",
+          "q": "把配置从代码里外置，核心目的是解决什么问题？",
+          "options": [
+            "减少代码行数，让主流程看起来更短更清晰",
+            "让同一份制品在不同环境运行，差异只来自注入的配置",
+            "让配置项集中在一个文件里，方便一次性全部改完",
+            "把配置交给运维维护，开发不再负责默认值"
+          ],
+          "answer": 1,
+          "explain": "A 把工程目标当成了可读性收益；C 只解决了位置，跨环境仍然要改文件；D 是职责转移，不改变制品与环境的耦合。B 说清本质：一份制品、多处运行、差别在注入值。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-03-05-o2",
+          "q": "代码里按环境名写分支来做不同处理，最主要的代价是什么？",
+          "options": [
+            "分支数量随环境数相乘，且非主环境的路径缺少真实测试",
+            "环境名写错时会抛 KeyError，导致进程启动直接失败",
+            "分支判断增加了启动耗时，让冷启动时间明显变长",
+            "环境名无法从环境变量读取，只能硬编码在源码里"
+          ],
+          "answer": 0,
+          "explain": "B 把配置缺失与分支代价混为一谈；C 高估了几次字符串比较的开销；D 与事实相反，环境名正是从环境变量读来的。A 点出真实成本：组合爆炸加未测路径。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-03-05-o3",
+          "q": "用内置布尔转换去读环境变量里的假值字符串，得到的结果是什么？",
+          "options": [
+            "得到假，因为转换会识别常见的假值写法",
+            "得到空值，因为转换无法解析该字符串内容",
+            "抛出数值错误，因为该字符串不是合法布尔值",
+            "得到真，因为非空字符串在布尔上下文里恒为真"
+          ],
+          "answer": 3,
+          "explain": "A 高估了内置布尔转换的判断力，它只按空与非空区分；B 与 C 都以为转换会校验内容，实际不会。D 是真实行为：任何非空字符串都判真，必须先做显式解析。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-03-05-o4",
+          "q": "下面代码打印出什么？\nimport os\nos.environ['PORT'] = '8080'\nos.environ['DEBUG'] = 'false'\nport = os.environ.get('PORT', 8000)\ndebug = bool(os.environ.get('DEBUG'))\nprint(type(port).__name__, debug)",
+          "options": [
+            "int True",
+            "str False",
+            "str True",
+            "int False"
+          ],
+          "answer": 2,
+          "explain": "A 以为取值会自动转成整数，环境变量取出来永远是字符串；B 以为布尔转换能识别假值写法；D 两处都判断错了。C 正确：取到的类型是字符串，非空字符串转布尔为真。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-03-05-o5",
+          "q": "服务要部署到三个环境且密钥不能进入制品，配置方案应该怎么定？",
+          "options": [
+            "每个环境打一个专属镜像，把该环境的配置直接烤进镜像",
+            "一份制品，非敏感配置进配置文件，密钥从环境变量或密钥服务注入",
+            "把所有配置都放环境变量，包括上百项几乎不变的静态参数",
+            "把密钥写进配置文件并加密，解密口令放在同一个仓库里"
+          ],
+          "answer": 1,
+          "explain": "A 让制品与环境绑定，回滚时还要连带回滚配置；C 把上百项静态参数塞进环境变量，可读性与审计都变差；D 把口令与密文放在一起，加密形同虚设。B 按敏感度分层，制品保持环境无关。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-03-05-s1",
+          "task": "写一个带声明的配置加载器：声明字段的类型与是否必填，按前缀从环境变量覆盖默认值，缺项或类型不符时抛出自定义异常，并允许测试时传入替代的映射来源。",
+          "scaffold": "import os\nfrom dataclasses import dataclass\n\n\nclass ConfigError(Exception):\n    pass\n\n\n@dataclass(frozen=True)\nclass Field:\n    name: str\n    kind: type\n    default: object = None\n    required: bool = False\n\n\ndef load(fields, prefix='APP_', environ=None):\n    # 补全：合并默认值与注入值，做类型转换与必填校验\n    raise NotImplementedError",
+          "solution": "import os\nfrom dataclasses import dataclass\n\n\nclass ConfigError(Exception):\n    pass\n\n\n@dataclass(frozen=True)\nclass Field:\n    name: str\n    kind: type\n    default: object = None\n    required: bool = False\n\n\ndef parse_bool(raw: str) -> bool:\n    lowered = raw.strip().lower()\n    if lowered in {'1', 'true', 'yes', 'on'}:\n        return True\n    if lowered in {'0', 'false', 'no', 'off', ''}:\n        return False\n    raise ConfigError(f'无法解析为布尔值: {raw!r}')\n\n\ndef convert(raw: str, kind: type) -> object:\n    if kind is bool:\n        return parse_bool(raw)\n    if kind is int:\n        try:\n            return int(raw)\n        except ValueError as exc:\n            raise ConfigError(f'无法解析为整数: {raw!r}') from exc\n    return raw\n\n\ndef load(fields, prefix='APP_', environ=None):\n    source = os.environ if environ is None else environ\n    resolved = {}\n    for field in fields:\n        key = prefix + field.name.upper()\n        if key in source:\n            resolved[field.name] = convert(source[key], field.kind)\n        elif field.required and field.default is None:\n            raise ConfigError(f'缺少必填配置项: {key}')\n        else:\n            resolved[field.name] = field.default\n    return resolved\n\n\nif __name__ == '__main__':\n    schema = [\n        Field('host', str, default='127.0.0.1'),\n        Field('port', int, required=True),\n        Field('debug', bool, default=False),\n    ]\n    print(load(schema, environ={'APP_PORT': '8080', 'APP_DEBUG': 'false'}))\n    try:\n        load(schema, environ={})\n    except ConfigError as err:\n        print(f'启动失败: {err}')",
+          "checks": [
+            "能否在必填项缺失时抛出自定义异常并指出具体的环境变量键名",
+            "能否把假值字符串解析成假，而不是非空即真",
+            "能否让同一份声明通过传入不同映射复用，便于测试注入",
+            "能否保证合并结果里不残留未声明的字段"
+          ],
+          "hints": [
+            "先定义字段描述对象，把类型与必填性写进声明，加载器只负责合并",
+            "布尔解析要白名单化，明确列出真值与假值，其余一律报错",
+            "把来源做成参数，测试时不改全局状态也能构造各种组合"
+          ]
+        }
+      ]
+    },
+    "08-03-06": {
+      "concept": {
+        "oneLine": "用阶梯加压找到吞吐不再上升的拐点，再按拐点的比例留出余量",
+        "points": [
+          "压测要找的是吞吐拐点，不是把并发一路开大到错误率爆掉",
+          "容量按拐点打折来定，而不是按当前平均负载乘一个经验系数",
+          "平均延迟会掩盖长尾，必须看第 95 与第 99 百分位才有判断价值",
+          "压测客户端自身、预热缺失、数据量不一致，都会让结论偏离生产"
+        ],
+        "terms": [
+          { "name": "吞吐拐点", "def": "再增加并发吞吐不再上升、延迟开始陡增的那个工作点" },
+          { "name": "分位延迟", "def": "把延迟样本排序后取第 99 百分位，代表最慢那批请求的体验" },
+          { "name": "利特尔法则", "def": "并发数等于到达率乘以平均停留时间，用来在这三者之间互相推算" },
+          { "name": "余量系数", "def": "实际承载能力与规划负载的比值，用来吸收突发流量与故障转移" }
+        ]
+      },
+      "principle": {
+        "body": "压测有两种发力方式：固定并发数让请求自己排队，或固定每秒请求数并放开并发。前者加压时并发恒定、吞吐随响应时间浮动；后者能稳定复现目标负载，但客户端要能精确控制发出速率。两种方式都要阶梯递进：每一档稳定运行一个窗口，记录吞吐、错误率与延迟分位，直到吞吐不再上升。\n\n设计动因是系统容量不是线性函数。利用率往上走时排队长度按非线性增长，接近饱和时延迟急剧放大，所以拐点之前与之后是两套完全不同的行为。只看平均负载会得出「还有余量」的错误结论，因为平均值把突发与长尾都抹平了。\n\n容易被忽略的是压测客户端本身。发起压测那台机器的连接数、文件描述符、CPU 会先到极限，于是测出来的是客户端容量而不是服务容量。第二是预热：连接池、缓存、字节码缓存都没热的时候，前几十秒的数据会把分位拉高，窗口太短就全被污染。第三是数据量与分布：用很小的一张表测出来的查询延迟，换成生产量级完全不成立，因为索引命中率与缓存行为都变了。\n\n可验证结论：把同一批延迟样本分别算平均值与第 99 百分位，平均值下降不代表长尾改善；用利特尔法则反推，给定目标每秒请求数与实测平均停留时间算出所需并发，再与压测拐点对照，两者差距就是真实余量。容量规划要按拐点的比例定，而不是按平均负载放大。",
+        "source": null,
+        "pitfalls": [
+          "只看平均延迟就下容量结论，均值被大量快请求拉低，长尾早已超出超时阈值",
+          "压测客户端与目标同机运行，先撞到的是客户端自己的连接与描述符上限",
+          "用远小于生产的数据量压测，索引与缓存全部命中，测出的延迟在生产无法复现"
+        ]
+      },
+      "objective": [
+        {
+          "id": "08-03-06-o1",
+          "q": "吞吐拐点在容量规划里指的是哪个工作点？",
+          "options": [
+            "错误率首次超过百分之一时对应的并发数",
+            "平均延迟达到服务超时阈值时对应的并发数",
+            "继续加压吞吐不再上升、延迟开始陡增的那个点",
+            "机器处理器使用率达到百分之百时对应的并发数"
+          ],
+          "answer": 2,
+          "explain": "A 是崩溃点而非拐点，通常已经越过拐点很久；B 同样滞后，延迟分位早就恶化；D 把资源打满当成容量边界，实际拐点更早出现。C 描述了吞吐曲线的转折，是留余量的基准。",
+          "tag": "concept"
+        },
+        {
+          "id": "08-03-06-o2",
+          "q": "为什么容量要按拐点打折，而不是按平均负载乘一个系数？",
+          "options": [
+            "因为平均值在压测里算不出来，只能用拐点代替",
+            "因为拐点之后吞吐还能继续线性增长，需要留出增长空间",
+            "因为按平均负载算会得到偏保守的数字，白白浪费机器",
+            "因为接近饱和时延迟非线性放大，留出余量才能吸收突发"
+          ],
+          "answer": 3,
+          "explain": "A 说反了，平均值当然能算，问题在于它掩盖长尾；B 与事实相反，拐点之后吞吐不再线性增长；C 把方向搞反了，按平均负载算通常偏乐观。D 点出非线性才是留余量的原因。",
+          "tag": "principle"
+        },
+        {
+          "id": "08-03-06-o3",
+          "q": "压测报告只给出平均延迟一个数字，据此判断容量，最大的风险是什么？",
+          "options": [
+            "均值被大量快请求稀释，最慢那批请求可能已远超超时阈值",
+            "平均值计算需要完整样本，只给一个数说明样本被丢弃",
+            "平均延迟无法与吞吐对照，所以根本不能用来算容量",
+            "均值只能反映网络耗时，不包含服务端自身的处理时间"
+          ],
+          "answer": 0,
+          "explain": "B 把统计量与采样混为一谈，均值本身不需要逐条列出；C 过于绝对，均值仍可与吞吐并列参考；D 编造了均值的构成范围。A 才是真实风险：长尾被均值掩盖。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "08-03-06-o4",
+          "q": "下面函数输出什么？\ndef stats(samples):\n    ordered = sorted(samples)\n    n = len(ordered)\n    p99 = ordered[min(n - 1, int(n * 0.99))]\n    return round(sum(ordered) / n, 1), p99\n\nprint(stats([10] * 95 + [1000] * 5))",
+          "options": [
+            "(10.0, 10)",
+            "(59.5, 1000)",
+            "(59.5, 10)",
+            "(1000.0, 1000)"
+          ],
+          "answer": 1,
+          "explain": "A 只看出现次数最多的取值，忽略了五个慢请求把均值抬高；C 把分位下标算错了，第一百个样本已经落在慢样本里；D 把均值当成了最大值。B 正确：均值五十九点五，分位取到一千。",
+          "tag": "practice"
+        },
+        {
+          "id": "08-03-06-o5",
+          "q": "要给一个查询服务定容量，生产表有一千万行，压测环境只有一万行，最合适的做法是？",
+          "options": [
+            "直接在压测环境跑，把结果按行数比例线性放大到生产",
+            "跳过压测，先上线再按真实监控数据逐步扩容",
+            "把生产量级的数据脱敏后导入压测环境，再阶梯加压找拐点",
+            "只压测写接口，读接口的延迟用压测环境的数字代替"
+          ],
+          "answer": 2,
+          "explain": "A 假设了线性关系，索引命中率与缓存行为都随数据量变化；B 拿生产当试验场，风险不可控；D 把读写混为一谈，读路径才最依赖数据量与索引结构。C 保证数据分布接近生产，结论才可用。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "08-03-06-s1",
+          "task": "写一个压测结果分析器：对延迟样本算出均值与第 50、95、99 百分位，按服务目标判定是否达标，并用利特尔法则估算目标吞吐所需的并发数。",
+          "scaffold": "from dataclasses import dataclass\n\nSLO_P99_MS = 300.0\n\n\n@dataclass\nclass Report:\n    count: int\n    mean: float\n    p50: float\n    p95: float\n    p99: float\n    ok: bool\n\n\ndef analyze(samples):\n    # 补全：排序后取分位，与目标对比得出是否达标\n    raise NotImplementedError\n\n\ndef concurrency_for(target_rps, mean_latency_ms):\n    # 补全：按利特尔法则估算所需并发\n    raise NotImplementedError",
+          "solution": "from dataclasses import dataclass\n\nSLO_P99_MS = 300.0\n\n\n@dataclass\nclass Report:\n    count: int\n    mean: float\n    p50: float\n    p95: float\n    p99: float\n    ok: bool\n\n\ndef percentile(ordered, ratio):\n    if not ordered:\n        raise ValueError('样本为空，无法计算分位')\n    index = min(len(ordered) - 1, int(len(ordered) * ratio))\n    return ordered[index]\n\n\ndef analyze(samples):\n    if not samples:\n        raise ValueError('样本为空，无法评估容量')\n    ordered = sorted(samples)\n    mean = sum(ordered) / len(ordered)\n    p99 = percentile(ordered, 0.99)\n    return Report(\n        count=len(ordered),\n        mean=round(mean, 2),\n        p50=percentile(ordered, 0.50),\n        p95=percentile(ordered, 0.95),\n        p99=p99,\n        ok=p99 <= SLO_P99_MS,\n    )\n\n\ndef concurrency_for(target_rps, mean_latency_ms):\n    return max(1, round(target_rps * mean_latency_ms / 1000.0))\n\n\ndef main() -> None:\n    samples = [12.0] * 90 + [40.0] * 8 + [420.0] * 2\n    report = analyze(samples)\n    print(report)\n    needed = concurrency_for(target_rps=200, mean_latency_ms=report.mean)\n    print(f'目标 200 请求每秒至少需要 {needed} 个并发')\n    print('结论:', '达标' if report.ok else '分位超出目标')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否同时给出均值与三个分位，而不是只报一个平均值",
+            "能否在第 99 百分位超出目标时输出明确的未达标结论",
+            "能否在样本为空时抛出清晰异常而不是返回零值",
+            "能否用利特尔法则从目标吞吐与平均延迟推出最小并发"
+          ],
+          "hints": [
+            "先排序，再按下标取分位，注意下标不要越界",
+            "把服务目标做成常量，判定只比较第 99 百分位与它",
+            "利特尔法则的单位要统一，毫秒先换算成秒再相乘"
+          ]
+        }
+      ]
+    }
+  }
+}

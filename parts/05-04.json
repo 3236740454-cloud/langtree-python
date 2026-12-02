@@ -1,0 +1,682 @@
+{
+  "topicId": "05-04",
+  "leaves": {
+    "05-04-01": {
+      "concept": {
+        "oneLine": "TCP 只保证字节有序到达，HTTP 自己用头部与长度字段划出报文边界",
+        "points": [
+          "socket 的 send 与 recv 操作的是字节缓冲区，一次 recv 可能只拿到半个报文，也可能一次拿到两个报文",
+          "HTTP/1.1 用空行分隔头部与主体，主体长度靠 Content-Length 或分块编码逐块声明",
+          "标准库的 http.client 只做一次请求响应，urllib.request 在它之上叠加重定向与处理器链",
+          "套接字默认没有超时，阻塞读写可能永久等待，必须显式调用 settimeout 设上限"
+        ],
+        "terms": [
+          { "name": "字节流", "def": "没有消息边界的双向字节通道，一次读到的长度取决于到达时机与缓冲区" },
+          { "name": "短读", "def": "一次 recv 返回的字节数少于期望值，必须循环累积才能凑齐一个报文" },
+          { "name": "分块编码", "def": "用十六进制块长度逐段声明主体，以长度为零的块表示主体结束" },
+          { "name": "keep-alive", "def": "响应结束后不关闭连接，让它继续承载后续请求的约定" }
+        ]
+      },
+      "principle": {
+        "body": "socket 是内核套接字缓冲区的句柄。send 把用户态字节拷进发送缓冲区就返回，返回值是本次被接受的长度，不保证对端已收到；recv(n) 从接收缓冲区取走最多 n 个字节，返回空 bytes 表示对端已发 FIN。这两条不对称的规则决定了 TCP 之上没有消息边界：发送方连着两次 send 的 100 字节与 200 字节，接收方可能一次 recv 到 300 字节，也可能分三次各取到 50、120、130 字节。边界只能由应用层协议自己定义。\n\nHTTP/1.1 的边界规则分两段。状态行与头部按行组织，以单个空行结束，这一段长度不固定，只能逐字节搜索分隔符；主体长度有两种声明方式，Content-Length 给出精确字节数，Transfer-Encoding: chunked 则每块先写十六进制长度再写数据，最后用长度为 0 的块收尾。两者同时出现时分块编码优先，因为中间代理可能改写长度。两者都没有且连接还要复用时，只能以连接关闭作为结束，这条路径直接堵死复用。\n\n设计动因在分层：TCP 只承诺有序、可靠、不重复，把切分消息的责任留给应用，换来任何协议都能自定义帧格式，代价是每个协议自带解析器，而且解析器必须能处理任意切分点。这解释了为什么解析器必须是增量的：收到 200 字节时头部可能还没结束，收到 4000 字节时可能两个响应连在一起。\n\n失效边界有三处。按 Content-Length 读却拿到分块编码，块长度行会被当成正文混入；对没有主体的响应（HEAD、204、304）仍按长度读取，会吞掉下一个响应；依赖连接关闭判断结束，既无法复用，也无法区分截断与正常结束。\n\n可验证结论：把同一个响应拆成两段先后 send，用 recv(16) 逐段读取并交给增量解析器，结果与一次读完完全一致；把 recv 的缓冲区设得比报文更长，一次调用就能拿到两个响应，说明读操作与报文不是一一对应。",
+        "source": null,
+        "pitfalls": [
+          "把一次 recv 的返回值当成完整响应交给 json 解析，头部与主体分两次到达时主体是空的，报错位置离真正原因很远",
+          "没给套接字设超时，对端半开连接后 recv 一直阻塞，工作线程被逐个占满，表现为整个服务无响应",
+          "对 HEAD 或 304 响应仍按 Content-Length 读取主体，把下一个响应当成主体吞掉，后续解析全部错位"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-04-01-o1",
+          "q": "关于 TCP 套接字与 HTTP 报文的关系，下列说法正确的是？",
+          "options": [
+            "TCP 只保证字节有序到达，报文边界由 HTTP 用头部与长度字段自行划出",
+            "TCP 每调用一次 send 就对应接收端一次 recv，消息边界天然保留",
+            "HTTP 的报文边界由 TCP 序号字段标记，解析时无需读取头部",
+            "套接字以字符串为单位读写，编码转换在传输层完成"
+          ],
+          "answer": 0,
+          "explain": "B 把 TCP 当成保留消息边界的消息队列，实际流式传输会合并或切分多次 send；C 把序号当成协议分隔符，序号只用于排序与重传；D 混淆了文本层与传输层，套接字只搬运字节。A 才对：边界是应用层协议定义的。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-04-01-o2",
+          "q": "客户端读取响应时，为什么必须循环累积字节而不能只调用一次 recv？",
+          "options": [
+            "因为 recv 每次最多返回一个字节，逐字节读取是协议要求",
+            "因为内核只返回当前已到达的数据量，报文可能被拆成多段到达",
+            "因为 recv 会丢弃第一次调用的结果，第二次才返回有效数据",
+            "因为 TCP 会重传，只有最后一次收到的数据才可信"
+          ],
+          "answer": 1,
+          "explain": "A 把 recv 的返回上限说成一个字节，实际可以返回缓冲区里任意多字节；C 编造了丢弃首次结果的规则，每次 recv 都返回新数据；D 误解了重传，重传由 TCP 内部完成且对应用透明。B 才对：返回长度取决于数据到达情况。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-04-01-o3",
+          "q": "客户端只调用一次 recv(65536) 就把返回值当成完整响应交给 json 解析，最可能的结果是什么？",
+          "options": [
+            "一定成功，因为 65536 足够容纳任何单个 HTTP 响应",
+            "一定抛 ConnectionResetError，因为报文没发完就开始读取",
+            "可能只拿到状态行与头部，主体为空，解析时报语法错误",
+            "recv 会自动阻塞到报文结束，所以返回值总是完整的"
+          ],
+          "answer": 2,
+          "explain": "A 把缓冲区大小当成协议边界，响应体大小不受 65536 约束；B 编造了读取过早导致复位的因果，未读完不会触发复位；D 误解了阻塞语义，阻塞只等到有数据可读，不等报文结束。C 才对：头部与主体分两次到达时首次 recv 只能拿到前者。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-04-01-o4",
+          "q": "执行 s = socket.socket()、s.settimeout(0.2)、print(s.gettimeout()) 之后，屏幕上打印出的值是什么？",
+          "options": [
+            "None，因为创建套接字时没有设置超时",
+            "0，整数形式的超时秒数",
+            "'0.2'，字符串形式的超时值",
+            "0.2，浮点秒数"
+          ],
+          "answer": 3,
+          "explain": "A 是刚创建、从未调用 settimeout 时的返回值；B 把返回类型当成 int，实际保留浮点；C 把返回当成字符串，gettimeout 返回的是数值。D 才对：设置 0.2 秒后读回同一个浮点值。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-04-01-o5",
+          "q": "只需向内部服务发一次 GET 并解析返回的 JSON，不涉及重定向与代理，最合适的做法是？",
+          "options": [
+            "用 http.client 建一次连接，显式设置超时，读完响应后关闭",
+            "用 socket 手工拼接请求行与头部，自己实现分块解码",
+            "用 urllib.request.urlopen，直接依赖它的默认超时与重定向策略",
+            "用 subprocess 调用 curl，把标准输出读回再解析"
+          ],
+          "answer": 0,
+          "explain": "B 把协议解析全部揽到自己身上，分块与边界处理极易出错；C 依赖默认超时，标准库的默认等待不等于你的等待预算；D 引入外部进程，错误码与异常语义都变得间接。A 才对：一次请求用 http.client 抽象最少且能精确控制超时。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-04-01-s1",
+          "task": "实现一个增量解析器，把任意切分的字节流还原成完整 HTTP 响应，同时支持 Content-Length 与分块编码，并用 socket 分片发送验证结果一致",
+          "scaffold": "import socket\n\n\nclass ResponseSplitter:\n    def __init__(self):\n        self._buf = bytearray()\n\n    def feed(self, data):\n        # 追加进缓冲区，尽可能多地返回已经完整的 (head, body)\n        raise NotImplementedError\n\n    def _take_one(self):\n        # 找一个完整响应；不够就返回 None，且不得丢弃已缓冲的字节\n        raise NotImplementedError\n\n\ndef main():\n    raw = b'HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nhello'\n    splitter = ResponseSplitter()\n    print(splitter.feed(raw))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "solution": "'''把 TCP 字节流切成完整 HTTP 响应，支持 Content-Length 与 chunked 两种边界。'''\n\nimport socket\n\n\nclass ResponseSplitter:\n    '''增量喂入字节，吐出已经完整的 (head, body)。'''\n\n    def __init__(self):\n        self._buf = bytearray()\n\n    def feed(self, data):\n        self._buf.extend(data)\n        frames = []\n        while True:\n            frame = self._take_one()\n            if frame is None:\n                return frames\n            frames.append(frame)\n\n    def _take_one(self):\n        head_end = self._buf.find(b'\\r\\n\\r\\n')\n        if head_end < 0:\n            return None\n        head = bytes(self._buf[:head_end])\n        body_start = head_end + 4\n        headers = {}\n        for line in head.split(b'\\r\\n')[1:]:\n            name, _, value = line.partition(b':')\n            headers[name.strip().lower()] = value.strip()\n        encoding = headers.get(b'transfer-encoding', b'').lower()\n        if encoding.endswith(b'chunked'):\n            body, consumed = self._read_chunked(body_start)\n            if body is None:\n                return None\n        else:\n            consumed = body_start + int(headers.get(b'content-length', b'0'))\n            if len(self._buf) < consumed:\n                return None\n            body = bytes(self._buf[body_start:consumed])\n        del self._buf[:consumed]\n        return head, body\n\n    def _read_chunked(self, pos):\n        parts = []\n        while True:\n            line_end = self._buf.find(b'\\r\\n', pos)\n            if line_end < 0:\n                return None, pos\n            size = int(bytes(self._buf[pos:line_end]).split(b';')[0] or b'0', 16)\n            pos = line_end + 2\n            if size == 0:\n                if self._buf[pos:pos + 2] != b'\\r\\n':\n                    return None, pos\n                return b''.join(parts), pos + 2\n            if len(self._buf) < pos + size + 2:\n                return None, pos\n            parts.append(bytes(self._buf[pos:pos + size]))\n            pos += size + 2\n\n\nRESPONSES = (\n    b'HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nhello'\n    b'HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n'\n    b'3\\r\\nabc\\r\\n2\\r\\nde\\r\\n0\\r\\n\\r\\n'\n)\n\n\ndef split_by_size(raw, size):\n    splitter = ResponseSplitter()\n    frames = []\n    for start in range(0, len(raw), size):\n        frames.extend(splitter.feed(raw[start:start + size]))\n    return frames\n\n\ndef main():\n    whole = split_by_size(RESPONSES, len(RESPONSES))\n    print('完整读取:', [body for _, body in whole])\n    for size in (1, 2, 3, 5, 7, 11):\n        assert split_by_size(RESPONSES, size) == whole, size\n\n    left, right = socket.socketpair()\n    left.settimeout(2.0)\n    right.sendall(RESPONSES[:14])\n    right.sendall(RESPONSES[14:])\n    right.close()\n    splitter = ResponseSplitter()\n    over_wire = []\n    while True:\n        chunk = left.recv(16)\n        if not chunk:\n            break\n        over_wire.extend(splitter.feed(chunk))\n    left.close()\n    print('套接字分片读取:', [body for _, body in over_wire])\n    assert over_wire == whole\n    print('OK')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否在字节被切成 1 字节一片时解析出与一次性喂入完全相同的结果",
+            "能否正确处理分块编码，包括长度为 0 的结束块",
+            "能否在数据不足时保留已缓冲字节并返回空列表，而不是抛异常",
+            "能否用 socket 分片发送证明解析结果与整段发送一致"
+          ],
+          "hints": [
+            "先找连续两个换行定出头部结束位置，再按头部字段决定主体要读多少字节",
+            "分块编码要循环：读一行十六进制长度，再按长度取数据，直到长度为零",
+            "缓冲区用 bytearray，只有确认整段报文完整后才删除已消费的前缀"
+          ]
+        }
+      ]
+    },
+    "05-04-02": {
+      "concept": {
+        "oneLine": "超时把无界等待切成有界失败，退避决定失败之后隔多久再试一次",
+        "points": [
+          "连接超时管握手阶段，读超时管连接建立后两次收到数据之间的最长空闲",
+          "只有幂等请求才适合自动重试，写请求重发可能在下游留下多份副作用",
+          "指数退避把重试间隔逐次拉长，随机抖动把同时失败的一批客户端打散",
+          "重试要同时设次数上限与总时长预算，少一个都会让最坏耗时失控"
+        ],
+        "terms": [
+          { "name": "连接超时", "def": "从发起连接到三次握手完成所允许的最长等待时间" },
+          { "name": "读超时", "def": "连接建立后，两次收到数据之间允许的最长空闲时间" },
+          { "name": "指数退避", "def": "第 n 次重试等待 base 乘以 factor 的 n 次方秒，让间隔随失败次数增长" },
+          { "name": "抖动", "def": "在退避窗口内取随机值，把同时重试的客户端摊开到不同时刻" }
+        ]
+      },
+      "principle": {
+        "body": "超时不是协议字段，而是本地等待策略。阻塞套接字上的 connect 会把线程挂起，直到收到握手确认或内核判定失败；内核默认的重传策略会把这段等待拉到几十秒，调用方完全没有感知。settimeout 让这些阻塞调用改走带截止时间的等待，超时后抛出 socket.timeout，而它在现代 CPython 里就是 TimeoutError，属于 OSError 分支，所以捕获 OSError 也能接住它。连接超时与读超时对应两个不同阶段的等待，前者发生在握手，后者发生在连接建立之后；把两者合成一个值，会在握手慢时提前吃掉读阶段的时间预算。\n\n重试的动因是暂时性故障：链路抖动、后端滚动重启、连接被中间设备回收，这些失败在几百毫秒后往往自愈。代价是重试把一次调用放大成多次请求，放大倍数等于尝试次数。若下游已经过载，立刻重试等于往拥塞的队列里继续塞任务，形成正反馈，这就是重试风暴：一次局部超时被放大成整片超时。\n\n指数退避把等待序列写成 base、base 乘 factor、base 乘 factor 的平方，上限由 cap 截断，作用是让重试总量随时间衰减。只有退避还不够：所有客户端在同一时刻失败，就会在同一时刻按同一节奏重试，尖峰被完整保留。抖动在窗口内取随机值，把这一批请求摊平，full jitter 是直接取零到窗口之间的均匀随机数。\n\n失效边界有四处。第一，非幂等操作重试不安全，超时只说明没等到响应，服务端可能已经执行成功。第二，次数上限与总预算缺一不可，四次尝试乘三秒超时就已经十二秒。第三，多层重试会相乘，客户端与服务端各自重试三次等于九次。第四，退避只压制重试频率，不修复根因。\n\n可验证结论：给一个固定前两次失败、第三次成功的函数套上重试，记录每次尝试的时刻，间隔应落在逐次放大的窗口内且总和不超过预算；把预算调到小于下一轮窗口，函数应在抛出新异常前就中止，而不是把尝试次数跑满。",
+        "source": null,
+        "pitfalls": [
+          "只设一个总超时，握手把时间吃光，读阶段一开始就已经超时，表现为莫名其妙的连接中断",
+          "对下单这类非幂等写请求自动重试，超时后原请求其实已落库，最终产生重复订单",
+          "重试次数固定、间隔为零，下游刚恢复就被瞬间打满，故障时间被自己拉长",
+          "只在客户端设了次数上限却没算总时长，最坏耗时等于次数乘单次超时，越过上游的调用约束"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-04-02-o1",
+          "q": "关于连接超时与读超时的区别，下列说法正确的是？",
+          "options": [
+            "两者是同一次等待的两个名字，设置其中一个就能覆盖另一阶段",
+            "连接超时覆盖握手阶段，读超时覆盖连接建立后等待数据的阶段",
+            "连接超时只对 UDP 生效，读超时只对 TCP 生效",
+            "读超时由服务端设置，连接超时由客户端设置"
+          ],
+          "answer": 1,
+          "explain": "A 把两个阶段合并，握手慢与数据慢是完全不同的故障；C 把协议族与阶段错配，两个超时都与传输层协议无关；D 混淆了设置主体，两侧都可以各自设置本地等待上限。B 才对：一个管握手，一个管传输空闲。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-04-02-o2",
+          "q": "在退避间隔上叠加随机抖动，主要解决什么问题？",
+          "options": [
+            "缩短单次等待时间，让重试更快完成",
+            "保证重试一定成功，因为随机量覆盖了所有失败模式",
+            "打散大量客户端在同一时刻集中重试形成的尖峰",
+            "把重试变成幂等操作，从而允许重发写请求"
+          ],
+          "answer": 2,
+          "explain": "A 方向相反，抖动是加在窗口内的正值而不是压缩间隔；B 夸大了作用，抖动不改变下游是否恢复；D 混淆了两件事，幂等由业务与幂等键决定。C 才对：同时失败的客户端会被摊到不同时间点。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-04-02-o3",
+          "q": "一个下单接口在超时后自动重试三次，最严重的后果是什么？",
+          "options": [
+            "重试会让请求变成只读，下游拒绝写入",
+            "重试一定失败，因为原请求已被服务端丢弃",
+            "重试会把超时时间累加，导致客户端内存泄漏",
+            "下游可能收到多次写请求，产生重复订单等副作用"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都把超时的语义猜反了，超时不代表服务端没处理，原请求可能已经落库；C 把时间累加说成内存问题，两者没有因果。D 才对：非幂等写操作重发会真实产生多份副作用。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-04-02-o4",
+          "q": "执行 print(issubclass(socket.timeout, OSError)) 之后，屏幕上打印出的值是什么？",
+          "options": [
+            "True",
+            "False",
+            "抛出 TypeError",
+            "随操作系统不同而变化"
+          ],
+          "answer": 0,
+          "explain": "B 认为两者没有继承关系，实际 socket.timeout 就是 TimeoutError，属于 OSError 家族；C 把类对象当成非法参数，issubclass 正好接受两个类；D 高估了平台差异，异常层次由解释器定义。A 才对：捕获 OSError 同样能接住超时。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-04-02-o5",
+          "q": "调用第三方支付接口，单次超时 3 秒，最多尝试 4 次，要求总耗时不超过 10 秒，该怎么组织？",
+          "options": [
+            "固定间隔 1 秒重试 4 次，总耗时由单次超时自然限制",
+            "不设总预算，只要单次超时够短就一定能按时返回",
+            "把 4 次尝试并发发出，取最先返回的结果",
+            "用指数退避加抖动，每次尝试后检查剩余预算，超预算即放弃"
+          ],
+          "answer": 3,
+          "explain": "A 的最坏耗时接近 3 秒乘 4 再加间隔，直接越过 10 秒；B 忽略了最坏情况是叠加而不是单次；C 把重试改成了并发重复下单，副作用翻倍。D 才对：退避压低重试压力，预算检查给出硬上限。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-04-02-s1",
+          "task": "实现带指数退避、随机抖动与总预算的重试函数：只对指定异常重试，次数与总时长双重上限，并用可注入时钟验证退避序列不越过各自窗口",
+          "scaffold": "class BudgetExceeded(Exception):\n    pass\n\n\ndef call_with_retry(fn, *, attempts=4, budget=1.0, base=0.05,\n                    factor=2.0, cap=0.4, retry_on=(TimeoutError,),\n                    sleep=None, clock=None, rng=None):\n    # 返回 (第几次成功, 返回值)；次数耗尽时抛出最后一个异常\n    raise NotImplementedError\n\n\ndef main():\n    state = {'left': 2}\n\n    def flaky():\n        if state['left'] > 0:\n            state['left'] -= 1\n            raise TimeoutError('boom')\n        return 'ok'\n\n    print(call_with_retry(flaky, sleep=lambda seconds: None))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "solution": "'''指数退避 + full jitter + 总预算的重试封装。'''\n\nimport random\n\n\nclass BudgetExceeded(Exception):\n    '''剩余预算不足以再等一轮退避。'''\n\n\nclass Clock:\n    '''可注入的时钟，让退避间隔与预算计算可复现。'''\n\n    def __init__(self):\n        self.now = 0.0\n\n    def __call__(self):\n        return self.now\n\n    def sleep(self, seconds):\n        self.now += seconds\n\n\ndef call_with_retry(fn, *, attempts=4, budget=1.0, base=0.05, factor=2.0,\n                    cap=0.4, retry_on=(TimeoutError,),\n                    sleep=None, clock=None, rng=None):\n    clock = clock or Clock()\n    sleep = sleep or clock.sleep\n    rng = rng if rng is not None else random.Random(20250401)\n    started = clock()\n    last_error = None\n    for attempt in range(1, attempts + 1):\n        try:\n            return attempt, fn()\n        except retry_on as exc:\n            last_error = exc\n        if attempt == attempts:\n            break\n        window = min(cap, base * factor ** (attempt - 1))\n        delay = rng.uniform(0.0, window)\n        remaining = budget - (clock() - started)\n        if remaining <= delay:\n            raise BudgetExceeded(\n                f'第 {attempt} 次失败后剩余预算 {remaining:.3f}s，'\n                f'不足一轮退避 {delay:.3f}s'\n            ) from last_error\n        sleep(delay)\n    raise last_error\n\n\ndef build_flaky(fail_times, message='握手超时'):\n    state = {'left': fail_times}\n\n    def inner():\n        if state['left'] > 0:\n            state['left'] -= 1\n            raise TimeoutError(message)\n        return 'ok'\n\n    return inner\n\n\ndef main():\n    clock = Clock()\n    attempts, value = call_with_retry(\n        build_flaky(2), attempts=4, budget=1.0, base=0.02,\n        clock=clock, rng=random.Random(7),\n    )\n    print(f'第 {attempts} 次调用成功，返回值 {value}，累计等待 {clock.now:.4f}s')\n    assert attempts == 3\n\n    def always_timeout():\n        raise TimeoutError('读超时')\n\n    tight = Clock()\n    try:\n        call_with_retry(always_timeout, attempts=6, budget=0.05, base=0.03,\n                        clock=tight, rng=random.Random(7))\n    except BudgetExceeded as exc:\n        print('预算截断:', exc)\n        assert tight.now <= 0.05\n    else:\n        raise AssertionError('预算耗尽时必须中止，不能把尝试次数跑满')\n\n    gaps = []\n    slow = Clock()\n\n    def record(seconds):\n        gaps.append(round(seconds, 4))\n        slow.now += seconds\n\n    try:\n        call_with_retry(build_flaky(99), attempts=4, budget=10.0, base=0.1,\n                        cap=0.5, clock=slow, sleep=record, rng=random.Random(3))\n    except TimeoutError:\n        pass\n    windows = [0.1, 0.2, 0.4]\n    print('退避序列:', gaps, '窗口上限:', windows)\n    assert len(gaps) == 3\n    assert all(g <= w for g, w in zip(gaps, windows))\n    print('OK')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否让前两次超时的函数在第三次成功，并返回尝试序号",
+            "能否在剩余预算小于下一轮退避窗口时立即中止，而不是跑满次数",
+            "能否让每次等待值都落在自己的窗口上限之内",
+            "能否只对 retry_on 里列出的异常重试，其它异常直接向上抛"
+          ],
+          "hints": [
+            "先算窗口：取 cap 与 base 乘 factor 的 n 次方中较小者，再在零到窗口之间取随机数",
+            "用注入的 clock 计算已经花掉的时间，剩余预算不足一轮就抛预算异常",
+            "把 sleep 与 clock 都做成参数，测试时换成假实现才能断言时间序列"
+          ]
+        }
+      ]
+    },
+    "05-04-03": {
+      "concept": {
+        "oneLine": "连接池把一次次昂贵的握手摊成多次请求，池的上限同时就是并发上限",
+        "points": [
+          "新建 HTTPS 连接要付 TCP 握手加 TLS 协商的往返，成本往往超过请求本身的处理时间",
+          "keep-alive 让一条连接顺序承载多个请求，前提是每个响应都能被明确切分",
+          "池把借出与归还配成租约，上限固定时超出容量的请求只能排队等待",
+          "空闲连接可能已被对端或中间设备关闭，借出前需要空闲超时淘汰或探活"
+        ],
+        "terms": [
+          { "name": "连接复用", "def": "在同一条 TCP 连接上依次发送多个请求，省掉重复的握手与协商" },
+          { "name": "连接池", "def": "维护一组空闲连接并按租约借出归还的容器，容量即并发上限" },
+          { "name": "空闲超时", "def": "连接闲置超过阈值就关闭淘汰，避免借出一条已被对端关闭的连接" },
+          { "name": "队头阻塞", "def": "同一连接上后一个请求必须等前一个响应完成才能发出" }
+        ]
+      },
+      "principle": {
+        "body": "建立一条 HTTPS 连接的成本分两段：TCP 三次握手一个往返，TLS 1.2 的握手还需要两个往返，TLS 1.3 可以压到一个，会话复用时更少。如果请求本身的处理只有几十毫秒，建链成本会占到总延迟的一半以上。复用的收益就是把这段固定成本摊到后续请求上，同时减少本地临时端口占用：每个连接占一个端口，短时间大量新建会让端口停留在回收等待状态，端口池被吃干之后新的连接直接失败。\n\n池的实现是空闲列表加一个计数信号量。acquire 先尝试拿信号量，拿到后从空闲列表取出一条连接，取不到就新建；release 把连接连同归还时刻放回列表并释放信号量。上限 maxsize 决定了同时在途的连接数，因此它同时是客户端的并发闸门：请求数超过上限时，多出来的调用阻塞在 acquire 上排队，而不是继续向服务端加压。\n\n代价是状态管理。连接是有生命周期的外部资源，可能在池里闲置时被服务端按 keep-alive 超时关掉，也可能被 NAT 或负载均衡静默回收，本端完全收不到通知。所以池必须配两件事：空闲超时淘汰，超过阈值不再借出而是关闭重建；借出后的失效重试，第一次写入就失败时换一条连接再试一次。少了这两件，池会稳定地把死连接分发给调用方。\n\n失效边界：HTTP/1.1 一条连接同一时刻只有一个在途请求，池上限就是并发上限，请求会排队；HTTP/2 的多路复用打破这条限制，一条连接可以并行多个流，但流数量受服务端设置里的上限约束。另有一条硬约束：借出的连接必须在异常路径上也归还，否则信号量只减不加，池很快耗尽。\n\n可验证结论：用本地服务端统计 accept 次数，池上限设 4、发 20 个请求，accept 次数应接近 4 而不是 20；把空闲超时设得比服务端 keep-alive 短，借出时淘汰的连接数应大于零，而不是把死连接交给调用方。",
+        "source": null,
+        "pitfalls": [
+          "每次请求都新建 Session 或连接，握手成本与端口占用都按请求数翻倍，压测时先崩在端口上",
+          "异常路径没把连接还回池里，信号量只减不加，几次失败之后所有请求永久阻塞在 acquire",
+          "把池上限当成纯性能旋钮无限调大，超过下游承载能力后只是把排队转移到服务端",
+          "空闲连接放太久不淘汰，服务端已经关闭，借出后第一次写入才拿到空响应"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-04-03-o1",
+          "q": "把 HTTP/1.1 客户端的连接池上限从 8 调到 64，最直接的影响是什么？",
+          "options": [
+            "单条连接上可以并行发送 64 个请求",
+            "请求延迟按比例下降为原来的八分之一",
+            "同时在途连接数上限提高，下游压力与端口占用同步上升",
+            "连接复用不再需要 keep-alive 头部协商"
+          ],
+          "answer": 2,
+          "explain": "A 把池并发误当成连接内并发，HTTP/1.1 一条连接同一时刻只有一个在途请求；B 假设延迟只由并发决定，实际还受下游处理能力限制；D 混淆了协商字段与池配置，keep-alive 仍由头部决定。C 才对：上限是并发闸门，调高就把压力推给下游。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-04-03-o2",
+          "q": "为什么 HTTP 客户端要复用连接而不是每个请求新建一条？",
+          "options": [
+            "复用能跳过 TLS 证书校验，减少验证次数",
+            "握手与协商的往返次数远多于请求本身，复用能摊薄这部分固定开销",
+            "复用让请求自动变成幂等，重试因此变得安全",
+            "复用能突破服务端设置的并发连接上限"
+          ],
+          "answer": 1,
+          "explain": "A 把安全校验当成可省的步骤，复用并不跳过验证；C 混淆了连接复用与幂等语义，重发写请求仍可能重复；D 方向相反，复用是在减少连接数而不是绕过限制。B 才对：省掉的是 TCP 与 TLS 的建链成本。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-04-03-o3",
+          "q": "池里的连接已空闲 90 秒，而服务端 keep-alive 只保留 60 秒，此时借出这条连接会怎样？",
+          "options": [
+            "服务端可能已经关闭它，首次读写拿不到数据或直接收到连接复位",
+            "池会自动重建连接，借出方完全察觉不到",
+            "连接仍然有效，keep-alive 时长只影响服务端内存占用",
+            "请求会一直排队，直到服务端重新接受连接为止"
+          ],
+          "answer": 0,
+          "explain": "B 假设池必然探活，没有空闲超时与探活配置时它无从知道对端已关闭；C 把服务端超时当成只影响内存，实际它会让连接被关闭；D 说成排队，实际拿到的是死连接的失败。A 才对：空闲超过对端阈值就会踩到半死连接。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-04-03-o4",
+          "q": "对一个 LifoQueue 实例依次 put('c1')、put('c2')，随后 print(q.get(), q.get()) 输出什么？",
+          "options": [
+            "c1 c2",
+            "(c2, c1)",
+            "抛出 Empty 异常",
+            "c2 c1"
+          ],
+          "answer": 3,
+          "explain": "A 把 LifoQueue 当成先进先出队列，后进先出才是它的语义；B 说成元组形式，print 会把两个参数按空格连接；C 高估了消耗，两次 get 正好取完两个元素。D 才对：栈式池先取最后放入的连接。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-04-03-o5",
+          "q": "一个服务每秒处理 2000 个短请求，全部指向同一台内网服务，客户端该选什么连接策略？",
+          "options": [
+            "每个请求新建连接，用线程数把并发撑起来",
+            "共享连接池并设合理上限与空闲超时，让请求复用少量长连接",
+            "把池上限设成 2000，保证每个请求都独占一条连接",
+            "关闭 keep-alive，避免连接状态带来的不确定性"
+          ],
+          "answer": 1,
+          "explain": "A 让每个请求都付一次握手成本，延迟与端口同时吃紧；C 把上限调到请求速率量级，等于放弃复用并压垮下游；D 与复用目标相反，关闭后无法摊薄建链开销。B 才对：少量长连接配合理上限最省资源。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-04-03-s1",
+          "task": "实现一个有容量上限与空闲超时的连接池，统计新建、复用、淘汰次数，并用多线程任务证明峰值在途数不超过上限",
+          "scaffold": "import threading\n\n\nclass FakeConnection:\n    def __init__(self):\n        self.closed = False\n\n    def close(self):\n        self.closed = True\n\n\nclass ConnectionPool:\n    def __init__(self, maxsize=4, idle_timeout=30.0):\n        self._slots = threading.Semaphore(maxsize)\n        self._idle = []\n        self.created = 0\n        self.reused = 0\n        self.discarded = 0\n\n    def acquire(self, timeout=5.0):\n        # 优先复用未超时的空闲连接，否则新建\n        raise NotImplementedError\n\n    def release(self, conn):\n        # 归还连接并把槽位还回信号量\n        raise NotImplementedError\n\n\ndef main():\n    pool = ConnectionPool()\n    print(pool.acquire())\n\n\nif __name__ == '__main__':\n    main()\n",
+          "solution": "'''有上限、带空闲超时的连接池，用计数验证复用与并发闸门。'''\n\nimport threading\nimport time\nfrom concurrent.futures import ThreadPoolExecutor\n\n\nclass FakeConnection:\n    '''替身连接，只记录编号与状态，避免依赖真实网络。'''\n\n    _counter = 0\n    _lock = threading.Lock()\n\n    def __init__(self):\n        with FakeConnection._lock:\n            FakeConnection._counter += 1\n            self.cid = FakeConnection._counter\n        self.closed = False\n\n    def close(self):\n        self.closed = True\n\n\nclass FakeClock:\n    def __init__(self):\n        self.now = 0.0\n\n    def __call__(self):\n        return self.now\n\n\nclass ConnectionPool:\n    def __init__(self, maxsize=4, idle_timeout=30.0,\n                 factory=FakeConnection, clock=time.monotonic):\n        self._maxsize = maxsize\n        self._idle_timeout = idle_timeout\n        self._factory = factory\n        self._clock = clock\n        self._lock = threading.Lock()\n        self._idle = []\n        self._slots = threading.Semaphore(maxsize)\n        self.created = 0\n        self.reused = 0\n        self.discarded = 0\n        self.in_use = 0\n        self.peak_in_use = 0\n\n    def acquire(self, timeout=5.0):\n        if not self._slots.acquire(timeout=timeout):\n            raise TimeoutError('连接池已耗尽，等待超时')\n        with self._lock:\n            conn = None\n            while self._idle:\n                candidate, returned_at = self._idle.pop()\n                if self._clock() - returned_at <= self._idle_timeout:\n                    conn = candidate\n                    break\n                candidate.close()\n                self.discarded += 1\n            if conn is None:\n                conn = self._factory()\n                self.created += 1\n            else:\n                self.reused += 1\n            self.in_use += 1\n            self.peak_in_use = max(self.peak_in_use, self.in_use)\n        return conn\n\n    def release(self, conn):\n        with self._lock:\n            self.in_use -= 1\n            if conn.closed:\n                self.discarded += 1\n            else:\n                self._idle.append((conn, self._clock()))\n        self._slots.release()\n\n    def close_all(self):\n        with self._lock:\n            for conn, _ in self._idle:\n                conn.close()\n            self._idle.clear()\n\n\ndef main():\n    pool = ConnectionPool(maxsize=4)\n\n    def job(_):\n        conn = pool.acquire()\n        try:\n            time.sleep(0.01)\n            return conn.cid\n        finally:\n            pool.release(conn)\n\n    with ThreadPoolExecutor(max_workers=20) as executor:\n        used = list(executor.map(job, range(20)))\n    print(f'20 个任务复用 {len(set(used))} 条连接，新建 {pool.created} 条，'\n          f'重复借用 {pool.reused} 次，峰值在途 {pool.peak_in_use}')\n    assert pool.created <= 4\n    assert pool.peak_in_use <= 4\n\n    clock = FakeClock()\n    pool2 = ConnectionPool(maxsize=2, idle_timeout=1.0, clock=clock)\n    first = pool2.acquire()\n    pool2.release(first)\n    clock.now += 5.0\n    second = pool2.acquire()\n    print(f'空闲 5 秒后借到新连接: {second.cid != first.cid}，'\n          f'丢弃 {pool2.discarded} 条')\n    assert second is not first and first.closed\n    pool2.release(second)\n    pool2.close_all()\n    pool.close_all()\n    print('OK')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否让 20 个任务只用到不超过上限条数的连接，峰值在途数不超过 maxsize",
+            "能否在空闲时间超过阈值后丢弃旧连接并新建，丢弃计数大于零",
+            "能否保证 release 在异常路径上也被调用，信号量不会泄漏",
+            "能否在池被占满时按超时返回明确错误，而不是无限等待"
+          ],
+          "hints": [
+            "信号量负责并发闸门，空闲列表负责复用，两者职责分开",
+            "取空闲连接时比较归还时刻与当前时间，超过阈值就 close 并计一次淘汰",
+            "借出与归还都要在锁内改计数，否则统计值会在并发下失真"
+          ]
+        }
+      ]
+    },
+    "05-04-04": {
+      "concept": {
+        "oneLine": "struct 用格式串把值映射成定长字节，字节序必须由你在格式串里写死",
+        "points": [
+          "首字符 < > ! = 决定字节序与是否对齐，不写时按本机序，跨机器就不可靠",
+          "类型码决定字段宽度，B H I Q 分别占 1 2 4 8 字节，大小写区分有无符号",
+          "struct 不解码字符串也不处理变长字段，长度前缀要自己写进协议里",
+          "unpack 要求缓冲区长度正好等于算出的总长，从流里解包必须先按长度切"
+        ],
+        "terms": [
+          { "name": "格式串", "def": "由字节序字符与类型码组成的模板，决定字段顺序、宽度与解释方式" },
+          { "name": "网络字节序", "def": "大端序，最高有效字节在前，用感叹号或大于号显式指定" },
+          { "name": "紧凑模式", "def": "以尖括号、大于号、感叹号开头时 struct 不插入对齐填充的打包方式" },
+          { "name": "长度前缀", "def": "在变长数据前写入其字节数，接收方据此切出边界" }
+        ]
+      },
+      "principle": {
+        "body": "pack 的执行顺序是确定的：先按格式串算出总长度，再逐字段把 Python 值写进一块连续缓冲，整型按类型码截取宽度，浮点按 IEEE754 写入，字节串按固定宽度拷贝。类型码决定宽度，B 是一个字节、H 是两个、I 是四个、Q 是八个，小写版本表示有符号。写超范围的值不会被截断，而是在打包阶段抛出 struct.error，这个检查发生在编码侧，比解包出来发现数值错位要早得多。\n\n首字符决定字节序和对齐，这是最容易忽略的一格。@ 是本机序加原生对齐，也是不写首字符时的默认值；= 用本机序但强制标准宽度、不加填充；< 是小端，> 是大端，感叹号是网络序也就是大端。设计动因是二进制协议要求字节布局绝对确定，而 C 结构体的对齐规则依 ABI 而变，同一个声明在不同平台上长度可能不同；紧凑模式去掉填充，让协议头在两端长度一致。代价是紧凑模式不替你处理边界，任何变长字段都要自己加长度前缀。\n\n失效边界集中在三处。第一，格式串漏写字节序，本机自测通过，换到大端或不同架构的机器上多字节字段全部错位。第二，解包要求输入长度恰好等于算出的总长，从流里解包却直接传入剩余缓冲区，多一个字节就整段失败，所以必须先按长度切出定长片段再解包。第三，s 字段是定长字节串，超长会被静默截断而不是报错，变长文本必须自己编码并加前缀。\n\n可验证结论：用小于号打包整数 1 得到 01 00 00 00，用大于号打包同一个 1 得到 00 00 00 01，长度相同内容相反；calcsize 在紧凑模式下对 BIB 算出 6，在原生模式下算出 9，多出的三字节就是对齐填充；用感叹号打包五十亿会直接抛 struct.error，而不是悄悄截断。",
+        "source": null,
+        "pitfalls": [
+          "格式串漏写字节序符号，本机自测一切正常，换到异构机器上字段整体错位，排查时先怀疑数据源",
+          "用四字节无符号类型打包超出范围的数值，pack 直接抛错，而不是自动升级为八字节",
+          "从流里解包前不按算出的总长切出定长片段，缓冲区多几个字节就整段解包失败",
+          "把变长文本塞进固定宽度的 s 字段，超长部分被静默截断，接收方拿到半截字符串"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-04-04-o1",
+          "q": "关于 struct 格式串开头的 < 与 >，下列说法正确的是？",
+          "options": [
+            "两者只影响字段宽度，不影响字节排列顺序",
+            "两者字段宽度相同，只决定多字节字段的字节排列顺序",
+            "两者都会插入内存对齐填充，结果比不加符号时更长",
+            "两者可以省略，struct 会按目标机器的字节序自动选择"
+          ],
+          "answer": 1,
+          "explain": "A 把宽度与顺序对调，宽度由类型码决定；C 把对齐规则安到这两个符号上，它们恰好是不加填充的紧凑模式；D 忽略了默认的本机序在跨机器时不可靠。B 才对：宽度一致，差别只在字节排列顺序。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-04-04-o2",
+          "q": "为什么跨机器传输的二进制协议要在格式串里显式写感叹号或大于号？",
+          "options": [
+            "因为小端机器无法表示大端数值",
+            "因为显式字节序能让 struct 自动处理变长字段",
+            "因为不写字节序时 struct 会拒绝打包多字节字段",
+            "因为不同 CPU 的字节序不同，不写死会让同一串字节被解释成不同数值"
+          ],
+          "answer": 3,
+          "explain": "A 把表示能力与排列顺序混为一谈，任何机器都能算出同一数值的不同排列；B 给 struct 加了它没有的能力，变长字段始终要自己加长度前缀；C 编造了拒绝打包的规则，默认走本机序照常打包。D 才对：字节序是约定，不是能力。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-04-04-o3",
+          "q": "用格式串 <I 打包值 5000000000，会发生什么？",
+          "options": [
+            "自动升级为八字节，打包成功",
+            "截断到低 32 位，打包成功但数值失真",
+            "抛出 struct.error，因为该值超出无符号四字节的表示范围",
+            "打包成功，但解包时会得到负数"
+          ],
+          "answer": 2,
+          "explain": "A 把 struct 当成会自动选宽的编码器，宽度完全由类型码决定；B 与 D 都假设发生静默截断，实际它在打包阶段就检查范围并报错。C 才对：该值超过 2 的 32 次方减一，必须换成八字节类型码。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-04-04-o4",
+          "q": "执行 import struct 后 print(struct.calcsize('<BIB'))，屏幕上打印出什么？",
+          "options": [
+            "输出 6",
+            "输出 9",
+            "输出 12",
+            "输出 4"
+          ],
+          "answer": 0,
+          "explain": "B 是按原生对齐算出的长度，第一个字符之后补了三个字节，属于默认的 @ 模式；C 与 D 都没有对应任何字段组合，三个字段合计一加四加一。A 才对：紧凑模式不补填充，长度就是 6。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-04-04-o5",
+          "q": "给自定义 TCP 协议设计消息头，含版本、类型、负载长度与时间戳，哪种做法最合适？",
+          "options": [
+            "用三个整型的原生模式打包，让两端各按本机字节序处理",
+            "用紧凑大端格式串打包，并按算出的头长与长度前缀切流",
+            "用 json 序列化消息头，省去格式串的维护",
+            "用 pickle 打包消息头，字段增减时不必改代码"
+          ],
+          "answer": 1,
+          "explain": "A 让两端各按本机字节序解释，异构部署时数值全错；C 把定长头换成变长文本，解析器要重新找边界；D 把可执行格式塞进协议头，既不可跨语言也不安全。B 才对：紧凑大端加长度校验是二进制头的通行做法。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-04-04-s1",
+          "task": "定义含 magic、版本、类型、负载长度与时间戳的定长头，实现打包与增量解帧，并验证按 5 字节切片喂入时解出的帧与整段喂入一致",
+          "scaffold": "import struct\n\nMAGIC = b'PYT1'\nHEADER = struct.Struct('!4sBBHI')\n\n\ndef pack_frame(msg_type, timestamp, payload=b''):\n    # 头部加负载，负载长度写进头里\n    raise NotImplementedError\n\n\nclass FrameDecoder:\n    def __init__(self):\n        self._buf = bytearray()\n\n    def feed(self, data):\n        # 凑够一个头就解，负载不够就只返回已经完整的帧\n        raise NotImplementedError\n\n\ndef main():\n    wire = pack_frame(1, 1700000000, b'hello')\n    print(FrameDecoder().feed(wire))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "solution": "'''自定义二进制帧：显式大端格式串、长度前缀、增量解帧。'''\n\nimport struct\n\nMAGIC = b'PYT1'\nHEADER = struct.Struct('!4sBBHI')  # magic, version, type, payload 长度, 时间戳\n\n\ndef pack_frame(msg_type, timestamp, payload=b''):\n    return HEADER.pack(MAGIC, 1, msg_type, len(payload), timestamp) + payload\n\n\nclass FrameDecoder:\n    '''按头长与长度前缀把字节流切成完整帧。'''\n\n    def __init__(self):\n        self._buf = bytearray()\n\n    def feed(self, data):\n        self._buf.extend(data)\n        frames = []\n        while len(self._buf) >= HEADER.size:\n            magic, version, msg_type, length, timestamp = HEADER.unpack_from(\n                self._buf, 0\n            )\n            if magic != MAGIC:\n                raise ValueError(f'magic 不匹配: {magic!r}')\n            total = HEADER.size + length\n            if len(self._buf) < total:\n                break\n            payload = bytes(self._buf[HEADER.size:total])\n            del self._buf[:total]\n            frames.append((version, msg_type, timestamp, payload))\n        return frames\n\n\ndef main():\n    wire = b''.join([\n        pack_frame(1, 1_700_000_000, b'hello'),\n        pack_frame(2, 1_700_000_001, b''),\n        pack_frame(3, 1_700_000_002, b'\\x00\\xff'),\n    ])\n    print('头长', HEADER.size, '总字节', len(wire))\n\n    decoder = FrameDecoder()\n    out = []\n    for start in range(0, len(wire), 5):\n        out.extend(decoder.feed(wire[start:start + 5]))\n    print('解出帧:', out)\n    assert len(out) == 3\n    assert out[0][3] == b'hello' and out[1][3] == b''\n\n    print('小端打包', struct.pack('<I', 1), '大端打包', struct.pack('>I', 1))\n    assert struct.pack('<I', 1) != struct.pack('>I', 1)\n    assert struct.calcsize('<BIB') == 6 and struct.calcsize('@BIB') == 9\n\n    try:\n        struct.pack('!I', 5_000_000_000)\n    except struct.error as exc:\n        print('越界报错:', exc)\n    else:\n        raise AssertionError('超出四字节范围必须报错')\n\n    try:\n        FrameDecoder().feed(b'XXXX' + bytes(8))\n    except ValueError as exc:\n        print('协议头校验:', exc)\n    else:\n        raise AssertionError('magic 不对必须拒绝')\n\n    print('OK')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否在按 5 字节切片喂入时解出与整段喂入完全相同的帧列表",
+            "能否在 magic 不匹配时抛出异常而不是继续解析",
+            "能否在负载长度超出剩余字节时保留缓冲区、不产生半截帧",
+            "能否解释小端与大端打包同一个整数为何长度相同内容相反"
+          ],
+          "hints": [
+            "先用 calcsize 得到头长，再用 unpack_from 从缓冲区起点读头，长度够才继续",
+            "总长度等于头长加负载长度，不够就跳出循环，不要删除缓冲区",
+            "负载用 bytes 切片取出，注意字节串字段是定长拷贝，不负责编码"
+          ]
+        }
+      ]
+    },
+    "05-04-05": {
+      "concept": {
+        "oneLine": "序列化格式在可读、体积与安全三条轴上各有取舍，没有一种三样全占",
+        "points": [
+          "json 只认对象、数组、字符串、数字、布尔与 null，二进制与时间要自己编码",
+          "pickle 存的是重建对象的指令序列，反序列化会按流里的指示导入模块并调用",
+          "msgpack 与 protobuf 更紧凑，代价是协议定义、schema 演进与跨语言一致性",
+          "选型先问数据来源是否可信，再问是否需要人读、跨语言、字段可持续增加"
+        ],
+        "terms": [
+          { "name": "序列化", "def": "把内存中的对象转成可存储或可传输的字节序列的过程" },
+          { "name": "反序列化", "def": "把字节序列还原成对象，必要时会执行构造逻辑" },
+          { "name": "schema 演进", "def": "字段增删改之后新旧版本仍能互相解析的兼容能力" },
+          { "name": "pickle 操作码", "def": "pickle 流里描述如何重建对象的指令，反序列化时被逐条执行" }
+        ]
+      },
+      "principle": {
+        "body": "json 的编码是一次对象树遍历：dict 变对象、list 变数组、字符串变带引号的文本、整数与浮点变数字、三个单例变对应字面量，遇到别的类型就调用 default 钩子，钩子也不认就抛 TypeError。解码走递归下降，键一律变成字符串，数字按字面形态解析成整数或浮点。这套映射刻意只覆盖最小公分母，所以能跨语言，代价是类型信息丢失：bytes 装不下、datetime 装不下、set 装不下，浮点的无穷与 NaN 默认写成 Infinity 与 NaN，严格的解析器读不了。\n\npickle 走的是完全不同的路线。它的字节流是一串操作码，反序列化时被按顺序求值：有的操作码指定要导入的模块与属性名，有的用前面的参数去调用它，有的往对象上补状态。也就是说，pickle 流能表达“导入这个模块、取这个可调用对象、用这些参数调用它”，而执行这些操作就是反序列化的定义本身。这不是实现缺陷，而是设计目标决定的：pickle 要能原样还原任意对象图，包括类实例、共享引用与循环引用，就必须能引用类并调用构造函数。结论很硬：pickle 只能用于自己产生、自己消费的数据。\n\n紧凑二进制格式（msgpack、protobuf 这类）用类型标记或字段编号替代重复的键名，体积能压到 json 的几分之一，代价是需要提前定义结构，且字段编号一旦发布就不能随意改。schema 演进靠“未知字段可跳过”这条规则实现前后兼容。\n\n失效边界：json 遇到不可序列化类型显式报错；pickle 跨 Python 大版本不保证兼容，也读不了别的语言；紧凑格式在没有 schema 时无法自描述。安全边界只有一条且不可绕过：不可信输入只走 json 这类纯数据格式，绝不进 pickle。\n\n可验证结论：用 pickle 打包一份数据，字节流里能看到模块名与可调用对象名，说明它是指令而不是数据；json.dumps 一个含 bytes 的字典直接抛 TypeError；把同一结构分别用两种格式打包，pickle 往往更短，但只有 json 能被别的语言读。",
+        "source": null,
+        "pitfalls": [
+          "把 pickle 用在网络入口或上传文件上，攻击者构造的操作码能在反序列化阶段执行任意调用",
+          "json.dumps 碰到 bytes 或 datetime 报错，就用 str() 兜底，类型信息在往返中彻底丢失",
+          "用 pickle 当跨版本或跨语言的存储格式，升级解释器之后旧数据读不出来",
+          "跨语言时依赖 json 对象的键顺序做业务判断，不同实现的输出顺序并不一致"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-04-05-o1",
+          "q": "关于 pickle 与 json 的本质差别，下列说法正确的是？",
+          "options": [
+            "pickle 是二进制、json 是文本，差别仅此而已",
+            "json 能保存任意 Python 对象，pickle 只能保存基础类型",
+            "pickle 保存的是重建对象的指令，json 保存的是与语言无关的数据表示",
+            "两者都能跨语言使用，区别只在压缩率"
+          ],
+          "answer": 2,
+          "explain": "A 只说对表层，二进制与文本之差解释不了安全性与兼容性；B 把能力对调，json 恰好只认基础类型；D 高估了 pickle 的互通性，它的字节与 Python 实现绑定。C 才对：一个是指令流，一个是数据表示。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-04-05-o2",
+          "q": "为什么说反序列化不可信的 pickle 数据等同于让对方在你的机器上执行代码？",
+          "options": [
+            "因为 pickle 流里的操作码会导入模块并调用可调用对象来重建对象",
+            "因为 pickle 会把整段字节当作 Python 源码交给 exec 执行",
+            "因为 pickle 复用 json 解析器，而解析器存在缓冲区溢出",
+            "因为 pickle 在反序列化时会自动下载缺失的依赖包"
+          ],
+          "answer": 0,
+          "explain": "B 把操作码流当成源码文本，pickle 求值的是操作码而不是 exec 原文；C 把两种格式的解析路径混在一起；D 编造了联网下载行为。A 才对：指定导入目标与调用参数的操作码足以完成任意调用。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-04-05-o3",
+          "q": "把 json.dumps 直接用在含 bytes 字段的字典上，会发生什么？",
+          "options": [
+            "bytes 被自动转成十六进制字符串",
+            "bytes 被自动 base64 编码后写出",
+            "输出空字符串，但不报错",
+            "抛出 TypeError，提示该类型不可 JSON 序列化"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都假设 json 内置了二进制编码策略，实际它没有默认的 bytes 表示；C 说成静默降级，json 对未知类型是显式报错。D 才对：编码方式必须由调用方在 default 钩子里决定。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-04-05-o4",
+          "q": "执行 print(json.dumps({'b': 1, 'a': 2}, sort_keys=True)) 之后，屏幕上打印出什么？",
+          "options": [
+            "{'b': 1, 'a': 2}",
+            "{\"a\": 2, \"b\": 1}",
+            "{\"b\": 1, \"a\": 2}",
+            "报错，键必须保持插入顺序"
+          ],
+          "answer": 1,
+          "explain": "A 是 Python 字面量写法，双引号才是 JSON 的字符串表示；C 忽略了 sort_keys 会把键按字典序重排；D 编造了与插入顺序有关的限制。B 才对：排序之后先 a 后 b。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-04-05-o5",
+          "q": "移动端上报埋点事件，字段会持续增加，需要跨语言解析且带宽敏感，选哪种格式？",
+          "options": [
+            "带 schema 的紧凑二进制格式，用字段编号保证向后兼容",
+            "pickle，因为它能原样保留 Python 对象结构",
+            "repr 出来的字典文本，方便人工排查",
+            "csv，一行一个事件，体积最小"
+          ],
+          "answer": 0,
+          "explain": "B 把服务端语言绑进协议，移动端根本无法解析；C 用 Python 字面量做交换格式，其他语言要另写解析器；D 无法表达嵌套字段，加字段就得改列结构。A 才对：编号化的 schema 让新旧版本能跳过未知字段。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-04-05-s1",
+          "task": "实现带类型标记的 json 编解码：让 bytes 与 datetime 能往返，并在入口拒绝 pickle 流，同时打印两种格式的体积对比",
+          "scaffold": "import json\nfrom datetime import datetime\n\n\ndef encode(events):\n    # 用 default 钩子把 bytes 与 datetime 转成可 json 化的标记对象\n    raise NotImplementedError\n\n\ndef decode(blob):\n    # 只接受 json 文本；pickle 协议流的首字节是 0x80，必须拒绝\n    raise NotImplementedError\n\n\ndef main():\n    events = [{'id': 1, 'raw': b'\\x00\\x01', 'at': datetime(2025, 4, 1)}]\n    payload = encode(events)\n    print(payload, decode(payload))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "solution": "'''json 编解码带类型标记；对比 pickle 体积并拦截 pickle 入口。'''\n\nimport base64\nimport json\nimport pickle\nfrom datetime import datetime, timezone\n\nPICKLE_MAGIC = b'\\x80'\n\n\ndef _default(obj):\n    if isinstance(obj, (bytes, bytearray)):\n        return {'$b64': base64.b64encode(bytes(obj)).decode('ascii')}\n    if isinstance(obj, datetime):\n        return {'$dt': obj.astimezone(timezone.utc).isoformat()}\n    raise TypeError(f'不支持的类型: {type(obj).__name__}')\n\n\ndef _hook(mapping):\n    if set(mapping) == {'$b64'}:\n        return base64.b64decode(mapping['$b64'])\n    if set(mapping) == {'$dt'}:\n        return datetime.fromisoformat(mapping['$dt'])\n    return mapping\n\n\ndef encode(events):\n    return json.dumps(events, default=_default, ensure_ascii=False,\n                      separators=(',', ':')).encode('utf-8')\n\n\ndef decode(blob):\n    data = bytes(blob)\n    if data[:1] == PICKLE_MAGIC:\n        raise ValueError('拒绝 pickle 流：反序列化会执行流中指定的调用')\n    return json.loads(data, object_hook=_hook)\n\n\ndef main():\n    events = [\n        {'id': 1, 'path': '/a', 'raw': b'\\x00\\x01',\n         'at': datetime(2025, 4, 1, tzinfo=timezone.utc)},\n        {'id': 2, 'path': '/b', 'raw': b'\\xff',\n         'at': datetime(2025, 4, 2, tzinfo=timezone.utc)},\n    ]\n    payload = encode(events)\n    print('json 体积', len(payload), '字节，内容', payload.decode('utf-8'))\n    back = decode(payload)\n    assert back == events, back\n    print('类型还原:', back[0]['raw'], back[0]['at'].isoformat())\n\n    pickled = pickle.dumps(events, protocol=pickle.HIGHEST_PROTOCOL)\n    print('pickle 体积', len(pickled), '字节，首字节', pickled[:1])\n    try:\n        decode(pickled)\n    except ValueError as exc:\n        print('入口拦截:', exc)\n    else:\n        raise AssertionError('pickle 流必须被拒绝')\n\n    try:\n        json.dumps({'raw': b'\\x00'})\n    except TypeError as exc:\n        print('原生 json 直接拒绝 bytes:', exc)\n    else:\n        raise AssertionError('bytes 不可直接 json 序列化')\n\n    print('OK')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否让 bytes 与 datetime 经过 encode 再 decode 之后与原始对象相等",
+            "能否在传入 pickle 流时抛出 ValueError，而不是尝试解析",
+            "能否在遇到未知类型时抛出 TypeError，而不是静默写一个占位字符串",
+            "能否打印出两种格式的字节数并说明体积与可读性的取舍"
+          ],
+          "hints": [
+            "default 钩子返回一个小字典当标记，object_hook 里按标记还原成原来的类型",
+            "datetime 用 isoformat 写出、用 fromisoformat 读回，注意带时区才不丢信息",
+            "pickle 的协议 2 及以上以 0x80 开头，入口先看首字节就能挡住最常见的误用"
+          ]
+        }
+      ]
+    },
+    "05-04-06": {
+      "concept": {
+        "oneLine": "边收边处理让峰值内存只跟块大小有关，背压把生产者的速度压回消费能力",
+        "points": [
+          "分块读取把峰值内存压到单块大小，与响应体总量脱钩",
+          "背压是下游给上游的减速信号，靠有界队列与暂停读取一路传回发送方",
+          "TCP 的接收窗口本身就是一层流控，但它只保护内核缓冲区，不保护应用层队列",
+          "流式处理一旦交付了部分结果就不能整体重试，重复副作用要用幂等键兜住"
+        ],
+        "terms": [
+          { "name": "背压", "def": "下游处理不过来时向上游传递的减速信号，避免中间层无限堆积数据" },
+          { "name": "有界队列", "def": "容量固定的缓冲区，写满后写入方必须等待或失败" },
+          { "name": "分块读取", "def": "按固定字节数或协议块边界逐段读取，处理完立即释放" },
+          { "name": "峰值内存", "def": "处理过程中某一时刻所有存活缓冲区加起来的字节数" }
+        ]
+      },
+      "principle": {
+        "body": "分块读取省内存的原因不在读得少，而在同时存活的字节少。整段读取会把响应体一次性搬进一个 bytes 对象，峰值等于响应体大小；分块读取每次只把内核缓冲区的数据搬到一块固定大小的缓冲区，处理完就丢弃，存活字节数等于块大小加上处理过程中的临时对象。峰值因此与响应体总量脱钩，很大的下载也能在几十 MB 的进程里完成。\n\n但只有分块还不够。真正的风险在读取与处理之间的耦合方式：读得快、处理得慢时，数据会被塞进某个中间结构，如果这个结构没有上限，它就是一个随时间线性增长的缓冲区，内存问题只是从 bytes 对象转移到了队列里。\n\n背压就是把中间结构设成有界，并在写满时让读取暂停。暂停会一路传导：不调用 recv，内核接收缓冲区就会被填满，TCP 接收窗口随之收窄并通告给对端，发送方按窗口停止发送，于是应用层的处理速度最终决定了对端的发送速度。这条链路是背压能生效的全部机制。\n\n设计动因在于分工：TCP 的流控只覆盖内核缓冲区，默认几万到几百万字节，它对上层解析器有多慢一无所知；一旦应用把数据搬进自己的无界容器，TCP 的节流能力就被绕过。所以中间层必须自己设界，界的容量决定最多能容忍多少处理滞后。\n\n失效边界有四处。第一，把数据交给无界队列或线程池，等于放弃背压信号。第二，流式响应不可整体重试，已经交付的部分无法回滚，重复执行会产生重复副作用。第三，对端或中间代理不读你的数据时，本地发送缓冲区会一直满，问题只在超时后暴露。第四，异步代码里把阻塞读放进事件循环，背压逻辑还在但整个循环被卡死。\n\n可验证结论：对同一份两兆字节的数据，一次性累积全部块与用容量为二的有界队列处理，用 tracemalloc 测峰值，后者不到前者的三分之一，且队列长度从不超过二；生产者被阻塞的次数大于零，就是背压确实生效的证据。",
+        "source": null,
+        "pitfalls": [
+          "拿到响应直接调用 read 或取整块内容属性，大响应瞬间把进程内存打满",
+          "流式读取外面还套整体重试，失败后重复处理已写入的部分，产生重复数据",
+          "把分块数据丢进无界队列交给消费者，读得比处理快时内存仍然线性增长",
+          "在流式响应上调用需要完整正文的解析方法，中途必然抛解析错误"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-04-06-o1",
+          "q": "流式读取响应时，峰值内存主要由什么决定？",
+          "options": [
+            "响应体的总大小，因为数据最终都要进内存",
+            "连接池的大小，与块大小无关",
+            "操作系统的接收缓冲区上限，应用层无法干预",
+            "单块大小与中间队列容量，与响应体总量没有直接关系"
+          ],
+          "answer": 3,
+          "explain": "A 把总量当成峰值，流式的前提正是总量不进内存；B 把池容量与缓冲混为一谈，池管连接数不管字节数；C 高估了内核缓冲的作用，应用层能决定自己持有多少。D 才对：峰值由同时存活的缓冲区决定。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-04-06-o2",
+          "q": "应用层用有界队列做了背压，它最终靠什么让发送方降速？",
+          "options": [
+            "队列满时直接关闭连接，发送方随即停止",
+            "队列满会让 TCP 校验和出错，发送方只能重传",
+            "队列满时读取方暂停读取，内核接收窗口收窄，发送方随之降速",
+            "队列满会触发操作系统回收内存，与网络发送速度无关"
+          ],
+          "answer": 2,
+          "explain": "A 把背压当成断链，实际是先停顿而不是关闭；B 把流控说成校验失败，校验和与窗口是两套机制；D 把问题推给内存管理，降速来自窗口收缩。C 才对：不读就收不满，窗口自然变小。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-04-06-o3",
+          "q": "对大响应做流式读取并逐块写数据库，中途网络中断后直接整体重试，主要风险是什么？",
+          "options": [
+            "已写入的部分会被重复写入，产生重复数据",
+            "重试会让连接池自动扩容，内存翻倍",
+            "重试会改变响应体的分块边界，导致解析失败",
+            "流式读取不支持重试，代码会直接抛 TypeError"
+          ],
+          "answer": 0,
+          "explain": "B 把池容量与重试混为一谈，池不会因为重试扩容；C 把分块边界当成能被重试改写的东西，边界由服务端决定；D 编造了类型错误，重试是应用层逻辑。A 才对：流式处理没有回滚，重试要靠幂等键或断点续传。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-04-06-o4",
+          "q": "执行 body = b'0123456789' 后打印 [body[i:i+4] for i in range(0, len(body), 4)]，输出什么？",
+          "options": [
+            "两个长度为 5 的片段",
+            "三个 bytes 对象，长度依次为 4、4、2",
+            "抛出 ValueError，因为最后一段不足 4 字节",
+            "三段等长内容，最后一段用空格补齐"
+          ],
+          "answer": 1,
+          "explain": "A 把块数按总长除以块长的一半来算，range 的步长决定的是三段；C 把切片当严格定长读取，越界切片只会变短不会报错；D 虚构了补齐行为，bytes 切片不填充。B 才对：末段按剩余长度 2 截断。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-04-06-o5",
+          "q": "要从对象存储下载一个 2GB 文件并算校验和，不允许落盘，哪种做法最合适？",
+          "options": [
+            "按固定大小分块读取，边读边喂给 hash 对象，读完丢弃该块",
+            "一次性读取全部内容后交给 hash 计算，逻辑最简单",
+            "先写入临时文件再流式读回来计算，规避内存压力",
+            "把响应交给线程池并发分片读取计算"
+          ],
+          "answer": 0,
+          "explain": "B 与需求直接冲突，2GB 全额进内存会失败；C 绕了一圈还引入了落盘，与不落盘的要求相反；D 把流式响应当成可随机访问，无法任意定位。A 才对：hash 支持增量更新，内存只需一块的大小。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-04-06-s1",
+          "task": "实现分块生产加有界队列的管道，用 tracemalloc 对比一次性累积的峰值内存，并统计背压触发次数",
+          "scaffold": "import tracemalloc\nfrom collections import deque\n\nCHUNK = 100_000\nTOTAL = 2_000_000\n\n\ndef stream(total=TOTAL, chunk=CHUNK):\n    # 逐块产出 bytes，每块大小不超过 chunk\n    raise NotImplementedError\n\n\nclass BoundedQueue:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self._items = deque()\n        self.blocked = 0\n\n    def put(self, item):\n        # 满了返回 False 并累加 blocked，否则入队返回 True\n        raise NotImplementedError\n\n    def get(self):\n        return self._items.popleft() if self._items else None\n\n\ndef main():\n    print(len(stream()))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "solution": "'''有界队列加分块读取，用 tracemalloc 验证峰值内存与响应体大小脱钩。'''\n\nimport tracemalloc\nfrom collections import deque\n\nCHUNK = 100_000\nTOTAL = 2_000_000\n\n\ndef stream(total=TOTAL, chunk=CHUNK):\n    sent = 0\n    while sent < total:\n        size = min(chunk, total - sent)\n        yield b'x' * size\n        sent += size\n\n\nclass BoundedQueue:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self._items = deque()\n        self.blocked = 0\n\n    def put(self, item):\n        if len(self._items) >= self.capacity:\n            self.blocked += 1\n            return False\n        self._items.append(item)\n        return True\n\n    def get(self):\n        if not self._items:\n            return None\n        return self._items.popleft()\n\n    def __len__(self):\n        return len(self._items)\n\n\ndef drain(queue, times):\n    got = 0\n    for _ in range(times):\n        item = queue.get()\n        if item is None:\n            break\n        got += len(item)\n    return got\n\n\ndef run_bounded(capacity=2, chunk=CHUNK, total=TOTAL):\n    queue = BoundedQueue(capacity)\n    consumed = 0\n    peak_queued = 0\n    for piece in stream(total, chunk):\n        while not queue.put(piece):\n            consumed += drain(queue, 2)\n        peak_queued = max(peak_queued, len(queue))\n    while len(queue):\n        consumed += drain(queue, 1)\n    return queue, consumed, peak_queued\n\n\ndef measure_bounded(capacity=2, chunk=CHUNK, total=TOTAL):\n    tracemalloc.start()\n    queue, consumed, peak_queued = run_bounded(capacity, chunk, total)\n    peak = tracemalloc.get_traced_memory()[1]\n    tracemalloc.stop()\n    return peak, consumed, queue.blocked, peak_queued\n\n\ndef measure_unbounded(chunk=CHUNK, total=TOTAL):\n    tracemalloc.start()\n    kept = [piece for piece in stream(total, chunk)]\n    peak = tracemalloc.get_traced_memory()[1]\n    tracemalloc.stop()\n    return peak, len(kept)\n\n\ndef main():\n    peak_all, blocks = measure_unbounded()\n    peak_env, consumed, blocked, peak_queued = measure_bounded()\n    print(f'一次性累积峰值 {peak_all / 1024:.0f} KiB，共 {blocks} 块')\n    print(f'有界管道峰值 {peak_env / 1024:.0f} KiB，处理 {consumed} 字节，'\n          f'背压触发 {blocked} 次，队列峰值 {peak_queued} 块')\n    assert consumed == TOTAL\n    assert peak_queued <= 2\n    assert blocked > 0\n    assert peak_env < peak_all // 3\n    print('OK')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否让有界管道的峰值内存不到一次性累积的三分之一",
+            "能否让队列长度始终不超过容量，并统计到大于零的阻塞次数",
+            "能否保证处理字节总数等于生产总量，一块都不丢",
+            "能否说清背压生效的证据是生产者被阻塞而不是消费者变快"
+          ],
+          "hints": [
+            "先测量一次性把所有块放进列表的 tracemalloc 峰值，作为对照基准",
+            "put 失败时先消费几块再重试，消费量要能被统计到",
+            "峰值取 get_traced_memory 返回的第二个值，测量前后各调用一次统计接口"
+          ]
+        }
+      ]
+    }
+  }
+}

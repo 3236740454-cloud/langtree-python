@@ -1,0 +1,761 @@
+{
+  "topicId": "06-04",
+  "leaves": {
+    "06-04-01": {
+      "concept": {
+        "oneLine": "函数体第一条字符串语句，编译期挂到 __doc__ 上，供工具抽取成站点",
+        "points": [
+          "docstring 是表达式语句而不是注释：注释在词法阶段被丢弃，docstring 留在 __doc__ 里可被反射读取。",
+          "结构化风格只有三种主流：Google 的 Args: 段、NumPy 的 Parameters 段、Sphinx 的 :param: 字段，混用会让抽取器只认一半。",
+          "工具分两派：autodoc 导入模块后读运行时 __doc__，mkdocstrings 走 Griffe 静态解析源码，前者会执行模块顶层代码。",
+          "docstring 不参与签名校验，参数改名而文档不改不会报错，只能靠额外校验脚本或审查拦住。",
+          "装饰器不写 functools.wraps，会把 __doc__ 换成包装函数的，help() 与文档站同时失真。"
+        ],
+        "terms": [
+          {
+            "name": "__doc__",
+            "def": "模块、类或函数对象上保存文档文本的属性，没有文档时为 None"
+          },
+          {
+            "name": "PEP 257",
+            "def": "规定 docstring 书写惯例的文档，含首行摘要与空行分隔等约定"
+          },
+          {
+            "name": "autodoc",
+            "def": "Sphinx 扩展，导入目标模块并读取对象文档来生成页面"
+          },
+          {
+            "name": "Griffe",
+            "def": "静态解析 Python 源码、不执行被分析代码的文档收集器"
+          }
+        ]
+      },
+      "principle": {
+        "body": "docstring 的识别发生在编译期。函数体第一条语句若是字符串字面量，编译器把它记为文档常量，函数对象创建时 __doc__ 直接指向它，读取没有运行时开销；若第一条语句是赋值，后面再出现字符串，__doc__ 就是 None，既不报错也不告警。inspect.getdoc 在此之上做清洗：去掉公共缩进与首尾空行，而 __doc__ 保留原文缩进，两者在缩进不齐时给出不同文本。\n\n文档工具要解决“文档从哪来”。autodoc 导入目标模块，能拿到装饰器包装后的真实对象，代价是构建文档等于执行一遍代码，缺依赖或连数据库就失败；mkdocstrings 用 Griffe 直接解析语法树，不导入模块，代价是看不到运行时生成的对象。docstring 本身不参与校验：参数改名而 :param 留着不会报错；解析器按缩进切段，Args 段里多一层缩进，整段会被并进上一条说明。\n\n可验证的判断有三个：比较 f.__doc__ 与 inspect.getdoc(f)，缩进不齐时文本不同；给函数套一个不带 wraps 的装饰器，help(f) 立刻显示包装函数的文档；把 Args 段的参数名与 inspect.signature 的参数名做集合差，能机械找出不同步的参数。",
+        "source": null,
+        "pitfalls": [
+          "只改签名不改 docstring 的参数表，生成站点看不出错，使用者按旧参数名传参会立刻 TypeError。",
+          "装饰器忘写 functools.wraps，__doc__ 变成包装函数的文档，help() 与文档站同时显示错误内容。",
+          "在 docstring 里写“见上文”或省略 Args 段，静态抽取器拿不到参数说明，页面只剩一行摘要。",
+          "把 docstring 放在函数体中间而不是第一条语句，__doc__ 为 None，所有抽取工具都当它不存在。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-04-01-o1",
+          "q": "关于 docstring 与 # 注释的区别，下列说法正确的是？",
+          "options": [
+            "docstring 是函数体第一条字符串语句，会被保存在 __doc__ 上供反射读取",
+            "docstring 只是更长的注释，解释器同样在词法分析阶段把它丢弃",
+            "注释能被 help() 读取，docstring 只在源码里可读",
+            "只有模块级允许写 docstring，函数与类只能写注释"
+          ],
+          "answer": 0,
+          "explain": "B 错在把 docstring 当注释，字符串字面量语句会留在 __doc__ 里；C 正好颠倒，help() 读的正是 docstring；D 与语言事实相反，函数、类和模块都支持。A 点出了“第一条字符串语句”与“反射可读”两个关键。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-04-01-o2",
+          "q": "一个函数体第一条语句是 x = 1，第二行才是字符串字面量，该函数的 __doc__ 是什么？",
+          "options": [
+            "那个字符串，因为解释器会扫描整个函数体寻找文档",
+            "None，因为 docstring 只认函数体的第一条语句",
+            "空字符串，解释器把非首行的文档降级为空串",
+            "抛出 SyntaxError，文档必须写在最前面"
+          ],
+          "answer": 1,
+          "explain": "A 把“扫描整个函数体”当成规则，实际只看第一条语句；C 编造了降级为空串的行为，未命中文档时属性就是 None；D 也不成立，语言层面不会因此报语法错。B 与编译期识别规则一致。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-04-01-o3",
+          "q": "给函数套了一个未使用 functools.wraps 的装饰器后，help(原函数名) 显示的内容会怎样？",
+          "options": [
+            "仍然显示原函数文档，__doc__ 不会被装饰器影响",
+            "显示两份文档拼接的结果，原函数与包装函数各一段",
+            "显示包装函数的文档；包装函数没有文档时显示为空",
+            "直接报 AttributeError，包装函数没有 __doc__"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了名字已被重新绑定到包装函数；B 不存在拼接机制，属性只有一个值；D 错在任何函数对象都有 __doc__，只是可能为 None。C 描述的正是缺少 wraps 时的实际表现。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-04-01-o4",
+          "q": "执行下面这段代码，print 的输出是什么？\ndef add(a, b):\n    \"\"\"返回两数之和。\"\"\"\n    return a + b\n\n\ndef mul(a, b):\n    a * b\n\n\nprint(add.__doc__, mul.__doc__)",
+          "options": [
+            "返回两数之和。 与 0，因为 mul 最后一行是表达式语句",
+            "两个都是 None，因为函数体里没有文档语句",
+            "两个都是 返回两数之和。，同模块函数共享文档",
+            "返回两数之和。 None，因为 add 有文档而 mul 没有"
+          ],
+          "answer": 3,
+          "explain": "A 把表达式语句的值当成 __doc__，函数不会因此获得文档；B 反了，add 的首行字符串就是 docstring；C 编造了同模块共享文档的行为。D 与“首条字符串语句才成为文档、否则为 None”一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-04-01-o5",
+          "q": "一个库的导入会连接数据库，团队要在 CI 里生成 API 文档，最该选哪种方案？",
+          "options": [
+            "用 autodoc 直接导入模块，构建时顺带验证数据库连接可用",
+            "手写一份 markdown 文档随代码提交，不接任何抽取工具",
+            "用 Griffe 这类静态解析器收集 docstring，避免构建期执行模块代码",
+            "只在 README 里贴函数签名，文档量小时不必生成站点"
+          ],
+          "answer": 2,
+          "explain": "A 把文档构建和数据库可用性绑在一起，CI 无库时直接失败；B 与 D 都放弃抽取，签名一改就失真，回到手工同步；C 用静态解析绕开导入副作用，正是这类项目该选的路线。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-04-01-s1",
+          "task": "写一个自检脚本：用 inspect 遍历当前模块的公开函数，解析 Google 风格 docstring 的 Args 段，输出“签名有、文档没写”与“文档写了、签名没有”两类参数问题。",
+          "scaffold": "import inspect\n\n\ndef parse_google_args(doc):\n    '''返回 docstring 中 Args 段声明的参数名列表。'''\n    # 在这里补全：按缩进识别 Args 段，遇到缩进回退就停止\n    return []\n\n\ndef check_module(module):\n    # 在这里遍历公开函数，用 inspect.signature 比对参数名\n    return {}\n\n\nif __name__ == '__main__':\n    print(check_module(__import__(__name__)))\n",
+          "solution": "import inspect\n\n\ndef parse_google_args(doc):\n    '''返回 Google 风格 docstring 中 Args 段声明的参数名。\n\n    Args:\n        doc: 待解析的文档文本，允许为 None。\n    '''\n    if not doc:\n        return []\n    names = []\n    in_args = False\n    base_indent = 0\n    for line in doc.splitlines():\n        stripped = line.strip()\n        if stripped in ('Args:', 'Arguments:', 'Parameters:'):\n            in_args = True\n            base_indent = len(line) - len(line.lstrip())\n            continue\n        if not in_args:\n            continue\n        if not stripped:\n            continue\n        indent = len(line) - len(line.lstrip())\n        if indent <= base_indent:\n            break\n        name = stripped.split(':', 1)[0].strip()\n        if name and ' ' not in name:\n            names.append(name)\n    return names\n\n\ndef check_function(func):\n    '''比对单个函数的签名与文档参数。\n\n    Args:\n        func: 待检查的函数对象。\n    '''\n    params = [p.name for p in inspect.signature(func).parameters.values()\n              if p.name not in ('self', 'cls')]\n    documented = parse_google_args(func.__doc__)\n    return {\n        'missing': [p for p in params if p not in documented],\n        'extra': [p for p in documented if p not in params],\n    }\n\n\ndef check_module(module):\n    '''检查模块内所有公开函数的文档完整性。\n\n    Args:\n        module: 待检查的模块对象。\n    '''\n    report = {}\n    for name, obj in vars(module).items():\n        if name.startswith('_') or not inspect.isfunction(obj):\n            continue\n        if obj.__module__ != module.__name__:\n            continue\n        problem = check_function(obj)\n        if problem['missing'] or problem['extra']:\n            report[name] = problem\n    return report\n\n\ndef render(text, width=10):\n    '''把文本补齐到固定宽度。\n\n    Args:\n        text: 待补齐的文本。\n        width: 目标宽度，按字符数计算。\n\n    Returns:\n        补足空格后的新字符串。\n    '''\n    return text.ljust(width)\n\n\ndef broken(text, width):\n    '''故意漏写一个参数的示例。\n\n    Args:\n        text: 待处理的文本。\n    '''\n    return text[:width]\n\n\nif __name__ == '__main__':\n    print(check_module(__import__(__name__)))\n",
+          "checks": [
+            "能否在遇到 Args: 之外的段名（如 Returns:）时停止收集",
+            "能否正确报告“签名有、文档无”的参数",
+            "能否正确报告“文档有、签名无”的参数",
+            "能否跳过以下划线开头的私有函数"
+          ],
+          "hints": [
+            "先用 strip 判断段名，再用原始行的缩进量确定 Args 段的层级",
+            "inspect.signature 的 parameters 里 self 与 cls 不属于文档参数，先过滤",
+            "用集合差两头都算一遍，missing 与 extra 是两次比较"
+          ]
+        }
+      ]
+    },
+    "06-04-02": {
+      "concept": {
+        "oneLine": "用结构化协议、字面量、定键字典与参数规格，把“能跑”收紧成“只能这样用”",
+        "points": [
+          "Protocol 描述行为形状，类不必继承它就算子类型，这和 ABC 的名义继承是两条路。",
+          "Literal 把类型收窄到具体取值，TypedDict 声明字典的键名与值类型，两者都只在静态检查阶段生效。",
+          "ParamSpec 捕获被装饰函数的完整参数列表，让装饰器包装后的签名与原函数保持一致。",
+          "任何注解默认都不产生运行时校验；cast 是写给检查器的断言，Any 会让错误穿过检查。",
+          "TypedDict 在运行时仍是普通 dict，多余键与缺失键都不会被拦下，只有检查器会报。"
+        ],
+        "terms": [
+          {
+            "name": "Protocol",
+            "def": "按方法与属性集合定义的结构化类型，实现者无需显式继承"
+          },
+          {
+            "name": "TypedDict",
+            "def": "声明字典键名与值类型的类型构造，运行时仍是普通字典"
+          },
+          {
+            "name": "ParamSpec",
+            "def": "把可调用对象的参数列表整体捕获为变量的类型变量"
+          },
+          {
+            "name": "runtime_checkable",
+            "def": "允许对 Protocol 做 isinstance 的装饰器，只检查成员是否存在"
+          }
+        ]
+      },
+      "principle": {
+        "body": "注解在 def 执行时求值，结果写进 __annotations__；打开 from __future__ import annotations 后注解变成字符串，直到 get_type_hints 才求值。检查器读这套元数据做子类型判定，不生成任何运行时代码，所以注解是给工具看的声明，不是运行时契约。\n\nProtocol 按成员表判定：对象上有协议声明的每个属性或方法就算符合。默认不变，可写属性的类型收窄不通过，只读属性才能协变。runtime_checkable 把检查搬到运行时，isinstance 退化为按属性名做 hasattr，参数个数不匹配的实现照样通过；issubclass 还要求协议只含方法，带数据成员直接 TypeError。\n\nTypedDict 在运行时就是 dict，多余键与缺键都不报错；total=False 让全部键可选，Required 与 NotRequired 可逐键覆盖。它的价值是让下标访问拿到具体类型，而不是退化成 Any。Literal 把值纳入类型，配合 assert_never 能让漏掉分支变成静态错误。\n\n失效边界集中在两处：dict[str, Any] 一旦出现，取值后所有操作都合法，错误推迟到运行时；cast 是恒等函数，写错类型等于把告警消掉却没修问题。可验证：get_type_hints 能解析字符串注解；未加 runtime_checkable 的 Protocol 上 isinstance 抛 TypeError；get_args(Literal['r']) 返回 ('r',)。",
+        "source": null,
+        "pitfalls": [
+          "用 dict[str, Any] 接配置，取值后全部退化为 Any，键名拼错要到线上 KeyError 才暴露。",
+          "给 Protocol 加 runtime_checkable 后以为 isinstance 会校验签名，参数个数不对的实现照样通过。",
+          "在 cast() 里写错类型，运行时不报错，等于用一行代码消掉告警却没修问题。",
+          "用 Optional[int] 表示“可以不传的参数”，它的实际含义是“值可能是 None”，不传仍需默认值。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-04-02-o1",
+          "q": "注解 Optional[int] 的准确含义是什么？",
+          "options": [
+            "参数可以不传，调用时省略即可",
+            "值只能是 None，传整数会被拒绝",
+            "等价于 int，Optional 只是可读性修饰",
+            "值要么是 int，要么是 None"
+          ],
+          "answer": 3,
+          "explain": "A 把“可省略”与“可为 None”混为一谈，省略与否由默认值决定；B 把可选误解成只允许 None；C 忽略了 None 这个成员。D 与 int | None 的定义完全一致。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-04-02-o2",
+          "q": "一个标了 @runtime_checkable 的 Protocol 只声明方法 fetch(self, url: str) -> str，某个类的 fetch 只接受一个参数，isinstance(obj, P) 的结果是什么？",
+          "options": [
+            "False，因为方法签名与协议不一致",
+            "True，运行时只检查同名成员是否存在",
+            "抛 TypeError，签名不一致时无法判断",
+            "取决于该类是否显式继承了该 Protocol"
+          ],
+          "answer": 1,
+          "explain": "A 把静态检查的规则搬到运行时；C 的 TypeError 只在未加 runtime_checkable 时出现；D 混淆了名义子类型与结构化检查。B 说明运行时只做成员存在性判断。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-04-02-o3",
+          "q": "value = cast(int, payload) 中 payload 实际是字符串，这段代码运行时会怎样？",
+          "options": [
+            "立即抛 TypeError，cast 会校验类型",
+            "把 payload 转换成 int，等价于调用 int(payload)",
+            "原样返回字符串，运行期没有任何检查",
+            "返回 None，因为类型不匹配时 cast 放弃转换"
+          ],
+          "answer": 2,
+          "explain": "A 把静态断言当成运行时校验；B 把 cast 当成转换函数，它不做解析；D 编造了返回 None 的分支。C 是 cast 的真实行为：恒等返回，只影响检查器。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-04-02-o4",
+          "q": "执行下面代码，输出是什么？\nfrom typing import TypedDict\n\n\nclass Point(TypedDict):\n    x: int\n    y: int\n\n\np = Point(x=1, y=2, z=3)\nprint(p['z'])",
+          "options": [
+            "打印 3，构造时不校验多余键",
+            "抛 TypeError，多余键不被允许",
+            "抛 KeyError，多余键会被丢弃",
+            "打印 None，未知键返回 None"
+          ],
+          "answer": 0,
+          "explain": "B 把静态检查的规则当成运行时校验；C 假设构造时会过滤键，实际不会；D 编造了未知键返回 None 的行为。A 正确：TypedDict 在运行时就是字典，多余键原样保留。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-04-02-o5",
+          "q": "函数接收一个固定的配置字典，键名与值类型都明确，团队已用 mypy 做 CI 检查，最合适的注解方式是什么？",
+          "options": [
+            "只写 dict 不加参数，保持最大兼容性",
+            "写 dict[str, Any]，让调用方自由传值",
+            "自定义一个继承 dict 的类，在构造时校验键",
+            "用 TypedDict 声明键与值类型，下标访问得到具体类型"
+          ],
+          "answer": 3,
+          "explain": "A 丢掉全部键信息，等于放弃检查；B 用 Any 抹平，拼错键不会被发现；C 引入运行时开销，还要改调用方的构造方式。D 在静态阶段就能发现缺键与类型错误，接上已有 mypy 流程。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-04-02-s1",
+          "task": "用 Protocol、TypedDict、Literal 定义一套配置读取接口，并写一段可运行代码证明 runtime_checkable 的 isinstance 只检查成员存在、不检查参数签名。",
+          "scaffold": "from typing import Literal, Protocol, TypedDict, runtime_checkable\n\n\nclass RetryConfig(TypedDict, total=False):\n    retries: int\n    backoff: Literal['fixed', 'exponential']\n\n\n@runtime_checkable\nclass Fetcher(Protocol):\n    def fetch(self, url: str, retries: int) -> str:\n        # 在这里补全协议方法体\n        raise NotImplementedError\n\n\n# 在这里补两个实现类：一个签名正确，一个参数个数不对\n\n\nif __name__ == '__main__':\n    pass\n",
+          "solution": "from typing import Literal, Protocol, TypedDict, runtime_checkable\n\n\nclass RetryConfig(TypedDict, total=False):\n    retries: int\n    backoff: Literal['fixed', 'exponential']\n\n\n@runtime_checkable\nclass Fetcher(Protocol):\n    def fetch(self, url: str, retries: int) -> str:\n        ...\n\n\nclass GoodFetcher:\n    def fetch(self, url: str, retries: int) -> str:\n        return f'{url}#{retries}'\n\n\nclass WrongArity:\n    def fetch(self, url):\n        return url\n\n\ndef describe(config: RetryConfig) -> str:\n    retries = config.get('retries', 0)\n    backoff = config.get('backoff', 'fixed')\n    return f'{retries}/{backoff}'\n\n\ndef main() -> None:\n    print(describe({'retries': 2, 'backoff': 'exponential'}))\n    print(isinstance(GoodFetcher(), Fetcher))\n    print(isinstance(WrongArity(), Fetcher))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否说出 TypedDict 的 total=False 让 retries 与 backoff 都变成可选键",
+            "能否让脚本打印出 True、True，并解释第二个 True 来自只查成员存在",
+            "能否说明把 runtime_checkable 去掉后 isinstance 会抛 TypeError",
+            "能否指出 WrongArity 只有静态检查器才会报参数不匹配"
+          ],
+          "hints": [
+            "先写一个参数个数正确的类，确认 isinstance 为 True 建立基线",
+            "再写一个 fetch 只收一个参数的类，观察 isinstance 仍然为 True",
+            "把参数名写错（比如 ur1）而不是个数写错，结论同样成立，说明检查粒度只看属性名"
+          ]
+        }
+      ]
+    },
+    "06-04-03": {
+      "concept": {
+        "oneLine": "把 >>> 开头的文档示例编译成用例执行，输出对不上就立刻失败",
+        "points": [
+          "doctest 解析 docstring 里的交互记录：>>> 行是代码，紧随其后的行是期望的 repr 输出。",
+          "判定依据是文本比较而不是对象相等，所以顺序不稳的容器与带地址的默认 repr 天然会失败。",
+          "异常示例要写 Traceback 头，栈帧可用三个点省略，比较落在最后的异常类型与消息上。",
+          "示例会真的执行，任何网络、时间、随机与文件依赖都会让结果随环境变化。",
+          "只有被收集器扫到的 docstring 才会执行，没接 pytest 的 --doctest-modules 就等于没测。"
+        ],
+        "terms": [
+          {
+            "name": "DocTest",
+            "def": "doctest 把一段 docstring 解析成的可执行用例集合，带自己的 globs"
+          },
+          {
+            "name": "output checker",
+            "def": "比较期望输出与实际输出的组件，ELLIPSIS 等标志改变其规则"
+          },
+          {
+            "name": "testmod",
+            "def": "收集模块内 docstring 示例并执行的入口，返回失败与尝试计数"
+          },
+          {
+            "name": "doctest 标志",
+            "def": "控制比较方式的开关，如 NORMALIZE_WHITESPACE 折叠空白"
+          }
+        ]
+      },
+      "principle": {
+        "body": "doctest 用 DocTestParser 按提示符切分：>>> 与 ... 行是源码，其后直到空行或下一个提示符是期望输出。源码被 compile(..., 'single', ...) 编译，在给定的 globs 里 exec；single 模式经 sys.displayhook 打印表达式结果的 repr，doctest 临时替换这个钩子收集文本，再与期望逐字比较。比较对象是打印出来的字符串，不是值本身。\n\n设计动因是示例属于文档里唯一能被机器验证的部分。把它纳入测试，文档正确就从约定变成断言：行为一变，示例立刻红。代价是示例必须输出稳定：集合迭代顺序随进程变，默认 repr 带内存地址，读当前时间的示例每次都不同，这些都不是缺陷却会永久失败。\n\n比较规则是硬边界：默认精确到字符，多一个空格就失败；ELLIPSIS 让三个点匹配任意中间文本；异常示例只比较 Traceback 头之后到异常行，IGNORE_EXCEPTION_DETAIL 进一步只比类型。globs 也有边界：testmod 用模块 __dict__ 的浅拷贝，示例能用模块级名字，看不到函数内的局部变量。\n\n可验证：testmod 返回 TestResults，改错一个字符 failed 立刻从 0 变 1；python -m doctest 加 -v 会打印实际与期望输出的差额；把示例写在普通字符串变量里而不放进 docstring，testmod 完全不收集它。",
+        "source": null,
+        "pitfalls": [
+          "示例里直接打印 set 或 dict 的迭代结果，哈希随机化让顺序每次不同，测试间歇性变红。",
+          "示例返回自定义对象却不写 __repr__，输出带内存地址，换台机器就失败。",
+          "示例依赖当前时间或网络，CI 无网时整批失败，最后被人为加跳过标记。",
+          "只写示例不接收集入口，未开 --doctest-modules 时示例从未执行，过期也无人发现。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-04-03-o1",
+          "q": "doctest 判定一个示例通过，依据是什么？",
+          "options": [
+            "示例里表达式的值与期望值是同一个对象",
+            "实际打印出的文本与期望文本按规则比较一致",
+            "示例代码能编译通过，不抛异常即算通过",
+            "覆盖率统计显示该行被执行过"
+          ],
+          "answer": 1,
+          "explain": "A 把文本比较说成对象身份比较，doctest 拿不到期望值对象；C 漏掉了输出比对这一半；D 是覆盖率工具的指标。B 点明比较发生在输出文本这一层。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-04-03-o2",
+          "q": "在 docstring 里写一个会抛 ValueError 的示例，正确写法是什么？",
+          "options": [
+            "只写调用语句，不写任何输出",
+            "写 ValueError 四个字即可，不必写 Traceback 头",
+            "写 Traceback (most recent call last): 与 ValueError: 两段，栈帧可用三个点省略",
+            "用 try/except 包住调用并打印 caught"
+          ],
+          "answer": 2,
+          "explain": "A 会被当成期望输出为空而失败，异常文本仍要匹配；B 缺少 Traceback 头，解析器不认为是异常示例；D 改变了要演示的行为，示例失去意义。C 才是 doctest 认可的异常示例格式。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-04-03-o3",
+          "q": "docstring 示例写成 >>> {3, 1, 2} 并期望 {1, 2, 3}，为什么在 CI 上会间歇失败？",
+          "options": [
+            "集合迭代顺序受哈希随机化影响，打印结果不保证升序",
+            "集合不能被 print，示例必然抛 TypeError",
+            "doctest 不支持集合字面量，解析阶段就报错",
+            "期望值必须用 list 包裹，集合不能直接比较"
+          ],
+          "answer": 0,
+          "explain": "B 错在集合完全可以打印；C 错在解析器只认提示符，不关心表达式类型；D 编造了 list 包裹的要求。A 指出根因：跨进程哈希种子不同导致顺序变化。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-04-03-o4",
+          "q": "用 doctest.testmod() 跑下面函数，返回值的 failed 与 attempted 分别是多少？\ndef add(a, b):\n    \"\"\"\n    >>> add(1, 2)\n    3\n    >>> add(2, 2)\n    5\n    \"\"\"\n    return a + b",
+          "options": [
+            "failed=2，attempted=2，两行示例都不匹配",
+            "failed=0，attempted=2，两条示例都通过",
+            "failed=1，attempted=1，只有第一条被收集",
+            "failed=1，attempted=2，第二条期望值写错"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了第一条本来就正确；B 没看出 add(2, 2) 实际是 4；C 错在两条示例都会被收集。D 与运行结果一致：第二条期望 5 而实际输出 4。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-04-03-o5",
+          "q": "一个库既有纯函数也有访问网络的客户端，团队想让文档示例参与测试，最合理的做法是什么？",
+          "options": [
+            "所有公开 API 都写 doctest，包括网络客户端，统一在 CI 跑",
+            "只给纯函数写 doctest，客户端用 mock 的单元测试覆盖，示例保持可离线执行",
+            "完全不写 doctest，全部改成 pytest，文档里不放示例",
+            "给网络客户端写 doctest，在示例里 sleep 等待真实响应"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都把示例绑到外部服务，CI 无网或响应慢就红，最后只能被跳过；C 放弃了文档示例可执行的收益。B 把示例限制在确定性输入上，符合 doctest 的边界。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-04-03-s1",
+          "task": "写一个带 doctest 示例的函数，用 doctest.testmod() 验证全部通过，再用 DocTestRunner 单独跑一个故意写错的示例，证明 failed 计数会变成 1。",
+          "scaffold": "import doctest\n\n\ndef normalize_name(raw):\n    '''把名字压成小写并用连字符连接。\n\n    >>> normalize_name('  Ada Lovelace ')\n    'ada-lovelace'\n    '''\n    # 在这里补全实现\n    return raw\n\n\nif __name__ == '__main__':\n    print(doctest.testmod())\n",
+          "solution": "import doctest\n\n\ndef normalize_name(raw):\n    '''把名字压成小写并用连字符连接。\n\n    >>> normalize_name('  Ada Lovelace ')\n    'ada-lovelace'\n    >>> normalize_name('Grace   Hopper')\n    'grace-hopper'\n    '''\n    return '-'.join(raw.split()).lower()\n\n\nBAD_DOC = '''\n>>> normalize_name('Ada Lovelace')\n'Ada Lovelace'\n'''\n\n\ndef main():\n    result = doctest.testmod()\n    print('module:', result)\n    if result.failed:\n        raise SystemExit('docstring 示例有失败')\n\n    parser = doctest.DocTestParser()\n    test = parser.get_doctest(BAD_DOC, {'normalize_name': normalize_name},\n                              'bad_example', None, 0)\n    runner = doctest.DocTestRunner(verbose=False)\n    runner.run(test)\n    summary = runner.summarize(verbose=False)\n    print('bad:', summary)\n    if summary.failed != 1:\n        raise SystemExit('错误示例应当失败一次')\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否让 testmod 的 failed 为 0、attempted 为 2",
+            "能否让单独构造的错误示例产生 failed=1",
+            "能否解释 BAD_DOC 是普通字符串变量、不会被 testmod 收集",
+            "能否在不改实现的前提下让错误示例变为通过"
+          ],
+          "hints": [
+            "先在 docstring 里写两条正确示例，确认 testmod 的 attempted 是 2",
+            "错误示例用 DocTestParser 包成 DocTest，再交给 DocTestRunner",
+            "注意 DocTestRunner 默认会把失败详情打到标准输出，这是预期行为"
+          ]
+        }
+      ]
+    },
+    "06-04-04": {
+      "concept": {
+        "oneLine": "把变更类型写进提交首行，让版本号与变更日志由机器推导而非手抄",
+        "points": [
+          "首行格式是 type(scope): subject，type 限定语义：feat 新功能、fix 修复、docs、refactor、test、chore。",
+          "破坏性变更用感叹号或 BREAKING CHANGE: footer 标记，它是唯一能触发主版本号跳变的信号。",
+          "变更日志工具读的是提交消息而不是 diff，无法解析的提交会被静默跳过。",
+          "squash merge 时主干只留一条消息，规范要校验在 PR 标题上才有意义。",
+          "版本号与日志是同一次推导的两个产物，靠同一份提交元数据生成才可能一致。"
+        ],
+        "terms": [
+          {
+            "name": "Conventional Commits",
+            "def": "规定提交消息首行结构的一套约定，目的是让工具能解析"
+          },
+          {
+            "name": "SemVer",
+            "def": "主次修订三段版本号，语义分别是破坏、兼容新增、兼容修复"
+          },
+          {
+            "name": "breaking change",
+            "def": "不兼容变更标记，用感叹号或 footer 声明，触发主版本跳变"
+          },
+          {
+            "name": "squash merge",
+            "def": "把分支多个提交压成一条再合入，历史里只保留一条消息"
+          }
+        ]
+      },
+      "principle": {
+        "body": "提交消息由 subject、body、footer 组成，subject 与 body 之间必须空行，否则 git log --pretty=%s 取到的首行会把后续内容算进去。约定式提交把 subject 定义为 type(scope): description，解析器用一条正则取出 type、scope、感叹号与描述；footer 里的 BREAKING CHANGE 与感叹号等价。生成器对标签区间内的提交逐条匹配，按 type 分节，按 breaking 决定版本跳变。\n\n版本号与日志是对一组变更的摘要，人手写必然滞后。把类型、范围、是否破坏编码进提交这个不可变单位，摘要就能在发布时机械重算。替代方案是发布前翻 diff 回忆，或维护手工日志，两者都会在赶版本时被跳过，而且没人能证明漏没漏。\n\n解析器只认识匹配得上的首行。GitHub 默认的 Merge pull request 与 fix、update 这类裸消息都匹配失败，多数工具选择跳过而不是报错，于是日志缺条目、版本号按剩下的提交算，CI 仍然是绿的——缺失是静默的。另一个边界是 0.y.z：主版本为 0 时接口不稳定，工具常把 breaking 只升次版本，按 1.x 的直觉读会误判兼容性。\n\n可验证：造三条提交 feat: add export、fix: guard empty、update stuff，用同一正则跑 git log，只有前两条能解析出 type；把 feat 改成 feat! 后，推导结果从次版本跳变变为主版本跳变。",
+        "source": null,
+        "pitfalls": [
+          "提交只写 fix 或 update，解析器丢弃后日志缺条目，而发布流程不会报错。",
+          "用 squash 合并却只校验分支上的提交，最终落到主干的标题不符合规范。",
+          "破坏性变更只在正文里描述，忘了感叹号与 BREAKING CHANGE:，版本号只升了补丁位。",
+          "rebase 改写已推送的历史，旧标签指向的提交消失，日志与发布记录对不上。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-04-04-o1",
+          "q": "按约定式提交，feat 与 fix 分别对应语义化版本的哪种变化？",
+          "options": [
+            "feat 升修订号，fix 升次版本号",
+            "两者都只升修订号，版本由发布者临时决定",
+            "feat 升次版本号，fix 升修订号",
+            "feat 与 fix 都升主版本号，其余类型升修订号"
+          ],
+          "answer": 2,
+          "explain": "A 把两者对调；B 否定了约定到版本的映射，自动生成就无从谈起；D 夸大了普通新功能的影响。C 与“兼容新增升次版本、兼容修复升修订”一致。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-04-04-o2",
+          "q": "变更日志生成器能自动把提交分节，根本原因是什么？",
+          "options": [
+            "提交首行携带了类型与范围，工具按这些字段分组",
+            "工具会分析 diff，按改动文件路径推断功能模块",
+            "工具读取 PR 里的评论，从讨论中提取摘要",
+            "工具对比两次发布的测试覆盖率差异"
+          ],
+          "answer": 0,
+          "explain": "B 描述的是另一种昂贵且不可靠的推断，主流工具不做；C 与 D 都编造了数据来源。A 说明信息在提交时就被编码，发布时只需聚合。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-04-04-o3",
+          "q": "主干上有一条 Merge pull request #7 from fix/login，发布脚本跑完后最可能的结果是什么？",
+          "options": [
+            "该提交被当成 fix 类型，并入 Bug Fixes 一节",
+            "脚本报错退出，发布会因此中断",
+            "该提交被归入 Other，单独列在末尾",
+            "该提交被跳过，日志里没有它，发布照常完成"
+          ],
+          "answer": 3,
+          "explain": "A 高估了正则的宽松度，首行没有 type 加冒号的结构；B 与多数工具的默认行为相反，它们选择忽略；C 编造了兜底分节。D 描述的正是静默缺失这一真实风险。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-04-04-o4",
+          "q": "执行下面代码，printed 输出是什么？\nimport re\n\nPATTERN = re.compile(r'^(?P<type>[a-z]+)(?:\\((?P<scope>[^)]*)\\))?(?P<breaking>!)?: (?P<desc>.+)$')\nmessages = ['feat(api): add export', 'fix: guard empty', 'update stuff']\nparsed = [m.group('type') for m in map(PATTERN.match, messages) if m]\nprint(parsed)",
+          "options": [
+            "['feat', 'fix', 'update']",
+            "['feat', 'fix']",
+            "['feat', 'fix', 'update stuff']",
+            "抛 AttributeError，因为 match 返回 None"
+          ],
+          "answer": 1,
+          "explain": "A 以为裸消息也能匹配，update stuff 没有冒号加空格的结构；C 把描述当成类型，正则要求冒号分隔；D 忽略了 if m 的过滤。B 与三条消息的匹配结果一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-04-04-o5",
+          "q": "团队用 squash merge，主干上每个功能只留一条提交，规范校验应该放在哪里？",
+          "options": [
+            "校验 PR 标题，因为它会成为 squash 后的提交首行",
+            "校验分支上的每条提交，主干消息不影响日志",
+            "不做校验，发布时由维护者手工整理日志",
+            "校验提交正文的 footer，首行可以自由书写"
+          ],
+          "answer": 0,
+          "explain": "B 把力气花在会被丢弃的中间提交上；C 回到手工同步，正是规范要消除的滞后；D 忽略了工具按首行分节。A 对准了最终进入历史的那个字段。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-04-04-s1",
+          "task": "写一个纯函数 next_version(current, messages)：解析约定式提交、按语义化版本规则算出下一个版本、按类型分组输出 markdown 片段，并对破坏性、新功能、仅修复三种情况写断言。",
+          "scaffold": "import re\n\nPATTERN = re.compile(\n    r'^(?P<type>[a-z]+)(?:\\((?P<scope>[^)]*)\\))?(?P<breaking>!)?: (?P<desc>.+)$'\n)\n\n\ndef parse(message):\n    # 在这里返回 (type, scope, breaking, desc)，解析失败返回 None\n    return None\n\n\ndef bump(current, commits):\n    # 在这里实现语义化版本的三段跳变规则\n    return current\n\n\nif __name__ == '__main__':\n    pass\n",
+          "solution": "import re\nfrom dataclasses import dataclass\n\nPATTERN = re.compile(\n    r'^(?P<type>[a-z]+)(?:\\((?P<scope>[^)]*)\\))?(?P<breaking>!)?: (?P<desc>.+)$'\n)\nSECTIONS = {\n    'feat': 'Features',\n    'fix': 'Bug Fixes',\n    'perf': 'Performance',\n    'docs': 'Documentation',\n    'refactor': 'Refactoring',\n}\n\n\n@dataclass(frozen=True)\nclass Commit:\n    type: str\n    scope: str\n    breaking: bool\n    desc: str\n\n\ndef parse(message):\n    first = message.strip().splitlines()[0]\n    match = PATTERN.match(first)\n    if not match:\n        return None\n    breaking = bool(match.group('breaking'))\n    if 'breaking change:' in message.lower():\n        breaking = True\n    return Commit(match.group('type'), match.group('scope') or '', breaking,\n                  match.group('desc'))\n\n\ndef bump(current, commits):\n    major, minor, patch = (int(p) for p in current.split('.'))\n    if any(c.breaking for c in commits):\n        if major == 0:\n            return f'0.{minor + 1}.0'\n        return f'{major + 1}.0.0'\n    if any(c.type == 'feat' for c in commits):\n        return f'{major}.{minor + 1}.0'\n    return f'{major}.{minor}.{patch + 1}'\n\n\ndef render(commits):\n    grouped = {}\n    for commit in commits:\n        grouped.setdefault(SECTIONS.get(commit.type, 'Other'), []).append(commit)\n    lines = []\n    for title in sorted(grouped):\n        lines.append(f'### {title}')\n        for commit in grouped[title]:\n            mark = '!' if commit.breaking else ''\n            scope = f'({commit.scope})' if commit.scope else ''\n            prefix = f'{scope}{mark}'\n            lines.append(f'- {prefix} {commit.desc}' if prefix else f'- {commit.desc}')\n        lines.append('')\n    return '\\n'.join(lines).strip()\n\n\ndef main():\n    raw = [\n        'feat(export): add csv export',\n        'fix: guard empty page',\n        'chore: bump tooling',\n        'update stuff',\n        'refactor(core)!: drop legacy api\\n\\nBREAKING CHANGE: remove v1 endpoints',\n    ]\n    commits = [c for c in map(parse, raw) if c]\n    assert len(commits) == 4, commits\n    assert bump('1.4.2', commits) == '2.0.0'\n    feats = [c for c in commits if c.type == 'feat']\n    fixes = [c for c in commits if c.type == 'fix']\n    assert bump('0.9.1', feats) == '0.10.0'\n    assert bump('1.4.2', fixes) == '1.4.3'\n    print(bump('1.4.2', commits))\n    print(render(commits))\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否让无法解析的提交被过滤掉，commits 长度为 4",
+            "能否让含感叹号或 BREAKING CHANGE: 的提交触发主版本跳变",
+            "能否让 0.x 版本下的破坏性变更只升次版本",
+            "能否按类型分组输出，且 scope 与感叹号出现在条目里"
+          ],
+          "hints": [
+            "先只取消息的第一行做正则匹配，正文可能含有冒号干扰解析",
+            "breaking 有两个来源：首行感叹号与正文里的 BREAKING CHANGE，先判断后再算版本",
+            "0.x 的分支要单独处理，否则 0.9.1 会被算成 1.0.0"
+          ]
+        }
+      ]
+    },
+    "06-04-05": {
+      "concept": {
+        "oneLine": "为每个解释器版本建独立环境各跑一遍，让只在某个版本坏掉的问题提前暴露",
+        "points": [
+          "tox 按环境名绑定解释器（py39、py310、py311），每个环境新建虚拟环境并只装声明的依赖。",
+          "nox 用 Python 写会话配置，能按条件生成组合，代价是配置本身也是需要维护的代码。",
+          "矩阵只覆盖声明过的组合；依赖不锁版本时，同一份配置在不同时间会装出不同结果。",
+          "本地矩阵与 CI 矩阵是两份清单，不同步就会出现“CI 绿、本地某版本红”。",
+          "低版本上用了高版本语法会在导入阶段就崩，此时测试一条都没跑，要区分收集失败与断言失败。"
+        ],
+        "terms": [
+          {
+            "name": "env 因子",
+            "def": "tox 从环境名里解析出的 py311、django42 等标记，用来决定解释器与依赖"
+          },
+          {
+            "name": "noxfile",
+            "def": "用 Python 函数与装饰器声明测试会话的配置文件，可写条件逻辑"
+          },
+          {
+            "name": "skip_missing_interpreters",
+            "def": "控制本机缺少某版本解释器时是跳过还是判定失败的开关"
+          },
+          {
+            "name": "收集失败",
+            "def": "测试尚未执行就在导入或解析阶段报错，测试计数为零"
+          }
+        ]
+      },
+      "principle": {
+        "body": "tox 解析配置得到环境列表，逐个检查解释器，创建独立虚拟环境，安装依赖与项目，再按 commands 执行。环境名里的 py311 因子参与解释器判定，django42 这类因子配合依赖的条件语法，只在该组合下装指定版本。nox 执行 noxfile.py，用装饰器声明会话，同一个函数按参数列表展开成多个会话，因此能用条件与循环决定矩阵形状。\n\n开发环境会掩盖三个事实：装过的包比声明的多、解释器只有一个版本、上次产物还在。tox 的核心不是跑测试，而是在干净、可复制、指定解释器的环境里跑测试；它不复用你的虚拟环境，忘了写进依赖会立刻变成 ImportError。requires-python 是对外承诺，只有真在该版本跑过才算数。\n\n覆盖范围等于写下的组合数乘以依赖的实际解析结果。deps 不锁版本，同一矩阵在不同时间会装出不同结果。失败位置也是边界：低版本上用 match 或 int | None，导入阶段就抛错，测试一条没跑，failed 可能仍是 0，只看 failed 会把红误读成无事。缺解释器时 skip_missing_interpreters 默认跳过，矩阵静默缩水。\n\n可验证：tox -e py311 -- --collect-only 只验证可导入与可收集，不执行断言；把顶层 import tomllib 放进声明 >=3.9 的项目，3.9 环境报 ModuleNotFoundError，测试计数为零。",
+        "source": null,
+        "pitfalls": [
+          "只在本地那一个解释器上跑过就发布，requires-python 里的低版本承诺从未被验证。",
+          "矩阵里写了 py39，代码却用了 3.10 才有的语法，收集阶段就崩，测试一条没跑。",
+          "依赖不锁版本，同一份 tox 配置在不同月份装出不同依赖，红绿不可复现。",
+          "缺解释器时被静默跳过，以为覆盖了全部版本，实际矩阵只剩一半。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-04-05-o1",
+          "q": "tox 与 pytest 在测试流程里的分工，正确描述是哪个？",
+          "options": [
+            "tox 负责断言与夹具，pytest 负责创建虚拟环境",
+            "tox 负责建环境、装依赖、执行命令，pytest 是被执行对象",
+            "两者功能重叠，装一个就不需要另一个",
+            "tox 只做代码风格检查，pytest 才跑测试"
+          ],
+          "answer": 1,
+          "explain": "A 把职责完全颠倒；C 忽略了两者层次不同，tox 可以跑 pytest 也可以跑别的命令；D 编造了 tox 的用途。B 说清了环境管理与测试框架的层次关系。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-04-05-o2",
+          "q": "tox 每个环境都新建虚拟环境而不复用开发环境，主要收益是什么？",
+          "options": [
+            "让测试跑得更快，省去导入第三方包的时间",
+            "避免污染全局 site-packages，仅此一项",
+            "暴露“依赖没声明、恰好本地装过”的隐式依赖",
+            "让 pytest 能并行执行用例"
+          ],
+          "answer": 2,
+          "explain": "A 方向相反，新建环境更慢；B 只说了一半，隔离全局只是附带收益；D 是 pytest-xdist 的职责。C 指出干净环境能逼出漏声明的依赖。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-04-05-o3",
+          "q": "requires-python 写 >=3.9 的项目在模块顶层写了 import tomllib，在 py39 环境跑 tox 会发生什么？",
+          "options": [
+            "导入阶段抛 ModuleNotFoundError，测试一条都没执行",
+            "断言失败一条，其余用例正常执行",
+            "自动降级到 3.11 解释器继续跑",
+            "语法错误导致 tox 配置解析失败"
+          ],
+          "answer": 0,
+          "explain": "B 以为能跑到断言，导入失败时模块根本没加载；C 编造了解释器降级，tox 不会替换版本；D 混淆了配置错误与代码错误。A 与收集阶段就失败的事实一致。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-04-05-o4",
+          "q": "def f(x: int | None) -> None: ... 这段代码在 Python 3.9 上直接导入会怎样？",
+          "options": [
+            "正常导入，注解不参与运行时求值",
+            "正常导入，但调用 f 时才抛 TypeError",
+            "导入时抛 SyntaxError，管道符不是合法语法",
+            "导入时抛 TypeError，因为 3.9 的类型不支持 | 运算"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了默认的注解求值行为；B 把错误推迟到调用，实际发生在定义时；C 混淆了语法与运算，管道符本身是合法运算符。D 与联合类型在 3.10 才引入的事实一致。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-04-05-o5",
+          "q": "项目要跑 4 个 Python 版本乘 2 个依赖版本的组合，且某个组合需要额外装一个兼容包，选哪个更合适？",
+          "options": [
+            "手写 shell 脚本循环调用 pytest，最灵活",
+            "用 nox，按 Python 代码生成组合并在特定会话里追加依赖",
+            "用 tox 的默认环境列表，把所有依赖一次装齐",
+            "只跑最新版本，其余版本等用户反馈"
+          ],
+          "answer": 1,
+          "explain": "A 要自己处理环境创建与清理，最容易漂移；C 把所有依赖一次装齐会让组合失去意义；D 放弃了对低版本的承诺。B 的条件逻辑正好匹配“某组合需要额外包”的需求。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-04-05-s1",
+          "task": "写一个矩阵规划器：输入 Python 版本列表、依赖版本列表与 requires-python 约束，输出每个环境的名字、命令与被跳过的原因；用断言验证越界版本与缺失解释器都被标出。",
+          "scaffold": "from itertools import product\n\n\ndef parse_min(spec):\n    # 在这里把 '>=3.10' 解析成 (3, 10)\n    return (3, 0)\n\n\ndef build_matrix(python_versions, dep_versions, requires_python, available):\n    # 在这里生成环境列表，每项含 env / py / dep / skip 或 command\n    return []\n\n\nif __name__ == '__main__':\n    pass\n",
+          "solution": "from itertools import product\n\n\ndef parse_min(spec):\n    text = spec.strip()\n    if not text.startswith('>='):\n        raise ValueError(f'只支持 >= 形式的约束: {spec}')\n    return tuple(int(part) for part in text[2:].split('.'))\n\n\ndef build_matrix(python_versions, dep_versions, requires_python, available):\n    floor = parse_min(requires_python)\n    envs = []\n    for py, dep in product(python_versions, dep_versions):\n        version = tuple(int(p) for p in py.split('.'))\n        name = 'py{}-dep{}'.format(py.replace('.', ''), dep.replace('.', ''))\n        entry = {'env': name, 'py': py, 'dep': dep}\n        if version < floor:\n            entry['skip'] = 'below requires-python'\n        elif py not in available:\n            entry['skip'] = 'interpreter not installed'\n        else:\n            entry['skip'] = None\n            entry['command'] = f'dep=={dep} pytest -q'\n        envs.append(entry)\n    return envs\n\n\ndef main():\n    envs = build_matrix(['3.9', '3.10', '3.11'], ['2.0', '2.1'],\n                        '>=3.10', {'3.10', '3.11'})\n    assert len(envs) == 6, len(envs)\n    skipped = [e for e in envs if e['skip']]\n    assert len(skipped) == 2, skipped\n    assert all(e['skip'] == 'below requires-python' for e in skipped)\n    for env in envs:\n        state = env['skip'] or env['command']\n        print(env['env'], '->', state)\n\n\nif __name__ == '__main__':\n    main()\n",
+          "checks": [
+            "能否把 3.9 的两个组合标成低于 requires-python",
+            "能否把本机缺失的解释器标成未安装而不是直接失败",
+            "能否为可执行组合生成含依赖版本与 pytest 的命令",
+            "能否说明为什么矩阵要先过滤再执行，而不是全部跑一遍"
+          ],
+          "hints": [
+            "版本比较先把字符串切成整数元组，字符串比较会把 3.10 判成小于 3.9",
+            "先判 requires-python 再判解释器是否可用，两个原因不能混成一个",
+            "用 product 展开组合，环境名里去掉点号便于阅读"
+          ]
+        }
+      ]
+    },
+    "06-04-06": {
+      "concept": {
+        "oneLine": "把审查拆成正确性、边界、可读性三层清单，格式判断交给工具",
+        "points": [
+          "审查顺序固定：先问什么输入会让它错，再看结构与命名，格式问题交给格式化工具。",
+          "清单项必须是可回答的问题，例如空输入与 None 会走到哪个分支，而不是“注意健壮性”。",
+          "机器能判的缩进、导入顺序、行长、未使用变量，不该占用人的注意力。",
+          "审查结论要落在可执行动作上：改代码、补测试，或明确说不改并给出理由。",
+          "单次改动越大，能展开的分支越少，所以拆小 PR 是清单生效的前提。"
+        ],
+        "terms": [
+          {
+            "name": "分层审查",
+            "def": "按正确性、边界、可读性、风格逐层过，前层不过不谈后层"
+          },
+          {
+            "name": "PR 模板",
+            "def": "把清单固化成提交前必答项，避免依赖审查者的记忆"
+          },
+          {
+            "name": "静态检查",
+            "def": "在运行前判定格式与常见缺陷的工具，结果确定并可自动化"
+          },
+          {
+            "name": "审查粒度",
+            "def": "单次改动的大小，直接影响单位行缺陷的发现率"
+          }
+        ]
+      },
+      "principle": {
+        "body": "审查是在有限注意力下做缺陷检测。人的工作记忆能同时处理的变量很少，面对一段改动时，“这段逻辑在边界上是否成立”与“缩进是否四个空格”竞争同一份注意力，而后者有确定的机器答案、前者没有。把风格剥离出去，等于把可判定问题交给可判定工具，人只处理需要理解意图的部分。清单要分层的机制原因也在这里：层的顺序对应注意力从语义到形式的收敛方向，先看错的后果，再看形式。\n\n没有清单时，审查容易退化成两种模式：逐行挑格式，看起来认真，实际缺陷收益接近零；或整体扫一眼给通过，信息量为零。两者都不是审查者偷懒，而是缺少可执行的默认动作。清单把“该看什么”变成不需要现场决策的流程，也让“没发现问题”成为可被追问的结论——如果清单里有“并发共享状态是否加锁”这一项，回答“没有共享状态”本身就是有价值的审查信息。\n\n清单会退化。项写得抽象（保证代码质量）就没人能用；项太多（三十条）会被整体跳过；只覆盖风格项，审查就变成风格指南复读。另一个边界是改动规模：一次几百行，审查者只能做浅层扫描，边界分支根本不会被展开，缺陷发现率随规模下降，所以清单必须配“拆小改动”这条流程约束，否则清单自身失效。还有意图缺失：描述里不写为什么，审查者无法判断正确性，只能评风格，这正是很多审查流于形式的根因。\n\n可验证的判断不需要主观争论。把一次审查的评论按四层分类计数，若风格类占多数，说明工具链缺 ruff 或没有提交前钩子；若边界类为零，说明失败路径没人看过。另一个可复现实验：对同一份代码先跑 ruff 再人工审查，人工评论里的格式类条目应显著减少——如果没减少，说明清单没有真正把格式项移出人的职责。",
+        "source": null,
+        "pitfalls": [
+          "审查只讨论命名与空行，真正的边界漏洞（空列表、None、并发写）无人过问。",
+          "清单写成“注意健壮性”这类抽象条目，审查者无法执行，等于没有清单。",
+          "一次改动几百行，审查者只能扫标题，边界分支根本没被展开。",
+          "用一句通过代替结论，没说明看过哪几层，问题被流程绿灯掩盖。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "06-04-06-o1",
+          "q": "一次代码审查里，最该优先确认的是哪一类问题？",
+          "options": [
+            "逻辑在边界输入下是否仍然正确",
+            "变量命名是否符合团队偏好",
+            "空行数量与导入排序是否整齐",
+            "每一行是否都配有注释"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 属于可交给格式化工具与 linter 的项，占用人的注意力收益最低；D 属于过度要求，注释应解释原因而非逐行覆盖。A 是机器无法替代的判断。",
+          "tag": "concept"
+        },
+        {
+          "id": "06-04-06-o2",
+          "q": "把格式问题交给 ruff 这类工具而不是人工审查，核心理由是什么？",
+          "options": [
+            "工具能理解业务意图，判断比人更准",
+            "人工审查格式更容易发现潜在缺陷",
+            "格式是确定性规则，工具判定稳定且不消耗人的注意力",
+            "工具能替代全部审查，人只需看 CI 是否绿"
+          ],
+          "answer": 2,
+          "explain": "A 夸大了工具能力，工具不理解意图；B 与事实相反，逐行看格式几乎不产生缺陷收益；D 把工具能判定的部分当成全部。C 说清了确定性问题该由确定性手段处理。",
+          "tag": "principle"
+        },
+        {
+          "id": "06-04-06-o3",
+          "q": "审查者只回复一句通过就批准了改动，最大的问题是什么？",
+          "options": [
+            "没有礼貌性地指出优点，影响作者积极性",
+            "违反流程，通过不是合法状态",
+            "会让 CI 变慢，因为缺少评论记录",
+            "没有留下看过哪几层的证据，缺陷可能被流程绿灯掩盖"
+          ],
+          "answer": 3,
+          "explain": "A 与缺陷检测无关；B 编造了状态合法性；C 把评论与构建时间错误关联。D 指出无信息的批准等于没有审查，这是清单要解决的失效模式。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "06-04-06-o4",
+          "q": "审查下面这段代码时，最该提出的问题是哪个？\ndef append_item(item, bucket=[]):\n    bucket.append(item)\n    return bucket",
+          "options": [
+            "缺少类型注解，应补上 list",
+            "默认参数是可变列表，多次调用会共享同一个列表",
+            "函数名应改成 add_item，动词更准确",
+            "应加一行 docstring 说明返回值"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 是改进项，不是缺陷；C 属于命名偏好，不影响行为。B 指出的是会产生错误结果的机制问题：默认值在定义时求值一次，并被所有调用共享。",
+          "tag": "practice"
+        },
+        {
+          "id": "06-04-06-o5",
+          "q": "团队审查耗时且经常漏掉逻辑问题，最该先做哪件事？",
+          "options": [
+            "要求所有改动必须两位资深工程师逐行看过",
+            "把审查清单增加到三十条，覆盖所有规范",
+            "接入 ruff 与提交前钩子挡掉格式问题，同时限制单次改动规模",
+            "取消审查，全部依赖 CI 的测试通过率"
+          ],
+          "answer": 2,
+          "explain": "A 增加人力但没改变注意力被格式消耗的结构；B 会让清单被整体跳过；D 放弃了测试覆盖不到的设计与边界判断。C 同时处理注意力被占用与改动过大两个根因。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "06-04-06-s1",
+          "task": "用 ast 写一个审查辅助脚本，扫描给定源码，输出四类问题：可变默认参数、裸 except、函数过长、缺 docstring，并按严重级别排序。",
+          "scaffold": "import ast\n\nMAX_LINES = 20\n\n\ndef check_source(source, max_lines=MAX_LINES):\n    tree = ast.parse(source)\n    findings = []\n    # 在这里遍历节点，填充 findings\n    return findings\n\n\nif __name__ == '__main__':\n    print(check_source('def f(x, acc=[]):\\n    return x\\n'))\n",
+          "solution": "import ast\n\nMAX_LINES = 20\n\n\ndef check_source(source, max_lines=MAX_LINES):\n    tree = ast.parse(source)\n    findings = []\n\n    for node in ast.walk(tree):\n        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):\n            for default in node.args.defaults:\n                if isinstance(default, (ast.List, ast.Dict, ast.Set)):\n                    findings.append({\n                        'line': node.lineno,\n                        'level': 'high',\n                        'kind': 'mutable-default',\n                        'detail': f'{node.name} 的默认值是可变容器',\n                    })\n            span = (node.end_lineno or node.lineno) - node.lineno + 1\n            if span > max_lines:\n                findings.append({\n                    'line': node.lineno,\n                    'level': 'medium',\n                    'kind': 'long-function',\n                    'detail': f'{node.name} 有 {span} 行，超过 {max_lines}',\n                })\n            if ast.get_docstring(node) is None and not node.name.startswith('_'):\n                findings.append({\n                    'line': node.lineno,\n                    'level': 'low',\n                    'kind': 'missing-docstring',\n                    'detail': f'{node.name} 没有 docstring',\n                })\n        if isinstance(node, ast.ExceptHandler) and node.type is None:\n            findings.append({\n                'line': node.lineno,\n                'level': 'high',\n                'kind': 'bare-except',\n                'detail': '裸 except 会吞掉所有异常',\n            })\n\n    order = {'high': 0, 'medium': 1, 'low': 2}\n    return sorted(findings, key=lambda f: (order[f['level']], f['line']))\n\n\nSAMPLE = '''\ndef collect(items, bucket=[]):\n    bucket.extend(items)\n    return bucket\n\n\ndef risky(path):\n    try:\n        open(path)\n    except:\n        pass\n    return None\n'''\n\n\nif __name__ == '__main__':\n    result = check_source(SAMPLE)\n    for item in result:\n        print(item['level'], item['line'], item['kind'], item['detail'])\n    kinds = {item['kind'] for item in result}\n    assert 'mutable-default' in kinds\n    assert 'bare-except' in kinds\n",
+          "checks": [
+            "能否识别列表、字典、集合字面量作为默认参数的情况",
+            "能否把裸 except（没有异常类型）与 except Exception 区分开",
+            "能否用 end_lineno 计算函数行数并标出超长函数",
+            "能否按 high、medium、low 的等级排序输出"
+          ],
+          "hints": [
+            "ast.walk 会遍历全部节点，函数与 except 各用一个分支处理",
+            "可变默认值只看 FunctionDef.args.defaults，关键字默认值在 kw_defaults 里",
+            "排序用 (等级权重, 行号) 元组做 key，输出顺序才稳定"
+          ]
+        }
+      ]
+    }
+  }
+}

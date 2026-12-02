@@ -1,0 +1,677 @@
+{
+  "topicId": "07-01",
+  "leaves": {
+    "07-01-01": {
+      "concept": {
+        "oneLine": "把整库放进单个文件、由进程内 C 库直接读写的关系型存储引擎",
+        "points": [
+          "SQLite 是嵌入式库而不是服务进程，程序通过函数调用直接读写数据库文件，没有网络往返也没有账号体系。",
+          "Python 的 sqlite3 连接默认处于隐式事务模式，增删改语句前自动开事务，必须显式提交才真正落盘。",
+          "写事务在整个数据库文件上加排他锁，同一时刻只允许一个写者，其余写者只能等待 busy timeout 然后报错。",
+          "它适合单机、读多写少、数据量在 GB 以内的场景；多机共享文件或高并发写要换成客户端-服务器型数据库。"
+        ],
+        "terms": [
+          { "name": "隐式事务（isolation_level）", "def": "Python 3.12 之前的默认行为：执行增删改前自动 BEGIN，需要手动 commit 才生效。" },
+          { "name": "WAL 模式", "def": "预写日志模式，写者追加日志而读者读旧快照，读写可以并发而不互相阻塞。" },
+          { "name": "busy timeout", "def": "遇到锁时最多等待的毫秒数，超时便抛 database is locked 而不是无限排队。" },
+          { "name": "参数化占位符", "def": "用问号或命名参数传值，由驱动负责转义绑定，避免字符串拼接带来的注入风险。" }
+        ]
+      },
+      "principle": {
+        "body": "SQLite 不是数据库服务，而是链接进宿主进程的 C 库：sqlite3.connect 只打开文件句柄并初始化页缓存，每条 SQL 都由进程内的 B 树模块直接读写该文件，不经过 socket 与账号认证，因此单语句延迟极低，也没有跨进程连接复用这一层。事务边界由 Python 3.12 前的 isolation_level 默认值控制：驱动在第一条 INSERT、UPDATE、DELETE 前自动发送 BEGIN，SELECT 不开事务。execute 成功只代表语句进入当前事务，数据还在页缓存与回滚日志里，只有 commit 才落盘，close 而未 commit 会回滚。3.12 起可用 autocommit 属性让调用方完全显式地 begin 与 commit，而部分版本的 DDL 仍会隐式提交，稳妥写法是用 with conn: 包住整段写操作。\n\n并发模型是第二个关键。回滚日志模式下写事务在整库文件上取排他锁，写期间读者被阻塞；WAL 模式把改动追加到旁路日志，读者读自己的快照，读写可并发，但写者依旧只有一个。因此写吞吐上限就是单写者串行，第二个写者要等到 busy timeout 耗尽后抛 database is locked。\n\n设计动因是换取零部署：没有服务进程就没有端口、账号与运维窗口，拷走一个文件即完整备份，代价是把并发控制与权限校验让给应用层。边界因此明确：多进程或多机高并发写、需要行级锁与多写者、库文件放在网络文件系统上使文件锁不可靠，这些条件下继续用 SQLite 只会得到锁超时或文件损坏，应换客户端-服务器型数据库。\n\n三条可验证判断：另开连接时 A 未提交的 INSERT 对 B 不可见；A 不 commit 直接 close 后重连，插入的行不存在；把 journal_mode 切到 WAL 后重跑，B 的读不再被 A 的写阻塞。",
+        "source": null,
+        "pitfalls": [
+          "只调用 execute 不调用 commit，进程退出时隐式回滚，控制台看着成功的数据一行都没留下。",
+          "为省事给 connect 传 check_same_thread=False 后多线程共用一个连接，游标互相踩踏，出现难以复现的 ProgrammingError。",
+          "把库文件放在共享目录里让多台机器同时写，网络文件系统的锁语义不完整，最终得到损坏的数据库文件。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-01-01-o1",
+          "q": "与客户端-服务器型数据库相比，sqlite3 最本质的结构差别是什么？",
+          "options": [
+            "它以库的形式运行在应用进程内，直接读写数据库文件，没有独立服务进程",
+            "它把数据全部存放在内存里，进程退出即丢失，因此只适合做临时缓存",
+            "它通过本地回环端口的网络协议通信，只是把服务装在了同一台机器上",
+            "它只支持单表查询，不支持 JOIN 与事务，属于键值存储的一种变体"
+          ],
+          "answer": 0,
+          "explain": "A 正确指出库嵌入进程、无独立服务这一结构差异。B 说数据只在内存是错的，数据落在单个文件里且持久；C 把本地部署与嵌入式混淆，SQLite 根本不开端口；D 是事实错误，JOIN 与事务都支持。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-01-01-o2",
+          "q": "连接 A 执行 INSERT 后不提交，连接 B 在同一张表上 SELECT 读不到新行，直接机制是什么？",
+          "options": [
+            "SELECT 命中自己的页缓存快照，B 读到的是它连接建立时的旧缓存副本",
+            "改动还在 A 的未提交事务里，未 commit 前对其他连接不可见，关连接还会回滚",
+            "INSERT 先写进预写日志，需要后台线程异步合并，合并完成前谁也读不到",
+            "B 的连接缺少读权限，SQLite 在跨连接读取时默认拒绝返回未提交的数据"
+          ],
+          "answer": 1,
+          "explain": "B 指出的正是事务可见性：未提交改动不对外可见。A 把隔离归因成页缓存巧合，与真实机制不符；C 描述的异步合并并不存在；D 编造了权限概念，SQLite 库内没有账号体系。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-01-01-o3",
+          "q": "下面写法的问题在哪里：conn.execute(\"INSERT INTO t VALUES (1)\") 之后直接 conn.close()？",
+          "options": [
+            "execute 不接受字面量 SQL，必须先 prepare，否则语句不会被解析执行",
+            "close 是幂等操作，重复关闭会抛异常，真正的问题是缺少 try 包裹",
+            "没有 commit，close 会回滚当前事务，插入的行不会落盘，看似成功实则丢失",
+            "INSERT 之后必须调用 cursor.fetchall() 才会执行，否则语句被丢弃"
+          ],
+          "answer": 2,
+          "explain": "C 命中要点：隐式事务未提交，close 触发回滚。A 与 D 都误判了执行时机，语句其实已进入当前事务；B 把问题指向 close 的幂等性，与数据丢失无关。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-01-01-o4",
+          "q": "执行这段代码后打印的结果是什么？\nconn.execute(\"CREATE TABLE t(x)\")\nconn.execute(\"INSERT INTO t VALUES (1)\")\nconn.commit()\nconn.execute(\"INSERT INTO t VALUES (2)\")\nconn.close()\nprint(sqlite3.connect(path).execute(\"SELECT count(*) FROM t\").fetchone()[0])",
+          "options": [
+            "3，两条 INSERT 都执行过，建表语句本身也算一行记录",
+            "2，commit 会把之后的改动一并提交，两条插入都会留下",
+            "抛出异常，因为 close 之后不能再连接同一个数据库文件",
+            "1，第二条 INSERT 未提交，close 时回滚，只剩已提交的那一行"
+          ],
+          "answer": 3,
+          "explain": "D 正确：只有 commit 之前的那一行存活。A 把建表当成数据行，还忽略了回滚；B 误以为 commit 会覆盖之后的语句，它只覆盖当时的事务；C 编造了文件锁定，close 后可以重连。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-01-01-o5",
+          "q": "采集服务由 8 个进程同时往同一份数据高频写入，单机部署，日均 40 万行，当前频繁报 database is locked。最合适的处置是？",
+          "options": [
+            "把 busy timeout 调到 60 秒，让写者排队等待，其余不动",
+            "换成客户端-服务器型数据库，由服务进程统一管理多写者与行级锁",
+            "把 journal_mode 改成 WAL，写并发能力就已经足够",
+            "给写入字段加索引，提高插入速度，从而缩短持锁时间"
+          ],
+          "answer": 1,
+          "explain": "B 从并发模型上解决：多写者需要数据库层面的行锁与服务进程。A 只是延长等待，8 个写者串行排队会让延迟累积到不可用；C 的 WAL 仍只允许一个写者，读写并发不等于写写并发；D 会让插入更慢，方向相反。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-01-01-s1",
+          "task": "用 sqlite3 实现带事务的批量导入函数：先建表，再在单个事务里插入若干行，故意在中途抛出约束异常，验证整批回滚；随后用正常批次验证全部落盘，并打印两种情形下的最终行数。",
+          "scaffold": "import sqlite3\n\nDB = \"demo.db\"\n\n\ndef import_rows(db_path, rows):\n    \"\"\"在单个事务内批量写入，任何一行失败则整批回滚。\"\"\"\n    conn = sqlite3.connect(db_path)\n    try:\n        conn.execute(\n            \"CREATE TABLE IF NOT EXISTS item(\"\n            \"id INTEGER PRIMARY KEY, name TEXT NOT NULL)\"\n        )\n        # 在这里完成批量插入，并保证原子性\n        pass\n    finally:\n        conn.close()\n\n\ndef count_rows(db_path):\n    conn = sqlite3.connect(db_path)\n    try:\n        return conn.execute(\"SELECT count(*) FROM item\").fetchone()[0]\n    finally:\n        conn.close()\n\n\nif __name__ == \"__main__\":\n    print(count_rows(DB))",
+          "solution": "import sqlite3\n\nDB = \"demo.db\"\n\n\ndef import_rows(db_path, rows):\n    \"\"\"在单个事务内批量写入，任何一行失败则整批回滚。\"\"\"\n    conn = sqlite3.connect(db_path)\n    try:\n        conn.execute(\n            \"CREATE TABLE IF NOT EXISTS item(\"\n            \"id INTEGER PRIMARY KEY, name TEXT NOT NULL)\"\n        )\n        with conn:\n            conn.executemany(\"INSERT INTO item(name) VALUES (?)\", rows)\n        return len(rows)\n    finally:\n        conn.close()\n\n\ndef count_rows(db_path):\n    conn = sqlite3.connect(db_path)\n    try:\n        return conn.execute(\"SELECT count(*) FROM item\").fetchone()[0]\n    finally:\n        conn.close()\n\n\nif __name__ == \"__main__\":\n    good = [(\"alpha\",), (\"beta\",), (\"gamma\",)]\n    import_rows(DB, good)\n    print(\"正常批次后行数:\", count_rows(DB))\n\n    bad = [(\"delta\",), (\"epsilon\",), (None,)]\n    try:\n        import_rows(DB, bad)\n    except sqlite3.IntegrityError as exc:\n        print(\"捕获异常:\", exc)\n    print(\"失败批次后行数:\", count_rows(DB))",
+          "checks": [
+            "能否说明 with conn: 在异常路径上执行的是回滚而不是提交",
+            "失败批次之后行数是否仍然是 3，说明整批没有被部分写入",
+            "是否用问号占位符传值，而不是把值拼进 SQL 字符串",
+            "finally 里是否关闭连接，异常路径也不会泄漏句柄"
+          ],
+          "hints": [
+            "先想清楚「整批要么全成要么全不成」对应哪种语句包裹方式",
+            "把插入放进 try 块里观察异常类型，非空约束被违反会抛 IntegrityError",
+            "用两次计数对照：一次在成功批次后，一次在失败批次后"
+          ]
+        }
+      ]
+    },
+    "07-01-02": {
+      "concept": {
+        "oneLine": "跟踪对象改动、在需要时按依赖顺序统一发出 SQL 的一次性工作单元",
+        "points": [
+          "Session 是工作单元加身份映射：add 只登记对象，flush 才把积压的增删改按依赖顺序发送到数据库。",
+          "同一 Session 内同一主键只对应一个 Python 对象，两次按主键取值命中身份映射，不会重复发 SELECT。",
+          "commit 等于 flush 加事务提交；默认 expire_on_commit 为真，提交后对象属性失效，下次访问会重新查询。",
+          "Session 不是线程安全的，正确粒度是每请求一个，而不是整个进程共享一个全局单例。"
+        ],
+        "terms": [
+          { "name": "工作单元（Unit of Work）", "def": "把一次业务操作里的所有对象改动攒起来，在 flush 时统一按依赖排序写回。" },
+          { "name": "身份映射（Identity Map）", "def": "Session 内部以主键为键的对象字典，保证同一行在内存里只有一个实体。" },
+          { "name": "flush 与 commit", "def": "flush 只发 SQL 不提交事务，commit 先 flush 再提交，二者不是同义词。" },
+          { "name": "expire_on_commit", "def": "提交后把实例属性标记为过期，下次访问触发重新加载，该开关默认开启。" }
+        ]
+      },
+      "principle": {
+        "body": "Session 不是数据库连接的包装，而是一次工作单元。session.add(obj) 只把对象放进待处理集合并在对象上挂一个状态标记，此刻一条 SQL 都不会发出；等到 flush 被触发——显式调用、执行查询前的自动 flush、或 commit 内部的 flush——Session 才遍历所有待处理对象，按外键依赖做拓扑排序，把 INSERT、UPDATE、DELETE 组成批次发出去。因此业务代码只改对象，SQL 的时机与顺序由 Session 决定。\n\n身份映射是第二个机制。Session 用主键索引已经加载的实体，按主键取两次只有第一次发 SELECT，第二次直接返回同一个对象，两次结果用 is 判断为真。这让「改了两处引用」不会互相覆盖，但也意味着 Session 里读到的是自己缓存的状态：别处用原生 SQL 改了行，Session 不知道。commit 后默认 expire_on_commit 为真，所有实例属性被标记过期，下一次属性访问才重新 SELECT，这既保证读到新值，也是「提交后再遍历列表触发 N 次查询」的来源。\n\n设计动因是把状态跟踪和 SQL 发送解耦：领域代码只表达「这个字段要变成什么」，批量化与顺序交给工作单元，减少往返并自动处理父子表插入顺序。代价是隐式性——SQL 何时发出不可见，一次属性访问可能触发一次往返。Session 也不是线程安全的，因为它持有可变的对象状态与事务上下文；正确粒度是每请求创建一个，由工厂生成，而不是全进程共享一个单例。\n\n失效边界有三类：跨线程或跨协程共享同一个 Session，会得到交叉事务与难以复现的状态错乱；Session 生命周期过长，身份映射无界增长且数据陈旧；在 Session 之外用原生 SQL 改数据，缓存与库脱节。可验证的判断：开启回显后 add 一条记录看不到 INSERT，flush 后才出现；同一主键 get 两次只产生一条 SELECT；把 expire_on_commit 设为 False，commit 后访问属性不再发查询。",
+        "source": null,
+        "pitfalls": [
+          "把 Session 做成模块级全局对象，多线程请求共用，事务互相吞并，出错时只能看到一串状态不一致。",
+          "以为 commit 之后对象还能直接读旧字段，没注意属性已被标记过期，在循环里逐个访问打出成百次 SELECT。",
+          "在 Session 之外用原生 SQL 改了同一行，Session 缓存仍是旧值，提交时把别人的修改覆盖掉。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-01-02-o1",
+          "q": "Session 与 Connection 的职责差别，哪一项描述最准确？",
+          "options": [
+            "Session 是 Connection 的别名，二者都只负责发送原始 SQL 并返回结果集",
+            "Connection 负责跟踪实体状态，Session 只负责打开和关闭数据库连接",
+            "Session 跟踪实体改动并按工作单元统一发送 SQL，Connection 是它借用的物理通道",
+            "Session 只能在异步场景使用，同步场景必须直接用 Connection 执行 SQL"
+          ],
+          "answer": 2,
+          "explain": "C 区分了工作单元与物理通道两层。A 把二者当同义词，忽略了实体状态跟踪；B 把职责对调了，跟踪实体的是 Session；D 编造了同步异步的强制划分，同步场景同样用 Session。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-01-02-o2",
+          "q": "调用 session.add(obj) 之后，为什么在回显日志里看不到对应的 INSERT？",
+          "options": [
+            "add 只登记对象状态，SQL 要等到 flush 时按依赖顺序统一发出",
+            "add 把对象写进本地文件缓存，需要额外调用同步方法才会写入数据库",
+            "INSERT 被延迟到 Session 被垃圾回收时执行，这是连接释放的副作用",
+            "add 只对已持久化对象生效，新对象必须先 commit 才能进入待处理集合"
+          ],
+          "answer": 0,
+          "explain": "A 说明工作单元的核心：登记与发送分离。B 编造了本地文件缓存这一层；C 把延迟执行归因于垃圾回收，实际由 flush 触发；D 说反了，新对象正是 add 的主要对象。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-01-02-o3",
+          "q": "下面的用法错在哪里：在模块顶层写 session_factory 后立刻调用一次，各线程直接导入这个实例来用。",
+          "options": [
+            "工厂返回的是类，直接调用会抛 TypeError，必须先把它实例化成对象",
+            "这个实例不是线程安全的，跨线程共享会让事务互相干扰并出现状态错乱",
+            "模块级对象无法被 import，Python 会拒绝导入可变的全局实例",
+            "绑定必须在每次使用前重新指定，否则连接池会被这个对象独占"
+          ],
+          "answer": 1,
+          "explain": "B 点中要害：Session 持有可变状态与事务上下文，不能跨线程共享。A 说错，工厂返回可调用对象，调用它是正常用法；C 与 D 都是编造的限制，模块级实例可被导入，绑定也不需要每次重设。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-01-02-o4",
+          "q": "执行下面这段代码，两次取值用 is 判断的结果是什么？\nwith Session(engine) as s:\n    u1 = s.get(User, 1)\n    u2 = s.get(User, 1)\n    print(u1 is u2)",
+          "options": [
+            "False，两次 get 各发一条 SELECT，得到两个互相独立的实体对象",
+            "True，但两条 SELECT 都发了，只是返回时被合并成同一个对象",
+            "False，第二次 get 直接返回 None，因为该主键已被第一次占用",
+            "True，第二次命中身份映射，没有再发出任何 SELECT"
+          ],
+          "answer": 3,
+          "explain": "D 正确：身份映射按主键缓存实体，第二次直接返回同一对象且不打 SQL。A 与 B 都以为会再发一次查询，B 甚至自相矛盾地承认是同一对象；C 编造了主键占用导致返回 None 的行为。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-01-02-o5",
+          "q": "一个 Web 服务要为每个请求提供数据库访问，请求内可能多次查询与写入。Session 的生命周期应该怎么安排？",
+          "options": [
+            "每请求创建一个 Session，请求结束时关闭，事务边界与请求边界对齐",
+            "全进程共享一个 Session，减少创建开销，靠加锁保证并发安全",
+            "每个查询函数内部各自新建 Session，用完即关，避免任何状态残留",
+            "应用启动时创建一个 Session 并设为全局单例，请求之间复用连接上下文"
+          ],
+          "answer": 0,
+          "explain": "A 让事务边界与请求边界一致，是标准做法。B 与 D 都是全局共享，Session 非线程安全且会让事务互相污染；C 让同一请求内的多次操作落在不同事务里，无法保证原子性，也丢掉了身份映射的收益。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-01-02-s1",
+          "task": "用 SQLAlchemy 2.0 写一个可运行例子：定义模型，用 Session 插入一行，演示 add 之后未 flush 时查询拿不到、flush 后能拿到，并验证两次按主键取值指向同一对象。",
+          "scaffold": "from sqlalchemy import String, create_engine, select\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass User(Base):\n    __tablename__ = \"user_account\"\n    id: Mapped[int] = mapped_column(primary_key=True)\n    name: Mapped[str] = mapped_column(String(30))\n\n\ndef main():\n    engine = create_engine(\"sqlite+pysqlite:///:memory:\")\n    Base.metadata.create_all(engine)\n    with Session(engine) as session:\n        # 在这里完成：新增对象、观察 flush 前后差异、验证身份映射\n        pass\n\n\nif __name__ == \"__main__\":\n    main()",
+          "solution": "from sqlalchemy import String, create_engine, select\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass User(Base):\n    __tablename__ = \"user_account\"\n    id: Mapped[int] = mapped_column(primary_key=True)\n    name: Mapped[str] = mapped_column(String(30))\n\n\ndef main():\n    engine = create_engine(\"sqlite+pysqlite:///:memory:\")\n    Base.metadata.create_all(engine)\n\n    # autoflush 默认开启，查询前会自动 flush；关掉才能看清 flush 的边界\n    with Session(engine, autoflush=False) as session:\n        user = User(name=\"ada\")\n        session.add(user)\n\n        before = session.execute(select(User)).scalars().all()\n        print(\"flush 前查询条数:\", len(before))\n\n        session.flush()\n        after = session.execute(select(User)).scalars().all()\n        print(\"flush 后查询条数:\", len(after))\n\n        first = session.get(User, user.id)\n        second = session.get(User, user.id)\n        print(\"身份映射同一对象:\", first is second)\n\n        session.commit()\n        print(\"提交后主键:\", user.id)\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否解释 flush 与 commit 的区别，并说明演示里为什么要关掉 autoflush",
+            "flush 前查询条数为 0、flush 后为 1，两组输出能否稳定复现",
+            "同一主键两次取值是否返回同一对象，用 is 判断为 True",
+            "commit 后访问主键属性是否在会话内完成，而不是等到会话关闭后报脱离错误"
+          ],
+          "hints": [
+            "先确认 add 与 flush 各自改变了什么状态，再决定把查询插在哪里",
+            "如果 flush 前查询就已经返回一条，检查 autoflush 是否还在生效",
+            "对象的使用要留在 with 块内，避免会话关闭后属性过期导致访问异常"
+          ]
+        }
+      ]
+    },
+    "07-01-03": {
+      "concept": {
+        "oneLine": "池限制同时占用的连接数，N+1 让一次列表渲染退化成成百次往返",
+        "points": [
+          "连接池复用已建立的物理连接，池大小加溢出额度就是同一时刻能持有连接的请求上限。",
+          "连接在事务结束才归还，长事务等于长期占坑，请求一多就排到等待超时然后抛错。",
+          "N+1 指先查一次主表、再对每行各查一次关联表，语句数随行数线性增长。",
+          "批量预加载把 N+1 压成固定条数，按关系方向与子集合规模在两条路线里选。"
+        ],
+        "terms": [
+          { "name": "池大小与溢出额度", "def": "常驻连接数与允许临时超出的数量，两者之和是并发持连的上限。" },
+          { "name": "取连接超时", "def": "池中无空闲连接时最多等待的秒数，超时抛错而不是无限挂起。" },
+          { "name": "取前探测", "def": "取出连接前先做一次轻量往返，把已被服务端断开的死连接剔除。" },
+          { "name": "N+1 查询", "def": "一次列表查询加每行一次关联查询，总语句数等于行数加一。" }
+        ]
+      },
+      "principle": {
+        "body": "连接池的本质是一组可复用的物理连接。取用时从空闲队列拿一个，事务结束时归还；池中常驻若干个，允许临时超出若干，两者之和就是同一时刻能持有连接的请求数上限。取不到时空闲队列阻塞等待，超过等待阈值抛超时异常。因此池大小限制的是并发持连数，不是每秒查询数：一个持有连接三十秒的慢请求，其占坑成本等于几百个毫秒级请求。\n\n连接只在事务边界归还，这是最容易被忽略的一点。会话在提交或回滚之后才把连接放回池里，所以一个开着事务去做网络调用的函数会把连接一直攥在手里；并发一上来，所有请求都卡在取连接上，表现为整站超时而不是数据库报错。另一类失效是死连接：服务端或中间网络设备掐掉空闲连接后，池里留着一批不可用句柄，取出即失败，需要取前探测或在回收周期里主动淘汰旧连接。\n\nN+1 来自懒加载。先执行一条主查询拿到 N 行，随后访问每行的关联属性各触发一条查询，总数变成 N+1。它在几十行数据时几乎无感，在列表页放大到上千行时就把往返延迟累加成秒级。修复手段是显式预加载：批量 IN 查询把关联行一次取回，语句数固定为二；JOIN 预加载一次取回，语句数固定为一，但一对多时会把主表行按子行数复制，传输量放大。选哪个取决于关系方向与子集合规模。\n\n可验证的判断：把池上限设为 1、并发开两个事务，第二个会等到超时后报错；把列表查询从逐行访问关联属性改成批量预加载，语句计数从行数加一降到固定两条，且不再随行数增长。",
+        "source": null,
+        "pitfalls": [
+          "循环里逐条访问关联属性，一条列表页打出上千次 SQL，把毫秒级查询堆成秒级响应。",
+          "在事务里做外部调用，连接被占住几十秒，并发稍高就把连接池耗尽，表现为全站排队。",
+          "只调大池上限来救超时，数据库侧的连接上限先被打满，问题从应用层转移到数据库。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-01-03-o1",
+          "q": "连接池的容量上限限制的到底是什么？",
+          "options": [
+            "每秒可以执行的 SQL 条数上限，超出部分会被排队丢弃",
+            "单个请求内部可以打开的游标数量，用于控制结果集占用内存",
+            "数据库实例允许创建的最大表数量，与并发访问没有关系",
+            "同一时刻能持有连接的请求数量，连接在事务结束才归还"
+          ],
+          "answer": 3,
+          "explain": "D 说清了池的经济学：限制的是持连并发，不是吞吐。A 把并发数当成每秒查询上限，二者不是一回事；B 混淆了游标与连接两个层次；C 与池毫无关系。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-01-03-o2",
+          "q": "为什么一个在事务中执行慢速外部调用的函数，会拖垮整个服务的数据库访问？",
+          "options": [
+            "外部调用会抢占 CPU，使数据库连接无法被调度执行",
+            "事务未结束时连接不归还，池中可用连接被逐个占满，其余请求卡在取连接上",
+            "外部调用会清空池中所有连接的空闲标记，池必须整体重建",
+            "慢调用触发了数据库的锁升级，使所有查询排队等待"
+          ],
+          "answer": 1,
+          "explain": "B 命中归还时机这一机制：占着连接不还，池被慢慢抽干。A 把连接占用归因为 CPU 争用；C 编造了标记被清空的行为；D 混淆了应用层连接池与数据库锁。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-01-03-o3",
+          "q": "某列表接口在数据量变大后明显变慢，写法是先查出订单列表、再在循环里访问 order.user.name，根因是什么？",
+          "options": [
+            "每行访问关联属性各触发一次查询，语句数随行数线性增长",
+            "字符串格式化开销随行数增长，应改用更快的拼接方式",
+            "列表推导式比 for 循环慢，应该改成映射函数调用",
+            "连接池容量不足，应先把池上限调到行数以上"
+          ],
+          "answer": 0,
+          "explain": "A 指出 N+1：一次主查询加每行一次关联查询。B 把开销错归到格式化；C 是无依据的性能判断，循环写法不是瓶颈；D 即使把池调大也改变不了语句数，方向错误。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-01-03-o4",
+          "q": "orders 共 20 条，执行下面这段代码后总 SQL 条数是多少？\norders = session.execute(select(Order)).scalars().all()\nfor o in orders:\n    print(o.user.name)",
+          "options": [
+            "1 条，ORM 会把关联表自动拼进同一条查询",
+            "20 条，主查询与关联查询合并计算",
+            "21 条，一条主查询加每行一条关联查询",
+            "40 条，每行要分别查用户与订单明细"
+          ],
+          "answer": 2,
+          "explain": "C 是 N+1 的标准计数：一条主查询加二十条关联查询。A 假设了并不存在的自动 JOIN，懒加载不会自动拼接；B 漏掉了主查询本身；D 多算了一份明细查询，题目只访问了 user 这一个关联属性。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-01-03-o5",
+          "q": "订单列表页要展示每单的客户名，一页 50 条，客户与订单是多对一关系。预加载方式选哪个更合适？",
+          "options": [
+            "用 JOIN 预加载把客户表一次连进来，多对一时不会放大主表行数",
+            "用批量 IN 预加载一定更快，因为它总是只发两条查询",
+            "两种都不需要，关闭懒加载即可让属性访问不再发 SQL",
+            "给客户外键列建索引，这样就不用做任何预加载了"
+          ],
+          "answer": 0,
+          "explain": "A 正确：多对一时 JOIN 不产生行膨胀，一次查询即可。B 的说法过于绝对，批量预加载是两条查询，在子集合很大时更省传输但并非总是更快；C 关闭懒加载会让访问属性直接报错而不是变快；D 索引降低单次查询成本，改变不了语句数量。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-01-03-s1",
+          "task": "用 sqlite3 手动制造并度量 N+1：建两张表并插入三十条主记录与关联记录，先用循环逐条查询统计语句数，再用一条 JOIN 批量取回并按主记录聚合，对比两种实现的语句数与耗时。",
+          "scaffold": "import sqlite3\nimport time\n\n\ndef build(conn):\n    conn.executescript(\n        \"\"\"\n        CREATE TABLE author(id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n        CREATE TABLE book(id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL, title TEXT NOT NULL);\n        \"\"\"\n    )\n\n\ndef n_plus_one(conn):\n    \"\"\"返回 (语句数, 按作者聚合的结果)。\"\"\"\n    ...\n\n\ndef single_query(conn):\n    \"\"\"返回 (语句数, 按作者聚合的结果)。\"\"\"\n    ...\n\n\nif __name__ == \"__main__\":\n    conn = sqlite3.connect(\":memory:\")\n    build(conn)\n    print(n_plus_one(conn)[0], single_query(conn)[0])",
+          "solution": "import sqlite3\nimport time\n\n\ndef build(conn):\n    conn.executescript(\n        \"\"\"\n        CREATE TABLE author(id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n        CREATE TABLE book(id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL, title TEXT NOT NULL);\n        \"\"\"\n    )\n    conn.executemany(\n        \"INSERT INTO author(name) VALUES (?)\", [(f\"a{i}\",) for i in range(30)]\n    )\n    conn.executemany(\n        \"INSERT INTO book(author_id, title) VALUES (?, ?)\",\n        [(i % 30 + 1, f\"b{i}\") for i in range(90)],\n    )\n    conn.commit()\n\n\ndef n_plus_one(conn):\n    counter = 0\n    authors = conn.execute(\"SELECT id, name FROM author ORDER BY id\").fetchall()\n    counter += 1\n    grouped = []\n    for author_id, name in authors:\n        titles = conn.execute(\n            \"SELECT title FROM book WHERE author_id = ? ORDER BY id\", (author_id,)\n        ).fetchall()\n        counter += 1\n        grouped.append((name, [t for (t,) in titles]))\n    return counter, grouped\n\n\ndef single_query(conn):\n    counter = 1\n    flat = conn.execute(\n        \"SELECT a.name, b.title FROM author AS a \"\n        \"JOIN book AS b ON b.author_id = a.id ORDER BY a.id, b.id\"\n    ).fetchall()\n    merged = {}\n    for name, title in flat:\n        merged.setdefault(name, []).append(title)\n    return counter, list(merged.items())\n\n\nif __name__ == \"__main__\":\n    conn = sqlite3.connect(\":memory:\")\n    build(conn)\n\n    start = time.perf_counter()\n    count_a, rows_a = n_plus_one(conn)\n    spent_a = time.perf_counter() - start\n\n    start = time.perf_counter()\n    count_b, rows_b = single_query(conn)\n    spent_b = time.perf_counter() - start\n\n    print(\"逐条查询语句数:\", count_a, \"结果条数:\", len(rows_a))\n    print(\"JOIN 查询语句数:\", count_b, \"结果条数:\", len(rows_b))\n    print(\"两种结果一致:\", rows_a == rows_b)\n    print(f\"逐条耗时 {spent_a:.4f}s，JOIN 耗时 {spent_b:.4f}s\")\n    conn.close()",
+          "checks": [
+            "能否说出 N+1 场景下语句数等于主表行数加一，并在输出里对上这个数",
+            "两次实现的返回结构是否一致，都按作者聚合成三十条",
+            "是否记录并对比了耗时，说明语句数是根因而耗时是结果",
+            "能否指出这条 JOIN 在子行很多时会产生行膨胀，可以改用批量 IN 查询"
+          ],
+          "hints": [
+            "先只数执行次数，别看耗时，语句数才是根因",
+            "JOIN 会把一对多展平，记得按作者聚合后再和逐条版本对比",
+            "把关联行数从九十调到九百再跑一次，看两种实现的语句数各自怎么变"
+          ]
+        }
+      ]
+    },
+    "07-01-04": {
+      "concept": {
+        "oneLine": "把表结构变更写成有先后关系、可反复执行的脚本，与代码同版本发布",
+        "points": [
+          "迁移脚本用自身标识与父标识串成链，数据库里一张版本表记录当前走到哪一步。",
+          "自动生成只对比模型与库的表层差异，列改名、数据回填、默认值切换都要人工补写。",
+          "已上线的迁移不能再改写，否则不同环境的版本号相同而实际结构不同，产生结构漂移。",
+          "破坏性变更拆成加列、双写回填、删列三步，保证滚动发布期间新旧代码都能跑。"
+        ],
+        "terms": [
+          { "name": "版本标识与父标识", "def": "迁移脚本的自身标识与它所依赖的上一个脚本标识，二者构成有向无环的执行链。" },
+          { "name": "版本表", "def": "数据库里记录当前所处迁移节点的单行表，是判断是否已升级的唯一依据。" },
+          { "name": "自动生成", "def": "比较模型元数据与数据库实际结构产出差异脚本，必须人工复核后才能提交。" },
+          { "name": "结构漂移", "def": "同一版本号对应的实际表结构在不同环境不一致，代码行为随之分叉。" }
+        ]
+      },
+      "principle": {
+        "body": "迁移系统的核心是一张记录版本的元数据表。每个迁移脚本带自身标识与父标识，所有脚本因此组成一张有向无环图；数据库里那张单行表存着当前所处的节点。升级时工具从当前节点出发沿图向前逐条执行，降级时反向执行。理解这一点就能推出两个结论：脚本一旦被某个环境执行过就不能再改写，因为版本标识已经落库；多个分支并行开发时各自新增节点，合并时需要一个同时指向两个父节点的汇聚节点。\n\n自动生成只是差异比较，不是设计。它把模型的元数据与数据库里实际存在的结构做对比，产出建表、加列、改类型、建索引这类语句；但列改名会退化成「删旧列加新列」，数据随之丢失；数据回填、约束的迁移期校验、默认值的切换它都不处理。因此自动生成的脚本必须逐行复核，把不可逆或破坏性的部分改写成分步操作。把生成结果当成可信输出直接提交，是结构漂移最常见的来源。\n\n破坏性变更要拆成跨版本的三步：先加新列并允许为空，让旧代码继续跑；再在新旧代码里双写并回填历史数据；确认无旧读者后才删除旧列。这样任意时刻的新旧进程都能在同一份结构上工作，滚动发布与回滚都不会炸。执行顺序同样重要：迁移必须在应用启动之前完成，而不是由应用进程启动时顺手建表，否则多个实例并发建表会互相冲突，也会让结构版本与代码版本错位。\n\n可验证的判断：升级到最新版本后，版本表里只有一行且等于最新的节点标识；对同一个库连续执行两次升级，第二次不产生任何结构变更；在模型上加一列但不生成迁移，自动生成的差异会把它报出来，说明模型与库确实不一致。失效边界集中在不可逆操作：删列、收窄类型、合并表在降级时无法还原数据，只能靠前滚修复，这类迁移必须先在副本上演练。",
+        "source": null,
+        "pitfalls": [
+          "只改模型不生成迁移，本地库因为自动建表看着正常，线上表结构缺列，一发布就报未知列。",
+          "改写已经执行过的迁移脚本，各环境版本号相同而结构不同，排查时看到的现象互相矛盾。",
+          "把删列与加列写在同一个迁移里，降级脚本无法还原被删数据，回滚等于永久丢数据。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-01-04-o1",
+          "q": "迁移脚本里的自身标识与父标识共同决定了什么？",
+          "options": [
+            "脚本的文件名与创建时间，用于排序和展示历史",
+            "脚本之间的父子关系，从而确定升级与降级的执行顺序",
+            "数据库连接串与目标方言，决定脚本在哪台库上执行",
+            "模型类的导入路径，用于自动生成时定位元数据"
+          ],
+          "answer": 1,
+          "explain": "B 说明了二者构成的有向无环链，执行顺序由它决定。A 把标识当成文件名与时间戳，那只是展示信息；C 的连接信息在配置里而不在标识里；D 混淆了元数据来源与版本标识。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-01-04-o2",
+          "q": "为什么已经执行过的迁移脚本不应再被修改？",
+          "options": [
+            "工具会对脚本内容做哈希校验，变化后拒绝启动",
+            "脚本被缓存进数据库的存储过程，改动不会生效",
+            "修改会让脚本的字符编码变化，导致解析失败",
+            "版本标识已落库，改动让同一标识对应不同结构，环境之间产生漂移"
+          ],
+          "answer": 3,
+          "explain": "D 是根因：版本标识是契约，内容改了契约就失效。A 编造了哈希校验；B 说迁移被存成存储过程不符合事实；C 把结构问题错归到编码层面。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-01-04-o3",
+          "q": "自动生成发现模型里某列改了名字，直接把生成结果提交会有什么后果？",
+          "options": [
+            "脚本会使用改名语法，数据完好无损地迁移到新列名下",
+            "生成会失败并提示手工处理，因此不可能被提交出去",
+            "会退化成删旧列加新列，旧列里的数据随之丢失",
+            "只会更新列注释，实际结构与列名都不发生变化"
+          ],
+          "answer": 2,
+          "explain": "C 点出差异比较的局限：改名被识别为一删一加。A 高估了自动生成的能力，改名语义它无法推断；B 与实际相反，生成会成功但内容危险；D 把结构变更说成注释变更，方向完全错。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-01-04-o4",
+          "q": "两个迁移文件：0001 自身标识为 a、父标识为空；0002 自身标识为 b、父标识为 a。当前库的版本表记录的是 a。执行升级到 b 会发生什么？",
+          "options": [
+            "只执行 0002，因为它还没被应用，0001 被跳过",
+            "从 0001 开始重新执行全部脚本，保证顺序完整",
+            "报错退出，因为版本表里还没有 b 的记录",
+            "先降级到空库，再连续升级两次才能到达 b"
+          ],
+          "answer": 0,
+          "explain": "A 符合增量升级语义：当前节点是 a，只需前进一步到 b。B 会重复执行已应用的脚本；C 把正常状态当错误，b 的记录正是执行后才写入；D 描述了多余且危险的销毁重建流程。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-01-04-o5",
+          "q": "要给一张线上千万行表删除一个已废弃的列，同时不能停机。最稳的做法是？",
+          "options": [
+            "在同一个迁移里删除旧列并立刻发布新代码，一次完成最省事",
+            "先发布删列代码，等观察一段时间后再执行迁移删列",
+            "先让代码停止读写该列，确认无引用后单独用一个可回滚窗口执行删列",
+            "直接改模型删字段，让自动生成在下次部署时顺带处理"
+          ],
+          "answer": 2,
+          "explain": "C 保证了代码与结构解耦：先停用再删列，且留可回滚窗口。A 让删列与代码同刻发生，旧实例还在跑就会报未知列；B 顺序反了，代码先删字段而列还在，也失去回退余地；D 把结构变更交给不确定的时机，最容易造成漂移。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-01-04-s1",
+          "task": "手写一个最小迁移器：用 sqlite3 建立版本表，定义两个按顺序执行的迁移函数，实现「只执行未应用的迁移」，并验证同一份代码连跑两次不会重复执行。",
+          "scaffold": "import sqlite3\n\n\ndef m0001_create_author(conn):\n    conn.execute(\"CREATE TABLE author(id INTEGER PRIMARY KEY, name TEXT NOT NULL)\")\n\n\ndef m0002_add_email(conn):\n    conn.execute(\"ALTER TABLE author ADD COLUMN email TEXT\")\n\n\nMIGRATIONS = [\n    (\"0001\", m0001_create_author),\n    (\"0002\", m0002_add_email),\n]\n\n\ndef apply_all(conn):\n    \"\"\"只执行未应用的迁移，返回本次真正执行了哪些版本。\"\"\"\n    ...\n\n\nif __name__ == \"__main__\":\n    conn = sqlite3.connect(\":memory:\")\n    print(apply_all(conn))",
+          "solution": "import sqlite3\nfrom datetime import datetime, timezone\n\n\ndef m0001_create_author(conn):\n    conn.execute(\"CREATE TABLE author(id INTEGER PRIMARY KEY, name TEXT NOT NULL)\")\n\n\ndef m0002_add_email(conn):\n    conn.execute(\"ALTER TABLE author ADD COLUMN email TEXT\")\n\n\nMIGRATIONS = [\n    (\"0001\", m0001_create_author),\n    (\"0002\", m0002_add_email),\n]\n\n\ndef ensure_version_table(conn):\n    conn.execute(\n        \"CREATE TABLE IF NOT EXISTS schema_version(\"\n        \"version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)\"\n    )\n\n\ndef applied_versions(conn):\n    rows = conn.execute(\"SELECT version FROM schema_version\").fetchall()\n    return {value for (value,) in rows}\n\n\ndef apply_all(conn):\n    ensure_version_table(conn)\n    done = applied_versions(conn)\n    ran = []\n    for version, step in MIGRATIONS:\n        if version in done:\n            continue\n        with conn:\n            step(conn)\n            conn.execute(\n                \"INSERT INTO schema_version(version, applied_at) VALUES (?, ?)\",\n                (version, datetime.now(timezone.utc).isoformat(timespec=\"seconds\")),\n            )\n        ran.append(version)\n    return ran\n\n\nif __name__ == \"__main__\":\n    conn = sqlite3.connect(\":memory:\")\n    print(\"第一次执行:\", apply_all(conn))\n    print(\"第二次执行:\", apply_all(conn))\n    columns = [row[1] for row in conn.execute(\"PRAGMA table_info(author)\")]\n    print(\"author 列:\", columns)\n    print(\"版本表:\", [row[0] for row in conn.execute(\"SELECT version FROM schema_version\")])\n    conn.close()",
+          "checks": [
+            "能否说明版本表为什么是判断「是否已应用」的唯一依据",
+            "第二次执行返回空列表，说明迁移确实是幂等的",
+            "author 表的列里出现了 email，说明第二个迁移确实生效",
+            "每个迁移与它的版本记录是否在同一个事务里提交，避免半应用状态"
+          ],
+          "hints": [
+            "先把「已应用的集合」算出来，再和迁移清单做差集",
+            "版本记录的插入要和结构变更放在同一个事务里，否则崩在中途会留下没记账的改动",
+            "用同一份代码跑两次，观察返回的已执行列表是否为空"
+          ]
+        }
+      ]
+    },
+    "07-01-05": {
+      "concept": {
+        "oneLine": "用可见性与加锁规则在并发事务之间做取舍，级别越高异常越少吞吐越低",
+        "points": [
+          "隔离级别是对三种读异常的取舍：脏读、不可重复读、幻读各被更高级别逐层排除。",
+          "多数数据库默认用多版本并发控制，读不阻塞写、写不阻塞读，写者之间才真正冲突。",
+          "写冲突有两种应对：悲观地用行锁把对方挡住，乐观地用版本号或条件更新检查受影响行数。",
+          "长事务持有行锁不释放，会让后来者排队，最终把应用侧连接池抽干。"
+        ],
+        "terms": [
+          { "name": "脏读", "def": "读到了另一个事务尚未提交、随后可能被回滚的数据。" },
+          { "name": "不可重复读", "def": "同一事务内两次读同一行得到不同值，因为中间有别人提交了修改。" },
+          { "name": "幻读", "def": "同一范围两次查询的行数不同，因为中间有别人插入或删除了满足条件的行。" },
+          { "name": "写偏斜", "def": "两个事务各读一部分数据后分别写入，合并结果违反业务约束，快照隔离下仍会发生。" }
+        ]
+      },
+      "principle": {
+        "body": "隔离级别不是抽象概念，而是一张异常对照表。读未提交允许脏读；读已提交保证只能读到别人已提交的数据，但同一事务内两次读同一行可能不同，也就是不可重复读；可重复读让事务内看到一致的快照，却仍可能在按范围查询时读到新插入的行，即幻读；可串行化要求并发执行的结果等价于某个串行顺序，把三类异常全部排除。每上一级都要付出更多锁或更多冲突检测，吞吐随之下降，所以级别选择本质是「业务能容忍哪种异常」的取舍。\n\n实现这些级别的常见手段是多版本并发控制：写入不覆盖旧行，而是生成新版本并保留旧版本，读者按自己的快照挑版本读，因此读不阻塞写、写不阻塞读。代价是清理旧版本的负担，以及快照读带来的新问题——两个事务各自读到一致的旧快照，各自判断条件成立后分别写入，合并结果违反约束，这类写偏斜在快照隔离下依然存在，只有可串行化级别用危险结构检测或范围锁来拦截。\n\n写者之间的冲突靠锁或检测解决。悲观策略用行锁把对方挡住，显式写法是查询时加更新锁，让第二个事务阻塞到第一个提交；乐观策略在行上带版本号，更新时把版本号写进条件，靠受影响行数是否为 1 判断有没有被别人抢先。前者适合冲突频繁、重试代价高的场景，后者适合冲突稀少、读多写少的场景。死锁是两个事务交叉持锁，数据库会检测并杀掉其中一个，被杀的请求必须能重试，否则异常直接冒到用户面前。\n\n长事务是最常见的生产事故源：它持有行锁不释放，后来者排队，排队占住应用侧连接池的连接，池被抽干后所有请求一起超时，现象是整站不可用而数据库本身并没有报错。可验证的判断：两个连接开事务，A 更新某行不提交，B 执行带更新锁的查询会一直阻塞到 A 提交或超时；把级别从读已提交提到可串行化，同一并发脚本的冲突重试次数明显上升，说明检测确实变严。",
+        "source": null,
+        "pitfalls": [
+          "把整个请求包在一个事务里，中间还做外部调用，行锁被长期持有，并发一高就把连接池抽干。",
+          "以为提高隔离级别就能解决所有竞态，忽略了检查后写入这类业务竞态仍需要唯一约束兜底。",
+          "捕获到死锁或序列化失败后不做重试，直接把内部错误抛给调用方，用户看到随机失败。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-01-05-o1",
+          "q": "不可重复读与幻读的差别，下面哪一项描述正确？",
+          "options": [
+            "前者是同一行被改导致两次读值不同，后者是同一范围的行数因插入删除而变化",
+            "前者发生在读未提交级别，后者只可能发生在可串行化级别",
+            "两者是同一个现象的不同叫法，都指读到了别人未提交的数据",
+            "前者只影响范围查询，后者只影响按主键的单行查询"
+          ],
+          "answer": 0,
+          "explain": "A 准确区分了两者的作用对象：单行取值与范围行数。B 把级别对应关系说反，不可重复读在读已提交就已排除；C 把二者与脏读混为一谈；D 恰好把作用范围对调了。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-01-05-o2",
+          "q": "多版本并发控制为什么能做到读不阻塞写、写不阻塞读？",
+          "options": [
+            "因为读操作会被自动提升为只读事务，不参与任何锁竞争",
+            "因为所有读写都在内存副本上完成，磁盘只负责异步追加",
+            "因为写入生成新版本并保留旧版本，读者按自己的快照选择版本读取",
+            "因为数据库把并发请求排队成单线程执行，从根本上消除了冲突"
+          ],
+          "answer": 2,
+          "explain": "C 是这套机制的核心：版本链加快照可见性判断。A 编造了只读提升这一机制；B 把内存副本当成原因，持久化与可见性是两件事；D 描述的是串行执行，与并发读写的目标相反。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-01-05-o3",
+          "q": "某服务把查询与外部网络调用都包在同一个事务里，压测时全站超时但数据库自身指标正常，最可能的原因是什么？",
+          "options": [
+            "外部调用占用了数据库的临时表空间，导致查询排队",
+            "事务提交被外部调用阻塞，数据库侧出现了大量回滚",
+            "隔离级别过高，导致每次读都要等待全表锁释放",
+            "事务长时间不结束，行锁与连接都被占住，连接池被抽干"
+          ],
+          "answer": 3,
+          "explain": "D 把现象串起来：长事务持锁又持连接，池枯竭后应用侧全面排队。A 与临时表空间无关；B 说反了因果，是应用在等外部调用而不是提交被阻塞；C 高估了读的开销，多数实现下读并不取全表锁。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-01-05-o4",
+          "q": "两个事务按下面顺序执行，B 的更新语句会怎样？\n-- A\nBEGIN; UPDATE account SET bal = bal - 10 WHERE id = 1;\n-- B 此时执行\nBEGIN; UPDATE account SET bal = bal + 10 WHERE id = 1;",
+          "options": [
+            "B 立即成功，多版本机制让两个更新各写自己的版本，互不影响",
+            "B 阻塞等待 A 提交或回滚，超时则报锁等待失败",
+            "B 立即失败并抛死锁错误，因为两个事务写了同一行",
+            "B 读到 A 未提交的余额并在其上累加，产生脏写"
+          ],
+          "answer": 1,
+          "explain": "B 符合行锁语义：同一行的写者必须排队。A 把快照读的性质套到写上，写写之间是冲突的；C 混淆了锁等待与死锁，单方向等待不构成死锁；D 描述的脏写在支持行锁的实现里不会发生。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-01-05-o5",
+          "q": "一个库存扣减接口，冲突概率低但绝不允许超卖，读多写少。并发控制方案怎么选更合适？",
+          "options": [
+            "用带版本号的条件更新，检查受影响行数，失败则重试",
+            "对所有读加排他锁，保证任何时刻只有一个人看到库存",
+            "把隔离级别直接拉到可串行化，其余代码一律不动",
+            "先查询库存判断充足再更新，用应用层判断代替数据库约束"
+          ],
+          "answer": 0,
+          "explain": "A 用乐观锁把冲突显式化，冲突少时不付锁等待成本。B 让读也串行化，吞吐塌陷；C 可串行化确实能防异常，但所有事务都要付检测与重试成本，属于过度；D 正是检查后写入的竞态，两个请求可能同时判断充足。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-01-05-s1",
+          "task": "实现乐观锁扣减：给余额表加版本号列，用带版本号条件的更新语句扣减，两个线程同时扣减同一行，统计成功次数与尝试次数，并验证扣减总额与最终余额守恒。",
+          "scaffold": "import sqlite3\nimport threading\n\nDB = \"ledger.db\"\n\n\ndef setup(path):\n    \"\"\"建表并写入初始余额。\"\"\"\n    ...\n\n\ndef debit(path, amount, retries=50):\n    \"\"\"用版本号条件更新扣减，返回 (是否成功, 尝试次数)。\"\"\"\n    ...\n\n\nif __name__ == \"__main__\":\n    setup(DB)\n    print(debit(DB, 10))",
+          "solution": "import sqlite3\nimport threading\n\nDB = \"ledger.db\"\n\n\ndef setup(path):\n    conn = sqlite3.connect(path)\n    try:\n        conn.executescript(\n            \"\"\"\n            DROP TABLE IF EXISTS account;\n            CREATE TABLE account(\n                id INTEGER PRIMARY KEY,\n                balance INTEGER NOT NULL,\n                version INTEGER NOT NULL DEFAULT 0\n            );\n            INSERT INTO account(id, balance, version) VALUES (1, 100, 0);\n            \"\"\"\n        )\n    finally:\n        conn.close()\n\n\ndef debit(path, amount, retries=50):\n    for attempt in range(1, retries + 1):\n        conn = sqlite3.connect(path, timeout=5.0)\n        try:\n            with conn:\n                cursor = conn.execute(\n                    \"UPDATE account SET balance = balance - ?, version = version + 1 \"\n                    \"WHERE id = 1 AND balance >= ? AND version = \"\n                    \"(SELECT version FROM account WHERE id = 1)\",\n                    (amount, amount),\n                )\n                if cursor.rowcount == 1:\n                    return True, attempt\n        finally:\n            conn.close()\n    return False, retries\n\n\ndef main():\n    setup(DB)\n    results = []\n\n    def worker():\n        results.append(debit(DB, 10))\n\n    threads = [threading.Thread(target=worker) for _ in range(2)]\n    for thread in threads:\n        thread.start()\n    for thread in threads:\n        thread.join()\n\n    conn = sqlite3.connect(DB)\n    try:\n        balance, version = conn.execute(\n            \"SELECT balance, version FROM account WHERE id = 1\"\n        ).fetchone()\n    finally:\n        conn.close()\n\n    succeeded = sum(1 for ok, _ in results if ok)\n    print(\"两次结果:\", results)\n    print(\"最终余额:\", balance, \"版本:\", version)\n    print(\"守恒:\", balance + 10 * succeeded == 100)\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "两次扣减是否都成功，且最终余额等于初始值减去扣减总额",
+            "版本号是否随每次成功扣减递增，证明条件更新确实生效",
+            "能否说明版本号条件为什么能防止先查后改的竞态",
+            "失败重试路径是否会重新读取最新版本，而不是原地重试同一份数据"
+          ],
+          "hints": [
+            "把版本号写进更新条件，用受影响行数判断有没有抢到",
+            "两条更新竞争同一行时，后到的会因为版本号不匹配而受影响行数为零",
+            "重试必须重新走一次查询，否则拿的还是旧版本号"
+          ]
+        }
+      ]
+    },
+    "07-01-06": {
+      "concept": {
+        "oneLine": "用额外的有序结构换查找速度，代价是写入变慢，是否生效只能看执行计划",
+        "points": [
+          "树形索引把列值排成有序结构，等值、范围与排序都能借它跳过整表扫描。",
+          "复合索引按列顺序构成字典序，查询条件必须从最左列开始连续匹配才有效。",
+          "低基数列的索引区分度差，优化器估算后宁可全表扫描，索引就白建了。",
+          "是否走索引只能读执行计划，凭感觉判断经常与实际情况相反。"
+        ],
+        "terms": [
+          { "name": "树形索引", "def": "多路平衡树，叶子节点存键且相互链接，支持等值与范围定位。" },
+          { "name": "最左前缀", "def": "复合索引按定义列序排序，条件必须从第一列起连续匹配才能定位。" },
+          { "name": "覆盖索引", "def": "查询所需列全在索引里，无需回表取行，只读索引即可完成。" },
+          { "name": "选择性", "def": "不同值的个数与总行数之比，越高越能把候选行缩到很小。" }
+        ]
+      },
+      "principle": {
+        "body": "索引是一棵按列值排序的多路平衡树。非叶节点只存分隔键与子页指针，叶子节点存键与行定位信息并相互串成链表，因此等值查找逐层下行，通常三四次页读取就命中；范围查询先在树上定位起点，再沿叶子链表顺序扫描；排序若与索引列序一致，还能省掉额外排序。代价写在写入路径上：每次插入、更新、删除都要在每一棵相关索引里维护位置，索引越多写放大越严重，空间占用也随之上升。\n\n复合索引的排序键是定义时的列序拼成的字典序，这直接推出最左前缀规则：条件从第一列开始连续匹配时才能靠索引定位，跳过第一列就没有可用的排序前缀，只能退化成扫描。条件里出现第一列与第三列时，索引只能用来筛第一列，第三列仍需回表后过滤。另一条推论是覆盖索引：当查询要的列全部包含在索引中，就不必回表取行，只读索引页即可完成，这类查询的代价通常比回表小一个量级。\n\n是否使用索引由优化器的代价估算决定，而估算依赖统计信息。低基数列——取值只有几种的性别、状态位——用索引筛完仍剩大量行，优化器算出全表扫描更便宜，于是索引闲置。统计信息过期会让估算偏差，计划随之翻转。还有一批写法会让索引直接失效：在列上套函数、把列参与运算、字符串列与数字比较引发隐式类型转换、以通配符开头的模糊匹配、以及复合索引跳过最左列。这些条件下索引存在但用不上。\n\n唯一可靠的判断方式是读执行计划：它给出访问方式、估算行数与是否回表，真正执行还能拿到实际行数与耗时。可验证的对照实验：同一张表先不加索引跑一次计划，看到全表扫描；加上索引后再跑，访问方式变成索引查找；把条件改成跳过复合索引的第一列，访问方式又退回扫描。这三步能把最左前缀从口诀变成看得见的行为。",
+        "source": null,
+        "pitfalls": [
+          "给只有两三种取值的状态列建索引，优化器估算后仍走全表扫描，索引只增加写入成本。",
+          "按两列建了复合索引却只用第二列查询，前缀缺失用不上，性能与没建索引一样。",
+          "在列上套函数或做隐式类型转换，索引无法定位，计划退化成逐行计算。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "07-01-06-o1",
+          "q": "复合索引的最左前缀规则，本质原因是什么？",
+          "options": [
+            "数据库只把索引的第一列加载进内存，其余列存在磁盘上",
+            "索引对非首列会自动加密，导致其无法参与比较",
+            "索引按定义列序排列成字典序，只有从首列起连续匹配才有可定位的排序前缀",
+            "优化器出于安全考虑，默认拒绝使用非首列作为过滤条件"
+          ],
+          "answer": 2,
+          "explain": "C 用排序结构解释规则来源。A 编造了分级加载；B 说加密与技术无关；D 把技术限制说成人为策略，实际是排序前缀不存在而不是被禁止使用。",
+          "tag": "concept"
+        },
+        {
+          "id": "07-01-06-o2",
+          "q": "为什么给低基数列建索引往往不生效？",
+          "options": [
+            "筛完仍剩大量行，优化器估算回表与扫描成本后选择全表扫描",
+            "低基数列无法建立树形索引，只能建哈希结构，因而不支持范围查询",
+            "索引对取值重复的列会自动失效，需要定期重建才能恢复",
+            "这类列的索引会在写入时被跳过，长期处于空状态"
+          ],
+          "answer": 0,
+          "explain": "A 落在代价估算上：选择性差导致索引收益不足。B 把结构选择说死，树形索引同样能索引重复值；C 编造了自动失效；D 说索引不维护重复值，与实现相反。",
+          "tag": "principle"
+        },
+        {
+          "id": "07-01-06-o3",
+          "q": "已有复合索引 (city, created_at)，下面哪种查询用不上它的排序前缀？",
+          "options": [
+            "按 city 与 created_at 一起过滤，两列都出现在条件里",
+            "只按 created_at 过滤，条件里没有 city",
+            "按 city 过滤，并对 created_at 做范围筛选",
+            "按 city 等值过滤，同时按 created_at 排序"
+          ],
+          "answer": 1,
+          "explain": "B 缺少最左列，排序前缀断裂，索引无法定位。A 与 C 都包含首列且连续，可以使用；D 同样含首列，还能顺带省掉排序，属于索引最擅长的场景。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "07-01-06-o4",
+          "q": "created_at 上有索引，查询写成 SELECT * FROM t WHERE date(created_at) = '2026-01-01'，执行计划最可能是什么？",
+          "options": [
+            "索引查找，因为 created_at 上有索引且条件只涉及该列",
+            "索引仅扫描，因为函数会把索引转换成只读结构",
+            "位图索引扫描，函数条件会自动切换到另一种索引类型",
+            "全表扫描，因为列被函数包裹后索引无法直接定位"
+          ],
+          "answer": 3,
+          "explain": "D 命中索引失效的典型写法：函数作用在列上，索引里存的是原始值。A 高估了优化器，条件虽只涉及该列但已被变换；B 与 C 都编造了并不存在的自动切换机制。",
+          "tag": "practice"
+        },
+        {
+          "id": "07-01-06-o5",
+          "q": "一张写入极频繁的日志表，每天插入数百万行，查询主要按 trace_id 精确取单条记录。索引应该怎么加？",
+          "options": [
+            "给每个可能被过滤的列都建单列索引，最大化查询覆盖",
+            "只给 trace_id 建一个索引，其余列不建，控制写入放大",
+            "不建任何索引，靠定期导出到分析库之后再查询",
+            "建一个包含全部列的复合索引，让所有查询都变成覆盖索引"
+          ],
+          "answer": 1,
+          "explain": "B 在读写之间取平衡：高频写入下索引越少越好，只保留必需的那一个。A 每多一个索引就多一份写放大；C 放弃了在线查询能力，与需求不符；D 让索引体积接近整表，写入维护成本最高。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "07-01-06-s1",
+          "task": "用 sqlite3 做索引对照实验：建表插入两千行，分别在无索引、有复合索引、跳过最左列三种情况下执行同一查询，打印执行计划，比较访问方式的变化。",
+          "scaffold": "import sqlite3\n\nDDL = \"\"\"\nCREATE TABLE event(\n    id INTEGER PRIMARY KEY,\n    city TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    payload TEXT NOT NULL\n);\n\"\"\"\n\n\ndef plan(conn, sql, params=()):\n    \"\"\"返回执行计划里的访问方式描述。\"\"\"\n    ...\n\n\nif __name__ == \"__main__\":\n    conn = sqlite3.connect(\":memory:\")\n    conn.executescript(DDL)\n    # 插入数据、建索引、对比三次计划\n    ...",
+          "solution": "import sqlite3\n\nDDL = \"\"\"\nCREATE TABLE event(\n    id INTEGER PRIMARY KEY,\n    city TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    payload TEXT NOT NULL\n);\n\"\"\"\n\nROWS = [\n    (f\"city{i % 2}\", f\"2026-01-{i % 28 + 1:02d}\", f\"p{i}\")\n    for i in range(2000)\n]\n\n\ndef plan(conn, sql, params=()):\n    rows = conn.execute(\"EXPLAIN QUERY PLAN \" + sql, params).fetchall()\n    return \" | \".join(str(row[-1]) for row in rows)\n\n\ndef main():\n    conn = sqlite3.connect(\":memory:\")\n    conn.executescript(DDL)\n    conn.executemany(\n        \"INSERT INTO event(city, created_at, payload) VALUES (?, ?, ?)\", ROWS\n    )\n    conn.commit()\n\n    sql_city = \"SELECT payload FROM event WHERE city = ? AND created_at = ?\"\n    args = (\"city0\", \"2026-01-05\")\n\n    print(\"无索引:\", plan(conn, sql_city, args))\n\n    conn.execute(\"CREATE INDEX idx_city_created ON event(city, created_at)\")\n    conn.commit()\n    print(\"有索引:\", plan(conn, sql_city, args))\n\n    sql_skip = \"SELECT payload FROM event WHERE created_at = ?\"\n    print(\"跳过最左列:\", plan(conn, sql_skip, (\"2026-01-05\",)))\n\n    conn.close()\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "三种情况下计划是否分别呈现扫描、索引查找、又退回扫描",
+            "能否指出计划里出现的索引名，确认走的是刚建的那个索引",
+            "跳过最左列的查询是否确实用不上复合索引",
+            "是否用同一份数据做对照，只改变索引与查询条件"
+          ],
+          "hints": [
+            "先看计划里的动词：扫描与查找是两类完全不同的访问方式",
+            "复合索引的列序要和查询条件的出现顺序对上才有前缀可用",
+            "在 SQL 前加执行计划关键字就能拿到计划，不必真的取回数据"
+          ]
+        }
+      ]
+    }
+  }
+}

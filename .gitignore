@@ -1,0 +1,24 @@
+_check*.js
+*.bak
+*.log
+.DS_Store
+Thumbs.db
+node_modules/
+.vscode/
+
+# 本地留档截图，不入库
+preview-*.png
+ref-java-*.png
+
+# agent 在 scratch 下临时建的 Python 环境与沙箱产物（一次验证可能上百 MB）
+scratch/_pyverify/
+scratch/_saenv/
+scratch/.venv*/
+scratch/__pycache__/
+scratch/_solutions/
+scratch/runs-*/
+scratch/soln-*/
+scratch/tmp-*/
+__pycache__/
+*.pyc
+*.pyo

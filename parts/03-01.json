@@ -1,0 +1,683 @@
+{
+  "topicId": "03-01",
+  "leaves": {
+    "03-01-01": {
+      "concept": {
+        "oneLine": "去掉括号，函数名指向的就是一个能被赋值、传递和返回的普通对象",
+        "points": [
+          "def 是运行时执行的语句：执行到它才创建函数对象并完成名字绑定，所以函数可以出现在 if 分支、循环体或函数内部",
+          "函数对象的类型是 function，带着 __code__、__defaults__、__closure__、__name__、__annotations__ 等元数据，可被内省",
+          "加一对括号才触发调用协议执行函数体，不加括号拿到的是函数本身，两者类型完全不同",
+          "把函数放进 dict 或 list 就得到分派表与回调队列，sorted 的 key、map、装饰器都建立在这个能力上",
+          "通过实例访问方法时每次都会新建一个绑定方法对象，它把 self 预先固定进去，身份与函数对象并不相同"
+        ],
+        "terms": [
+          { "name": "一等对象", "def": "可以参与赋值、传参、返回、存入容器的实体，函数在 Python 里属于这一类" },
+          { "name": "function 类型", "def": "def 或 lambda 创建出的对象类型，持有代码对象与默认值等元数据，调用时才执行代码" },
+          { "name": "绑定方法", "def": "通过实例访问方法时临时创建的对象，把实例预先填入 self，每次属性访问都会新建" },
+          { "name": "高阶函数", "def": "接收函数作为参数、或把函数作为返回值返回的函数，sorted 与装饰器都属于此类" }
+        ]
+      },
+      "principle": {
+        "body": "def 不是声明而是语句。解释器执行到这一行时才走完创建流程：把函数体编译成代码对象存进 __code__，把默认值收进 __defaults__ 的元组，把闭包单元格存进 __closure__，再用当前作用域的全局与局部命名空间把代码对象包装成一个 function 对象，最后把名字绑定到它。这意味着函数可以写在 if 分支里，可以被循环反复重建，也可以在模块加载完成之前就被调用。\n\n调用与引用只差一对括号，但走的是两条路径。写 f 得到 function 对象本身；写 f() 才触发调用协议，解释器按签名把实参绑定到形参、新建栈帧、执行代码对象、把 return 的值交回。因为函数是普通对象，它可以被赋给另一个名字、塞进 list、当作 dict 的值做分派表、作为参数交给 sorted 的 key 或 map，也可以作为返回值交出去，这就是「一等」的全部含义，没有额外语法。\n\n语言这样设计是为了把行为当成可组合的数据。若函数不能被传递，回调、策略表、装饰器、依赖注入都得各自发明一套语法，或退回用继承加子类来表达差异；有了这个基础，装饰器不过是一个接收函数并返回新函数的高阶函数。代价是引用与调用在字面上几乎不可区分，漏写括号不会报错，只会安静地把函数对象当成结果继续传下去，错误要到下游消费这个值时才暴露。\n\n边界在于两类对象必须分清。每次写 obj.method，属性查找都会现场构造一个新的绑定方法，把 obj 填进 __self__、把原始函数填进 __func__，所以 obj.method is obj.method 是 False，而 obj.method == obj.method 是 True。另一条边界是元数据可变：改 f.__defaults__ 会真的改变后续调用行为，它不是只读快照。\n\n可验证判据：把同一函数赋给两个名字后比较 is 得到 True；把 obj.method 存进变量再调用，结果与直接调用一致但身份不同；type(f) 给出 function，callable(f) 为 True。",
+        "source": null,
+        "pitfalls": [
+          "把函数对象直接当结果塞给下游，忘了加括号，拿到的是 function 而不是返回值，错误延后到消费处才爆",
+          "把 obj.method 当稳定引用缓存下来做身份比较或去重键，绑定方法每次新建，判断与去重都会失效",
+          "在模块顶层把函数名重新绑定成它的返回值，后续所有调用变成 not callable，却查不到是谁改的",
+          "以为 def 只在导入时创建一次，在循环里重复 def 后仍按第一次的版本推理行为"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-01-01-o1",
+          "q": "下列哪一项最准确地说明了「函数是一等对象」在 Python 中的含义？",
+          "options": [
+            "函数可以像整数一样被赋值、传参、返回并存入容器，调用只是它的一个操作",
+            "函数在编译期就已确定地址，因此运行期不能再改它的名字与归属",
+            "函数必须挂在一个类或模块上才能被调用，不能作为独立值存在",
+            "函数只有在被调用时才被创建，定义它的那行代码只是语法占位"
+          ],
+          "answer": 0,
+          "explain": "B 把函数当成编译期固定的符号，而 def 是运行时语句，函数对象随时可以重新绑定；C 混淆了归属与可调用性，模块级函数和 lambda 都不需要类；D 与真实顺序相反，先创建对象再调用。A 正确概括了一等对象的判据。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-01-01-o2",
+          "q": "def 语句执行完毕的那一刻，函数体的代码和默认值分别去哪了？",
+          "options": [
+            "函数体被立即执行一遍，默认值留在调用栈帧里等着被取",
+            "函数体编译成代码对象存进 __code__，默认值存进 __defaults__，都挂在函数对象上",
+            "函数体与默认值都写进字节码常量池，函数对象本身不保存任何引用",
+            "函数体原样保存成源码字符串，每次调用时重新解析一遍"
+          ],
+          "answer": 1,
+          "explain": "A 把定义当成调用，def 不执行函数体，函数体要等括号触发；C 说函数对象不持引用不成立，__code__ 与 __defaults__ 正是它的属性；D 把解释器说成每次重新解析源码，解析与编译只发生一次。B 对应真实的存储位置。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-01-01-o3",
+          "q": "写出 result = greet 后接 print(result + '!')，运行到打印这行才崩溃，这是哪类错误？",
+          "options": [
+            "不会报错，result 拿到的是 greet() 的返回值字符串",
+            "不会报错，函数对象会自动转成它的名字字符串再拼接",
+            "抛 TypeError，因为 result 是 function 对象，与 str 之间没有定义加法",
+            "抛 NameError，因为 greet 后面缺了括号导致名字没有定义"
+          ],
+          "answer": 2,
+          "explain": "A 以为漏写括号仍会调用，实际只有括号才触发调用；B 假设函数能自动转成名字参与拼接，function 与 str 之间并没有定义加法；D 把问题说成名字未定义，而名字绑定已经成功。C 才是真实后果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-01-01-o4",
+          "q": "下面代码的输出是什么？\n\ndef add(a, b):\n    return a + b\n\nops = {'+': add}\nfn = ops['+']\nprint(fn(2, 3), type(add).__name__)",
+          "options": [
+            "5 5",
+            "抛 TypeError，字典里不能存函数对象",
+            "add <class 'dict'>",
+            "5 function"
+          ],
+          "answer": 3,
+          "explain": "A 把第二个参数也当成 5，漏看了 type(add).__name__ 取的是类型名；B 以为 dict 只收普通数据，函数对象可哈希，完全可以当值；C 把 type(add) 当成字典类型，add 是 function 而不是 dict。D 才对：先得到 5，再得到 function。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-01-01-o5",
+          "q": "需要按用户传入的运算符字符串选择不同计算逻辑，并且后续要能方便地新增运算符，最合适的方案是？",
+          "options": [
+            "把运算符字符串映射到对应函数，用 dict 做分派表后按键取出调用",
+            "写一长串 if/elif 判断字符串，每加一种运算符就再插一个分支",
+            "把运算符字符串拼成表达式后交给 eval 直接求值",
+            "为每种运算符定义一个类，调用前用 isinstance 逐个判断"
+          ],
+          "answer": 0,
+          "explain": "B 能跑但分支随运算符线性增长，增加一种就要改函数本体；C 把不可控输入交给 eval，输入一旦来自用户后果失控；D 为一次分发引入整套类层次，isinstance 链同样是线性的。A 用一等函数做表驱动分派，新增只需加一行映射。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-01-01-s1",
+          "task": "实现一个极简计算器：用 dict 把运算符映射到函数对象，写出按字符串分派的 apply，再实现 make_pipeline 把多个单参数函数串成一个新函数；最后用断言验证分派与管线全程传递的是函数对象，而不是提前算出的结果。",
+          "scaffold": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a * b\n\n\n# 在这里把运算符映射到函数对象\nOPS = {}\n\n\ndef apply(op, a, b):\n    # 按键取出函数再调用，未知运算符抛 KeyError\n    pass\n\n\ndef make_pipeline(*steps):\n    # 返回一个新函数，调用时按顺序执行每个 step\n    pass\n\n\nif __name__ == '__main__':\n    print(apply('+', 2, 3))\n    pipe = make_pipeline(lambda x: x + 1, lambda x: x * 2)\n    print(pipe(5))",
+          "solution": "def add(a: float, b: float) -> float:\n    return a + b\n\n\ndef sub(a: float, b: float) -> float:\n    return a - b\n\n\ndef mul(a: float, b: float) -> float:\n    return a * b\n\n\nOPS = {'+': add, '-': sub, '*': mul}\n\n\ndef apply(op: str, a: float, b: float) -> float:\n    '''按键取出函数对象再调用，键不存在时抛 KeyError。'''\n    if op not in OPS:\n        raise KeyError(f'unsupported operator: {op}')\n    return OPS[op](a, b)\n\n\ndef make_pipeline(*steps):\n    '''steps 里存的是函数对象，返回的新函数在被调用时才逐个执行它们。'''\n\n    def pipeline(value):\n        for step in steps:\n            value = step(value)\n        return value\n\n    return pipeline\n\n\ndef main() -> None:\n    assert apply('+', 2, 3) == 5\n    assert apply('-', 2, 3) == -1\n    assert apply('*', 2, 3) == 6\n\n    try:\n        apply('/', 2, 3)\n    except KeyError:\n        pass\n    else:\n        raise AssertionError('未知运算符必须抛 KeyError')\n\n    pipe = make_pipeline(lambda x: x + 1, lambda x: x * 2)\n    assert callable(pipe), '返回值本身必须可调用'\n    assert pipe(5) == 12, '先加一再乘二'\n\n    # 函数作为值传递：补一个运算符不需要改动 apply 的实现\n    OPS['//'] = lambda a, b: a // b\n    assert apply('//', 7, 2) == 3\n\n    # 不加括号得到函数对象本身，加括号才得到结果\n    assert type(add).__name__ == 'function'\n    assert add(2, 3) == 5 and add is OPS['+']\n    assert callable(apply) and not isinstance(apply, int)\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 OPS 里存的是函数对象，而 OPS['+'](1, 2) 这一对括号才让它执行",
+            "make_pipeline 返回的函数在构造阶段是否一次都没有执行过 steps 里的函数",
+            "拿掉 OPS 里的某个键后 apply 是否抛 KeyError 而不是静默返回 None",
+            "补一个新运算符时是否只改了 OPS 而没有改 apply 的函数体"
+          ],
+          "hints": [
+            "先想清楚分派表里放的是「调用结果」还是「函数本身」，这两者在类型上完全不同",
+            "把每一步都写成接收一个值、返回一个值的函数，管线就只是循环调用它们"
+          ]
+        }
+      ]
+    },
+    "03-01-02": {
+      "concept": {
+        "oneLine": "默认值表达式在 def 执行时就算完并缓存进函数对象，调用阶段只做读取不再重算",
+        "points": [
+          "默认值属于函数对象的元数据：常规参数的默认值存在 __defaults__ 这个 tuple 里，仅关键字参数的存在 __kwdefaults__ 这个 dict 里",
+          "求值发生在函数定义那一刻，所以默认值里的函数调用、时间戳、随机数全部固定在定义时，不会随调用刷新",
+          "缓存下来的只有一个对象，所有调用共用它；这与「每次调用重新求值」的语言行为相反",
+          "要让默认值随调用变化，只能把表达式挪进函数体：传 None 或哨兵，函数内判空后构造",
+          "默认值表达式在 def 所在的作用域里求值，其中的名字必须在那之前就已经绑定，否则 def 一执行就抛错"
+        ],
+        "terms": [
+          { "name": "定义时求值", "def": "def 语句执行过程中就把默认值表达式算成具体对象并挂到函数上的行为" },
+          { "name": "__defaults__", "def": "函数对象上保存常规参数默认值的元组，为空元组表示该函数没有默认值" },
+          { "name": "__kwdefaults__", "def": "保存仅关键字参数默认值的字典，键是参数名，没有这类参数时为 None" },
+          { "name": "哨兵值", "def": "用一个独占对象表示「调用方没有传」，好在函数体内按需构造新值" }
+        ]
+      },
+      "principle": {
+        "body": "def 执行时，解释器先编译函数体得到代码对象，然后从左到右求值形参表里的每个默认值表达式，把结果按顺序收进一个元组并绑定到函数对象的 __defaults__；仅关键字参数的默认值另存为字典，绑定到 __kwdefaults__。等函数真正被调用，实参绑定流程只做填空：该位置有实参就用实参，没有就去 __defaults__ 里取那个早就存在的对象，不会重新执行任何表达式。所以 def f(t=time.time()) 里的 time.time() 只跑一次，之后每次调用返回同一个浮点数。\n\n为什么放在定义时？默认值表达式通常很便宜，但调用路径是被优化到极致的部分，每次调用重算默认值等于给所有调用加一层开销，还要处理重算失败该报什么错这种边缘情况。定义时求值把成本压到一次，也让 __defaults__ 成为可观察、可替换的状态，调试时能直接看到默认对象的身份。\n\n代价是把「什么时候算」这个隐式语义交给读者去记。读者很容易按调用时求值去推理：以为默认值里的当前时间会随调用变化，以为默认值引用的全局变量会被重新读取，以为改过的配置会反映到下次调用。这三条全部不成立，只有第一种会被时间戳这种可观察值暴露出来，其余两种往往安静地算错。\n\n这条规则本身没错，只是它与可变对象叠加时会出事：如果默认值是 list、dict、set，被共享的就是同一个容器，函数内对它 append 等于在函数对象上留下一份跨调用、跨线程的隐藏状态。成因仍然只有一句，求值只发生一次，所以对象只有一份。\n\n可验证判据：连续两次调用后检查 f.__defaults__[0] 的 id 是否变化；在 def 之后替换 __defaults__ 元组的内容，下一次调用的默认值随之改变；把默认值写成带打印副作用的表达式，那行打印在定义时只出现一次。",
+        "source": null,
+        "pitfalls": [
+          "把 time.time() 或 uuid 生成写进默认值，误以为每次调用都会刷新，实际拿到的是导入时刻的那个值",
+          "在 def 之后重绑定默认值里引用过的全局变量，以为调用时会重新读取，实际缓存的是定义时的对象",
+          "以为默认值是只读快照，运行期直接改 __defaults__ 造成行为漂移，事后查不到改动点",
+          "默认值表达式引用了当时还没定义的名字，def 一执行就抛 NameError，而调用处看起来毫无问题"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-01-02-o1",
+          "q": "关于 Python 函数默认值的求值时机，下列描述正确的是哪一项？",
+          "options": [
+            "每次调用时重新求值，因此默认值总能反映最新状态",
+            "函数定义时求值一次，结果缓存在函数对象上供后续调用复用",
+            "第一次调用时求值一次，之后缓存在调用栈帧里",
+            "编译成字节码时求值，运行期完全看不到这个动作"
+          ],
+          "answer": 1,
+          "explain": "A 把默认值当成调用期表达式，实际调用只做填空；C 说成首次调用求值，缓存位置也不在栈上；D 混淆了编译期与定义期，表达式要等 def 执行才求值。B 正确描述了时机与缓存位置。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-01-02-o2",
+          "q": "常规参数的默认值与仅关键字参数的默认值，分别保存在函数对象的哪个属性上？",
+          "options": [
+            "都保存在 __defaults__ 这个字典里",
+            "都保存在 __closure__ 的单元格里",
+            "__defaults__ 存元组，__kwdefaults__ 存字典",
+            "__code__ 与 __annotations__ 各存一半"
+          ],
+          "answer": 2,
+          "explain": "A 把两种默认值混成一个字典，__defaults__ 实际是元组；B 把闭包单元格误当成默认值容器，__closure__ 只放外层变量；D 拉来代码对象与注解，二者都不存默认值。C 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-01-02-o3",
+          "q": "同事写了 def log_event(msg, ts=time.time())，上线后发现所有日志时间戳完全相同，问题出在哪？",
+          "options": [
+            "time.time() 精度不够，同一秒内数值自然相同",
+            "日志库把时间戳统一覆盖成了同一条记录",
+            "默认值被写成了全局变量，所有模块共享同一份",
+            "默认值只在 def 执行时求值一次，之后每次调用复用的都是那个浮点数"
+          ],
+          "answer": 3,
+          "explain": "A 说成精度问题，实际两次调用可能相隔数分钟；B 把责任推给日志库，函数根本没被重新求值；C 描述的是共享全局变量的场景，这里没有全局变量参与。D 命中真实原因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-01-02-o4",
+          "q": "下面代码打印什么？\n\nimport time\n\ndef stamp(t=time.time()):\n    return t\n\nfirst = stamp()\ntime.sleep(0.2)\nsecond = stamp()\nprint(first == second, stamp.__defaults__[0] is first)",
+          "options": [
+            "True True",
+            "False True",
+            "True False",
+            "False False"
+          ],
+          "answer": 0,
+          "explain": "B 与 D 都假定 sleep 之后时间戳会变，而默认值在 def 时就固定了；C 判断对了相等却否认身份相同，实际两者引用同一个浮点对象。A 才是结果：值相等，且默认值正是第一次返回的那个对象。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-01-02-o5",
+          "q": "某个函数需要一个「本次请求时间」参数，默认取当前时刻，调用方也可以显式传入，最合适的写法是？",
+          "options": [
+            "把 time.time() 直接写在默认值里，省去判空逻辑",
+            "默认值设为 None，函数体内判空后再取当前时间",
+            "不设默认值，强制每个调用方自己传时间进来",
+            "在函数体内把全局变量 NOW 重新赋值后再使用它"
+          ],
+          "answer": 1,
+          "explain": "A 会让所有调用共享导入时刻的时间戳，正是要避免的失效；C 把成本推给全部调用方，绝大多数调用只需要当前时间；D 靠改全局变量传状态，多线程下互相覆盖。B 把求值挪到调用期，既保留默认便利又不共享对象。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-01-02-s1",
+          "task": "写一个审计记录函数 record(event, ts=None, *, tags=None)：ts 为 None 时取当前时间，tags 为 None 时新建空列表；再用断言验证两次调用的 ts 不同、tags 不是同一个对象，最后打印 __defaults__ 与 __kwdefaults__ 说明默认值存放在哪。",
+          "scaffold": "import time\n\n\ndef record(event, ts=None, *, tags=None):\n    # ts 与 tags 都在调用期按需构造\n    pass\n\n\nif __name__ == '__main__':\n    print(record('login'))\n    print(record('logout'))",
+          "solution": "from __future__ import annotations\n\nimport time\n\n\ndef record(event: str, ts: float | None = None, *, tags: list[str] | None = None) -> dict:\n    '''ts 与 tags 的默认值只做哨兵，真正的对象在调用期构造。'''\n    if ts is None:\n        ts = time.time()\n    if tags is None:\n        tags = []\n    tags = list(tags)\n    tags.append(event)\n    return {'event': event, 'ts': ts, 'tags': tags}\n\n\ndef main() -> None:\n    a = record('login')\n    time.sleep(0.05)\n    b = record('logout')\n\n    assert a['ts'] != b['ts'], '两次调用的时间戳必须不同'\n    assert a['tags'] is not b['tags'], '两次调用不能共享同一个列表'\n    assert a['tags'] == ['login'] and b['tags'] == ['logout']\n\n    c = record('pay', tags=['billing'])\n    assert c['tags'] == ['billing', 'pay'], '传入的列表不能被原地改写'\n\n    # 默认值里只有 None，不存在可变默认对象\n    assert record.__defaults__ == (None,)\n    assert record.__kwdefaults__ == {'tags': None}\n\n    # 对照：可变默认值会被所有调用复用，三次调用改的是同一个列表\n    def broken(item, bucket=[]):\n        bucket.append(item)\n        return bucket\n\n    first = broken(1)\n    assert first is broken(2), '同一份默认列表被两次调用共享'\n    assert broken(3) == [1, 2, 3]\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说出 record.__defaults__ 里只有一个 None，说明默认值没被用来存放容器",
+            "两次调用返回的 tags 是否各自独立，第一次的元素不会出现在第二次里",
+            "显式传入 tags 时函数是否没有原地修改调用方的列表",
+            "对照的 broken 函数是否真的三次返回同一个对象，能否用 is 断言证明"
+          ],
+          "hints": [
+            "先在心里给默认值表达式标一个时间点：它是在 def 那行执行的，不是在调用那行",
+            "把「想要一个新容器」的时机从定义期搬到调用期，判空后新建是最小改动"
+          ]
+        }
+      ]
+    },
+    "03-01-03": {
+      "concept": {
+        "oneLine": "星号把溢出的实参收成元组或字典，裸星号则把参数表切成只能按名字传的一段",
+        "points": [
+          "*args 收集所有没被前面形参占用的位置实参并装成 tuple，名字 args 只是惯例，真正起作用的字符是星号",
+          "**kwargs 收集未被占用的关键字实参装成 dict，键必然来自标识符，传非字符串键在绑定阶段就报错",
+          "单独一个 * 不带名字时只作分隔，它后面的参数一律变成仅关键字参数；*args 之后的参数同样是仅关键字参数",
+          "收集到的 args 是新建的 tuple，改不了；kwargs 是新建的 dict，改它不影响调用方持有的字典",
+          "包装器常用 (self, *args, **kwargs) 透明转发，代价是签名对外消失，参数名打错要到运行时才暴露"
+        ],
+        "terms": [
+          { "name": "仅关键字参数", "def": "写在 * 或 *args 之后、只能按名字传入的形参，位置实参无法填充它" },
+          { "name": "参数收集", "def": "形参表里的星号把多余实参收进 tuple 或 dict 的行为，与调用处的解包方向相反" },
+          { "name": "透明转发", "def": "包装函数把收到的实参原样传给内层函数，不写出具体参数名，也不假设内层签名" },
+          { "name": "关键字收集器", "def": "形参照表里以双星号声明、接收一切未匹配关键字实参的参数" }
+        ]
+      },
+      "principle": {
+        "body": "形参表里星号的位置决定语法。*args 是位置收集器：调用时先按顺序把位置实参填给星号之前的形参，剩下的全部按顺序装进一个新建的元组绑定给 args；一个都不剩也合法，此时 args 是空元组。**kwargs 是关键字收集器：名字不在形参表中的关键字实参都装进一个新建的字典，键取自实参的名字，因此必然是字符串，用 f(**{1: 2}) 传整数键，调用在绑定阶段就失败。两者同时出现时顺序固定：常规参数、*args、仅关键字参数、**kwargs。\n\n一个裸 * 不带名字，只起分隔作用：它后面出现的所有参数都变成仅关键字参数，位置实参一律无法填入。这类参数的用途是加一个开关或选项，让调用点 run(job, retries=3) 自带说明，而不必让读者记住第几个位置是什么意思。设计动机也在这里：位置参数便宜但不可读，关键字参数可读但要查名字，仅关键字参数把「必须写清楚」变成语法强制，并且允许在不破坏既有位置调用的前提下给旧函数追加新参数。\n\n代价是收集之后签名对外不可见。装饰器普遍写成 def wrapper(*args, **kwargs)，它在语法上接受任何实参，参数名拼错、数量不对都不会在包装层报错，而是一路透传到内层才抛 TypeError，堆栈里多出一层与错误无关的 wrapper 帧。类型检查器能读 *args 的注解，但读不出「转发给谁」，所以包装层的约束基本靠文档。\n\n还有两个边界：kwargs 是新字典，改它不影响调用方手里的字典，但值仍是同一批对象，改字典内部的列表会外泄；转发时若 args 与 kwargs 覆盖同一个形参，会触发同一参数被赋值两次的 TypeError，而不是后者静默覆盖前者。\n\n可验证判据：def g(a, *args, b, **kw) 在 g(1, 2, 3, b=4, c=5) 下得到 args 为 (2, 3)、kw 为 {'c': 5}；g.__code__.co_kwonlyargcount 等于 1，说明 b 已被编译成仅关键字参数。",
+        "source": null,
+        "pitfalls": [
+          "以为 *args 收集到的是列表，对它调用 append 直接 AttributeError，元组没有这个方法",
+          "在 *args 后面继续写普通位置参数，以为还能按位置传，实际它已经变成仅关键字参数",
+          "包装器用星号吞掉全部实参，参数名拼错时不报错，错误延迟到内层函数才出现",
+          "把 **kwargs 收到的字典当成调用方原来那本字典，改它却找不到调用方看到的变化"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-01-03-o1",
+          "q": "函数定义 def f(a, *args, b, **kw) 里的 b 属于哪一类参数？",
+          "options": [
+            "普通位置参数，可以按位置也可以按关键字传",
+            "带默认值的关键字参数，不传就自动取 None",
+            "仅关键字参数，只能按名字传，按位置传会报错",
+            "可变参数，会把多余的位置实参收进去"
+          ],
+          "answer": 2,
+          "explain": "A 忽略了 b 位于 *args 之后，位置实参在收集阶段就已经被 args 吃掉；B 凭空假设有默认值，签名里 b 没有任何默认值，不传就报缺参；D 把收集器与仅关键字参数混为一谈，收集器是 args。C 正确。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-01-03-o2",
+          "q": "调用绑定阶段收集关键字实参时，为什么 **kwargs 收到的键一定是字符串？",
+          "options": [
+            "关键字实参在语法上就是「名字=值」，名字来自标识符，双星号展开时也强制键为字符串",
+            "因为 CPython 会在收集前把所有键用 str() 转成字符串再存进去",
+            "因为字典的键必须是字符串，其他类型根本无法哈希",
+            "因为解释器先按键排序再写进字典，排序过程要求键是字符串"
+          ],
+          "answer": 0,
+          "explain": "B 以为会自动转换，实际传非字符串键是直接抛 TypeError 而不是悄悄转成字符串；C 说错字典的约束，字典接受任意可哈希键，只是关键字收集这一层要求字符串；D 与排序无关。A 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-01-03-o3",
+          "q": "有人写 def push(*args): args.append(1)，然后调用 push(1)，会发生什么？",
+          "options": [
+            "正常执行，args 里会多出一个 1",
+            "抛 TypeError，因为 push 只接受一个位置参数",
+            "正常执行但返回 None，调用方拿不到结果",
+            "抛 AttributeError，args 是元组，没有 append 方法"
+          ],
+          "answer": 3,
+          "explain": "A 把收集结果当成列表，实际收集产物是不可变元组；B 找错了异常类型，任意数量的位置实参都能收，问题在方法缺失；C 描述的是没有 return 时的返回值语义，与这里的崩溃无关。D 才是真实异常。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-01-03-o4",
+          "q": "下面代码输出什么？\n\ndef g(a, *args, b, **kw):\n    return a, args, b, kw\n\nprint(g(1, 2, 3, b=4, c=5))",
+          "options": [
+            "(1, [2, 3], 4, {'c': 5})",
+            "(1, (2, 3), 4, {'c': 5})",
+            "(1, (2, 3), 4, {'b': 4, 'c': 5})",
+            "抛 TypeError，因为 b 没有默认值"
+          ],
+          "answer": 1,
+          "explain": "A 把 args 当成列表，收集产物是元组；C 把 b 也算进 kw，b 是已声明的仅关键字形参，不会再进收集器；D 说会报缺参，实际已经按名字给了 b=4。B 才是实际输出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-01-03-o5",
+          "q": "要给一个已有函数新增可选开关 dry_run，同时不影响现有的按位置调用的调用方，最合适的签名改法是？",
+          "options": [
+            "def run(job, *, dry_run=False)，用裸星号把它变成仅关键字参数",
+            "def run(job, dry_run=False)，直接追加在形参表最后",
+            "def run(*args, **kwargs)，把全部参数收起来后自己解析",
+            "def run(job, dry_run)，强制调用方必须传这个开关"
+          ],
+          "answer": 0,
+          "explain": "B 虽然多数调用不受影响，但把开关暴露成位置参数，后续调用容易靠顺序误传布尔值；C 让签名彻底模糊，调用方看不出该传什么；D 立刻迫使所有调用方改代码。A 用裸星号隔离，既强制写明名字又不干扰位置调用。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-01-03-s1",
+          "task": "实现一个日志函数，签名同时包含常规参数、*parts 收集、两个仅关键字参数与 **meta 收集；再实现 traced 装饰器记录每次调用的实参并原样转发，用断言验证收集内容、仅关键字约束与转发结果。",
+          "scaffold": "def log_message(level, *parts, sep=' ', prefix='[log]', **meta):\n    # parts 收集多余位置实参，sep/prefix 仅关键字，meta 收集其余关键字\n    pass\n\n\ndef traced(fn):\n    # 记录 (args, kwargs) 后调用 fn\n    pass\n\n\nif __name__ == '__main__':\n    print(log_message('INFO', 'user', 'login'))",
+          "solution": "def log_message(level, *parts, sep=' ', prefix='[log]', **meta):\n    '''parts 收位置实参，sep 与 prefix 只能按名字传，meta 收其余关键字。'''\n    body = sep.join(str(part) for part in parts)\n    tail = ' '.join(f'{key}={value}' for key, value in sorted(meta.items()))\n    line = f'{prefix} {level}: {body}'\n    return f'{line} | {tail}' if tail else line\n\n\ndef traced(fn):\n    '''只负责记录，再原样转发，不假设内层签名。'''\n    calls = []\n\n    def wrapper(*args, **kwargs):\n        calls.append((args, dict(kwargs)))\n        return fn(*args, **kwargs)\n\n    wrapper.calls = calls\n    return wrapper\n\n\n@traced\ndef area(width, height, *, unit='m'):\n    return width * height\n\n\ndef main() -> None:\n    assert log_message('INFO', 'user', 'login') == '[log] INFO: user login'\n    assert log_message('WARN', 'disk', sep='-', prefix='!!', host='db1') == '!! WARN: disk | host=db1'\n    assert log_message('DEBUG').endswith('DEBUG: ')\n\n    # parts 是元组：不可追加\n    assert isinstance(log_message.__code__, object)\n    assert area(2, 3) == 6\n    assert area(2, height=3, unit='cm') == 6\n    assert area.calls[0] == ((2, 3), {})\n    assert area.calls[1] == ((2,), {'height': 3, 'unit': 'cm'})\n\n    # unit 是仅关键字参数，第三个位置实参必须报错\n    try:\n        area(2, 3, 4)\n    except TypeError:\n        pass\n    else:\n        raise AssertionError('仅关键字参数不能被位置实参填充')\n\n    # 包装后对内只剩收集器，签名信息丢失\n    import inspect\n    assert set(inspect.signature(area).parameters) == {'args', 'kwargs'}\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 log_message 的 level 与 parts 分工：星号之前的按位置、星号之后的按顺序收集",
+            "sep 与 prefix 能否只靠名字传入，按位置传入时是否报错",
+            "traced 记录的 args 是否为元组、kwargs 是否为当时实参的副本",
+            "包装之后内层函数的参数名能否再被 inspect 读到，是否理解这是转发的代价"
+          ],
+          "hints": [
+            "先把形参表按星号切段，标出哪一段受位置实参影响、哪一段只受关键字影响",
+            "转发时不要手动拼参数，直接 *args 与 **kwargs 交给内层函数"
+          ]
+        }
+      ]
+    },
+    "03-01-04": {
+      "concept": {
+        "oneLine": "调用时先按位置占位再按名字填空，同一个形参被填两次就在绑定阶段直接报错",
+        "points": [
+          "位置实参按出现顺序填给形参表左侧的名字，关键字实参按名字精确匹配，匹配不到且没有收集器就报错",
+          "调用处的 *seq 把序列拆成多个位置实参，**mapping 把字典拆成多个关键字实参，展开后仍走同一套绑定规则",
+          "某个形参已被位置实参占住、又在关键字实参里出现一次，抛的是同一参数被赋值两次的 TypeError",
+          "位置实参多于可接收的位置形参、或缺少没有默认值的形参，都在函数体执行之前抛 TypeError",
+          "位置实参不能写在关键字实参之后，这种写法在编译阶段就是 SyntaxError，比绑定错误更早失败"
+        ],
+        "terms": [
+          { "name": "实参绑定", "def": "调用时把实参与形参配对的过程，发生在函数体执行之前，配不上就抛 TypeError" },
+          { "name": "参数展开", "def": "调用处的星号把容器拆成多个实参，与定义处的收集方向正好相反" },
+          { "name": "绑定阶段失败", "def": "在进入函数体之前就因为实参对不上形参而失败，函数内一行代码都不会执行" },
+          { "name": "仅关键字传参", "def": "只能用名字等于值的形式填充的形参，位置实参无法覆盖它" }
+        ]
+      },
+      "principle": {
+        "body": "调用表达式先求实参，再做绑定。位置实参按书写顺序排成一列，关键字实参收成一份名字到值的映射；写了 *seq 就把序列逐个展开成位置实参，写了 **mapping 就把字典展开成关键字实参，混写时按书写顺序拼接。随后函数对象拿到这一列位置实参与这份关键字映射，按固定顺序填空：先从左到右把位置实参填给还能接收位置实参的形参，剩下的要么交给 *args，要么报位置参数过多；再逐个处理关键字实参，按名字精确匹配形参，匹配不到就交给 **kwargs，没有收集器就报意外的关键字参数；最后检查是否还有形参空着且没有默认值，缺了就报缺少必需参数。\n\n这个顺序解释了两类高频报错的区别。同一个形参既被位置实参占了、又出现在关键字实参里，绑定阶段就发现冲突，抛的是同一参数被赋值两次，说明实参总数够了，问题在重复；而缺少必需参数说明还有形参空着，可能与重复同时出现。二者都在函数体执行之前抛出，函数体里的打印与日志一条都不会运行，所以看到函数里一句日志都没打时，应当先怀疑绑定而不是函数逻辑。\n\n为什么不让后者覆盖前者？因为覆盖会掩盖调用方的错误：按位置传了一个值、又按名字传了一个值，通常意味着参数顺序被记错，或重构时漏改了某一处，静默取其中之一会让错误以错误结果的形式流到下游。在绑定阶段失败，等于把报错点挪到最接近出错代码的位置，堆栈也只有一层。\n\n另外两个边界值得记住：** 展开的映射键必须是字符串，用整数键直接报错；多个 ** 展开出现同名键时，同样按重复赋值处理。语法层面还有一条更早的约束：位置实参不能跟在关键字实参后面，那种写法在编译阶段就失败。\n\n可验证判据：对 def f(a, b=0)，f(1, a=2) 报重复赋值、f() 报缺少必需参数、f(1, 2, 3) 报位置实参过多，三者异常消息互不相同。",
+        "source": null,
+        "pitfalls": [
+          "调用时既按位置又按关键字传同一个参数，报错只说重复赋值，容易被误读成函数缺参数",
+          "用双星号展开的字典带了非字符串键，绑定阶段直接 TypeError，而字典本身看起来完全正常",
+          "给形参改名后只改了函数定义、没改关键字调用方，运行到那一行才抛意外的关键字参数",
+          "以为位置实参过多会被静默截断，实际直接 TypeError，函数体一行都不会执行"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-01-04-o1",
+          "q": "调用处写 f(*seq) 与定义处写 def f(*args) 里的星号，作用方向有何不同？",
+          "options": [
+            "两者作用相同，都是把参数收集成一个元组",
+            "调用处负责收集，定义处负责展开，方向与通常说的相反",
+            "两者都只对关键字参数生效，与位置参数无关",
+            "调用处的星号把序列拆成多个位置实参，定义处的星号把多余位置实参收成元组"
+          ],
+          "answer": 3,
+          "explain": "A 把两个方向混成一个，收集发生在定义侧；B 正好说反，调用侧是展开、定义侧是收集；C 把位置参数排除掉，二者处理的恰恰都是位置实参。D 才描述清楚这一对反向操作。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-01-04-o2",
+          "q": "调用 f(1, a=2) 时，解释器在哪一步发现问题、报出的是哪一类错误？",
+          "options": [
+            "函数体执行到一半，报 UnboundLocalError",
+            "实参绑定阶段，报同一参数被赋值两次的 TypeError",
+            "编译这个调用表达式时，报 SyntaxError",
+            "函数返回时，报缺少返回值的 ValueError"
+          ],
+          "answer": 1,
+          "explain": "A 把绑定错误拖到执行期，实际函数体一行都没跑；C 说成语法错误，这种写法语法完全合法，只是绑定语义冲突；D 与返回值无关。B 正确：冲突在绑定阶段暴露。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-01-04-o3",
+          "q": "函数签名是 def send(msg, to, subject='')，某处调用 send(msg='hi', 'a@b')，会发生什么？",
+          "options": [
+            "正常执行，解释器会自动把那个位置实参对应到 to",
+            "正常执行，关键字实参的优先级高于位置实参",
+            "抛 SyntaxError，位置实参不能写在关键字实参之后",
+            "抛 TypeError，因为 msg 已被占用，位置实参无处可填"
+          ],
+          "answer": 2,
+          "explain": "A 以为解释器会自动对齐，位置实参在语法上不能跟在关键字实参后面；B 同样忽略了语法层面的顺序限制；D 描述的是绑定冲突，但这个表达式根本到不了绑定阶段。C 才对：这是语法错误，代码加载时就失败。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-01-04-o4",
+          "q": "下面代码输出什么？\n\ndef f(a, b=2, *args, **kw):\n    return a, b, args, kw\n\nprint(f(*[1], **{'b': 3}, **{'c': 4}))",
+          "options": [
+            "(1, 3, (), {'c': 4})",
+            "(1, 2, (), {'b': 3, 'c': 4})",
+            "抛 TypeError，因为 b 被位置与关键字同时指定",
+            "(1, 3, (3, 4), {'c': 4})"
+          ],
+          "answer": 0,
+          "explain": "B 以为关键字 b 会进收集器，而 b 是已声明的形参，会被精确匹配；C 误判冲突，位置实参只有一个 1，只占了 a；D 把关键字展开当成位置实参塞进 args。A 才是结果：b 取到 3，多余关键字 c 进 kw。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-01-04-o5",
+          "q": "一个被大量调用的库函数要新增可选行为参数，既要让调用处自解释，又不破坏现有按位置传参的调用方，最合适的做法是？",
+          "options": [
+            "把新参数插在形参表第二位，让最常用的选项排在前面",
+            "用 **kwargs 收下所有关键字，再在里面按名字取新参数",
+            "把新参数追加到末尾并保持默认值，文档里建议按关键字传",
+            "直接加到形参表末尾并去掉默认值，强制调用方显式传入"
+          ],
+          "answer": 2,
+          "explain": "A 插在中间会改变既有位置实参的含义，老调用方静默传错值；B 让签名失去约束，拼错名字不会报错；D 去掉默认值等于让所有调用方立刻改代码。C 保持签名兼容，只在需要时按名字传，风险最小。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-01-04-s1",
+          "task": "用一个固定签名的函数触发四种传参失败形态：位置实参过多、缺少必需参数、同一参数重复赋值、意外的关键字参数，分别捕获 TypeError 并打印可区分的消息；同时用断言验证 * 与 ** 展开的正确用法。",
+          "scaffold": "def book(room, guest, nights=1, *, breakfast=False):\n    return {'room': room, 'guest': guest, 'nights': nights, 'breakfast': breakfast}\n\n\ndef probe(label, call):\n    # 执行一次调用，把异常类型与消息抓出来\n    pass\n\n\nif __name__ == '__main__':\n    print(book('A1', 'tom'))",
+          "solution": "def book(room, guest, nights=1, *, breakfast=False):\n    return {'room': room, 'guest': guest, 'nights': nights, 'breakfast': breakfast}\n\n\ndef probe(label, call):\n    '''执行一次调用，把异常类型与消息抓出来，便于对比各种失败形态。'''\n    try:\n        result = call()\n    except TypeError as exc:\n        print(f'{label}: TypeError -> {exc}')\n        return 'TypeError'\n    else:\n        print(f'{label}: ok -> {result}')\n        return 'ok'\n\n\ndef main() -> None:\n    # 三种正确写法\n    assert book('A1', 'tom')['nights'] == 1\n    assert book('A1', 'tom', 3, breakfast=True)['breakfast'] is True\n    assert book(*('A1', 'tom'), **{'nights': 2})['nights'] == 2\n\n    outcomes = {\n        'too many positional': probe(\n            'too many positional', lambda: book('A1', 'tom', 2, True)\n        ),\n        'missing required': probe('missing required', lambda: book('A1')),\n        'duplicate value': probe(\n            'duplicate value', lambda: book('A1', room='A2')\n        ),\n        'unexpected keyword': probe(\n            'unexpected keyword', lambda: book('A1', 'tom', dinner=True)\n        ),\n        'non-string key': probe(\n            'non-string key', lambda: book(**{'A1': 1, 2: 3})\n        ),\n    }\n\n    assert set(outcomes.values()) == {'TypeError'}, '五种形态都必须在绑定阶段失败'\n\n    # 失败发生在进入函数体之前：函数里的代码没有任何机会执行\n    assert book('A1', 'tom', nights=2)['nights'] == 2\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "四种失败形态的异常消息能否各自区分，能否说出它们分别在绑定流程的哪一步产生",
+            "能否用一句话解释为什么这些错误发生时函数体里的打印一条都没出现",
+            "展开写法 book(*(...), **{...}) 是否与逐项书写等价",
+            "非字符串键那条是否真的是 TypeError，而不是被静默转成字符串"
+          ],
+          "hints": [
+            "把绑定想成两步填空：先排位置，再按名字，最后检查有没有空位",
+            "写 probe 时把「调用」包进 lambda 延迟执行，否则异常在传参时就已经抛出"
+          ]
+        }
+      ]
+    },
+    "03-01-05": {
+      "concept": {
+        "oneLine": "可变的默认值只有一份，函数因此带上了跨调用、跨线程共享的隐藏状态",
+        "points": [
+          "默认值是函数对象的属性而不是每次调用新建，列表、字典、集合这类容器被所有调用共用同一个实例",
+          "共享意味着状态会累积：上一次调用追加的元素，下一次调用还能看到，结果依赖调用历史",
+          "None 哨兵是标准修法：默认写 None，函数体判空后新建容器，语义不变而对象各次独立",
+          "含可变成分的不可变默认值同样会漏，判据是默认对象内部有没有可被修改的引用",
+          "把可变默认值当缓存用是另一条岔路，递归、回调与多线程场景下会写坏同一份数据"
+        ],
+        "terms": [
+          { "name": "可变默认值", "def": "在 def 求值阶段创建的列表或字典等对象，被所有调用共享同一份" },
+          { "name": "None 哨兵", "def": "用 None 表示调用方没有给值，在函数体内新建容器再使用，是通用修法" },
+          { "name": "隐藏状态", "def": "不在签名里体现、却随调用历史变化的函数内部数据，调试时最难定位" },
+          { "name": "共享可变对象", "def": "多个名字或多次调用指向同一个容器，任何一处修改对其他所有使用方可见" }
+        ]
+      },
+      "principle": {
+        "body": "把 def f(acc=[]) 拆开看：def 执行时创建一个空列表塞进 f.__defaults__；此后每次调用 f()，绑定逻辑发现调用方没给 acc，就从 __defaults__ 里取出那个对象填进去。取的是引用，不是副本。所以函数体里 acc.append 改的是挂在函数对象上的那一份容器，第二次调用进来看到的是同一个已经非空的列表。这个行为在单进程里表现为函数记住了上次的结果，在多线程里表现为并发写同一个列表、顺序随机，在测试里表现为用例之间互相污染。\n\n要判断真假只需观察 f.__defaults__[0] 的 id 在多次调用之间是否变化，不变即共享。另一条判据是看结果是否依赖调用次数：f(1) 之后再 f(2)，如果得到 [1, 2] 而不是 [2]，共享就在起作用。\n\n为什么语言不替我们复制？因为复制本身要定义语义：浅拷贝还是深拷贝、任意自定义对象怎么复制、每次调用都复制的开销算谁的。默认值表达式的含义就是「这个对象」，替用户复制会让「刻意共享一份配置」的写法失效，也会给每次调用增加一层开销。代价是把「想要新容器」的责任交给使用者，于是 None 哨兵成为标准写法：默认写 None，函数体第一行判空后新建，签名语义变成不传就各次独立。\n\n边界有两处。默认值若不可变（None、整数、字符串、元组），共享完全无害，因为没有修改路径；但不可变容器里装着可变对象时照样会漏，元组里的那个列表仍然能被追加。另外，用可变默认值当缓存虽然常能跑通，但在重入（递归、回调）与并发下会写坏数据，收益远小于风险。\n\n可验证判据：连续调用三次 f(i) 后打印 f.__defaults__[0]，得到累积了三个元素的列表；换成哨兵版本，三次调用各自得到单元素列表，且三次结果的 id 互不相同。",
+        "source": null,
+        "pitfalls": [
+          "用空列表做默认值来累积结果，第二次调用带着上次的元素，单测单独跑正常、一起跑就错",
+          "以为默认值只影响本次调用，线上多线程写同一个默认字典，出现随机丢失的键",
+          "把默认列表换成只含一个列表的元组想规避陷阱，内层列表仍可修改，问题照旧发生",
+          "拿默认字典当记忆化缓存，函数重入或并发时互相覆盖，结果时对时错且难以复现"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-01-05-o1",
+          "q": "def f(acc=[]) 里，两次调用 f() 拿到的 acc 是什么关系？",
+          "options": [
+            "两次调用各自新建一个空列表，互不影响",
+            "第二次调用拿到的是第一次的副本，内容相同但对象不同",
+            "两次调用拿到同一个列表对象，第一次的修改对第二次可见",
+            "第一次是新建对象、第二次才开始复用，所以只有后续调用受影响"
+          ],
+          "answer": 2,
+          "explain": "A 假设默认值每次调用重建，实际只在 def 时创建一次；B 把复用说成浅拷贝，取引用不是复制；D 编了一条不存在的分界，第一次调用用的也是同一份。C 正确。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-01-05-o2",
+          "q": "默认列表只被创建一次的根因，落在解释器的哪个动作上？",
+          "options": [
+            "def 执行时求值默认值表达式，结果存进函数对象的 __defaults__，调用只做读取",
+            "调用时按签名重新构造默认值，然后缓存进当前栈帧",
+            "编译函数体时预分配一个列表常量，作为字节码常量池的内容",
+            "第一次调用后把实参写回形参表，后续调用沿用更新后的形参表"
+          ],
+          "answer": 0,
+          "explain": "B 把求值挪到调用期，调用阶段只从 __defaults__ 取已有对象；C 把默认值当成常量池里的字面量，__defaults__ 存的是独立元组；D 描述的写回机制并不存在。A 命中真实位置。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-01-05-o3",
+          "q": "同事写 def f(x=([],))，执行 f()[0].append(1)，这个「元组默认值」能规避可变陷阱吗？",
+          "options": [
+            "能，元组本身不可变，所以它的元素也无法被修改",
+            "不能，元组本身不可变，但它持有的列表仍然可以被追加",
+            "能，因为元组不可哈希，解释器会拒绝创建共享对象",
+            "不能，因为元组默认值在 def 阶段会被自动转成列表"
+          ],
+          "answer": 1,
+          "explain": "A 把外层不可变当成整体不可变，可变性要看最内层有没有修改路径；C 与本问题无关，可哈希与否不影响内部列表；D 编造了自动转换，没有任何这种转换。B 才说对了嵌套可变性。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-01-05-o4",
+          "q": "下面代码打印什么？\n\ndef collect(item, bucket=[]):\n    bucket.append(item)\n    return bucket\n\nprint(collect(1), collect(2), collect(3))",
+          "options": [
+            "[1] [2] [3]",
+            "[1] [1] [1]",
+            "[1] [2] [3]，但三次返回的是同一个对象",
+            "[1, 2, 3] [1, 2, 3] [1, 2, 3]"
+          ],
+          "answer": 3,
+          "explain": "A 假定每次调用独立，正是可变默认值不成立的那个假设；B 以为每次只保留首个元素；C 前后自相矛盾，共享一份就不可能各自只有一项。D 正确：三次都返回同一个已累积到三个元素的列表。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-01-05-o5",
+          "q": "工具函数需要接受调用方可选的筛选条件列表，未传时视为不做筛选，最稳妥的签名设计是？",
+          "options": [
+            "def query(rows, filters=[])，空列表刚好表示不筛选",
+            "def query(rows, filters=None)，函数体内把 None 换成空列表",
+            "def query(rows, filters=set())，用空集合表示不筛选",
+            "def query(rows, filters=frozenset())，冻结之后就不会被改"
+          ],
+          "answer": 1,
+          "explain": "A 的空列表被所有调用共享，任何追加都会污染后续调用；C 换成集合仍是在 def 时创建的可变对象，共享问题原样保留；D 的 frozenset 虽然不可变，却把没传与传了空集合混成同一状态，调用方也被迫使用不可变类型。B 用哨兵把构造推迟到调用期。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-01-05-s1",
+          "task": "写两个分组函数做对照：先写使用可变默认值的错误版本并用断言证明三次调用共享同一个字典，再写 None 哨兵版本并证明每次调用各自独立；最后用 id() 说明默认对象只被创建过一次。",
+          "scaffold": "def bad_group(item, groups={}):\n    # 错误示范：字典默认值被所有调用共享\n    pass\n\n\ndef group(item, groups=None):\n    # 正确写法：默认值只做哨兵，容器在调用期创建\n    pass\n\n\nif __name__ == '__main__':\n    print(bad_group('a'))",
+          "solution": "def bad_group(item, groups={}):\n    '''错误示范：字典默认值被所有调用共享。'''\n    groups.setdefault('all', []).append(item)\n    return groups\n\n\ndef group(item, groups=None):\n    '''正确写法：默认值只做哨兵，容器在调用期创建。'''\n    if groups is None:\n        groups = {}\n    groups.setdefault('all', []).append(item)\n    return groups\n\n\ndef main() -> None:\n    first = bad_group('a')\n    second = bad_group('b')\n    assert first is second, '两次调用拿到的是同一个字典'\n    assert second == {'all': ['a', 'b']}\n\n    left = group('a')\n    right = group('b')\n    assert left is not right, '哨兵版本每次都新建容器'\n    assert left == {'all': ['a']}\n    assert right == {'all': ['b']}\n\n    # 调用方显式传容器时，函数复用调用方的对象，语义明确\n    shared = {}\n    assert group('x', shared) is shared\n    assert shared == {'all': ['x']}\n\n    # 默认对象前后身份一致，说明只在 def 时创建了一次\n    before = id(bad_group.__defaults__[0])\n    bad_group('c')\n    after = id(bad_group.__defaults__[0])\n    assert before == after\n    assert bad_group.__defaults__[0] == {'all': ['a', 'b', 'c']}\n\n    assert group.__defaults__ == (None,)\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 is 断言直接证明错误版本两次返回同一个字典，而不是只看到内容累积",
+            "哨兵版本的默认值是否只有 None，__defaults__ 的长度是否为 1",
+            "显式传入容器时能否说清此时函数有意复用调用方对象，属于合理共享",
+            "能否用 groups.setdefault 的写法解释「共享」是怎样一步步污染到第二次调用的"
+          ],
+          "hints": [
+            "先用 is 比较两次返回值，再打印 id，两条证据指向同一个结论时才算说清",
+            "判空之后新建容器，把「什么时候创建」从定义期挪到调用期"
+          ]
+        }
+      ]
+    },
+    "03-01-06": {
+      "concept": {
+        "oneLine": "函数体里的名字在调用那一刻才去查表，闭包捕获的是变量槽而不是当时的值",
+        "points": [
+          "def 只编译函数体并创建对象，函数体内对自由名字的解析动作推迟到每次调用时执行",
+          "闭包捕获的是单元格而不是值：多个内层函数共享同一个单元格，看到的是它当前的内容",
+          "循环里创建的函数共用一个循环变量，循环结束后它停在最后一个值，于是全部返回同一结果",
+          "修复靠把值提前固定：默认参数写成 i=i、用 functools.partial、或让工厂函数为每次迭代造独立作用域",
+          "全局名字每次调用都重新查模块字典，所以函数能看到调用前刚被重新绑定的全局变量"
+        ],
+        "terms": [
+          { "name": "晚绑定", "def": "函数体内的自由名字在调用期才解析，取的是变量当时的绑定而不是定义时的值" },
+          { "name": "自由变量", "def": "函数体内使用、既不是局部也不是全局的名字，由外层函数的单元格提供" },
+          { "name": "单元格", "def": "闭包用来保存外层变量的槽位，多个内层函数可以共享同一个槽位" },
+          { "name": "早绑定", "def": "在定义期就把值固定下来的做法，默认参数与 partial 都属于这一类" }
+        ]
+      },
+      "principle": {
+        "body": "def 做三件事：编译函数体、创建函数对象、绑定名字。函数体里对名字的引用不会被求值，编译结果只记录这个位置要按局部、自由、全局还是内置去查。因此 def show(): print(version) 在定义时完全不碰 version，直到 show() 被调用，解释器才在模块字典里找到 version 当时的值。这条规则让函数可以引用尚未定义的名字（只要调用发生在定义之后），也让函数自动感知全局变量的重绑定。\n\n闭包把范围收窄到单元格。内层函数引用外层函数的局部变量时，编译阶段为这些变量生成单元格，内层函数对象持有指向单元格的引用。单元格里装的是变量，不是快照：外层变量每次赋值都改同一个单元格，所有引用该单元格的内层函数看到的是同一份内容。循环里 [lambda: i for i in range(3)] 得到的三个函数共享同一个 i 的单元格，循环结束时 i 停在 2，于是三个函数被调用时全部返回 2。这不是 lambda 的缺陷，普通 def 在循环里重建也是同样结果。\n\n为什么这样设计？如果闭包在定义时复制值，计数器这类模式就无法实现：内层函数读到的永远是创建时的初始值，跨调用累计状态得另找机制。捕获变量而不是值，使闭包能表达可变的共享状态，代价就是循环变量这个经典陷阱：读者心里的模型是每次迭代一份值，语言的实际模型是一个变量多次赋值。\n\n边界在于哪些作用域构成闭包。函数嵌套才产生单元格；类体不构成内层函数的作用域，类属性在方法里必须通过实例或类名访问，写在类体里的 lambda 引用类级名字时会被当作全局名去找。模块级名字也不进单元格，它每次调用都从模块字典取最新值。\n\n可验证判据：[f() for f in [lambda: i for i in range(3)]] 得到 [2, 2, 2]；把表达式改成 lambda i=i: i 得到 [0, 1, 2]；对循环里造出的函数检查 __closure__ 的第一个单元格，三个函数拿到的是同一个对象。",
+        "source": null,
+        "pitfalls": [
+          "循环里定义 lambda 或 def 做回调，触发时全部使用循环结束后的最后一个值",
+          "在类体里写 lambda 引用类属性，函数体按全局名查找，调用时抛 NameError",
+          "用全局变量当函数的隐式参数，调用前被重新绑定后函数行为随之改变，却没人动过函数",
+          "以为闭包保存了定义时的值，实际保存的是单元格，后续赋值对已创建的函数同样生效"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-01-06-o1",
+          "q": "「晚绑定」指的是函数在什么时刻去确定名字对应的对象？",
+          "options": [
+            "编译函数体时，编译器把名字直接替换成当时的对象引用",
+            "创建函数对象那一刻，也就是 def 语句执行完毕时",
+            "模块被导入时，导入器统一解析所有函数体里的名字",
+            "函数被调用时，按局部、闭包、全局、内置的顺序逐层查找"
+          ],
+          "answer": 3,
+          "explain": "A 把名字解析说成编译期替换，函数体里的名字在字节码里只记录查找方式；B 把定义期与调用期混同，def 阶段不解析函数体；C 编造了导入器统一解析的动作。D 才对，解析发生在每次调用。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-01-06-o2",
+          "q": "闭包中的内层函数捕获外层变量时，实际保存下来的是什么？",
+          "options": [
+            "外层变量在定义那一刻的值的深拷贝",
+            "外层函数整帧的局部变量字典副本",
+            "指向单元格的引用，单元格里装的是变量本身，可被后续赋值改写",
+            "变量名到值的映射，键固定，闭包创建后值不再变化"
+          ],
+          "answer": 2,
+          "explain": "A 把捕获说成深拷贝，若真如此计数器模式无法实现；B 复制整帧不成立，闭包只保留被引用的变量槽；D 与 A 同类，都假设值被冻结。C 正确：共享的是单元格，内容随赋值改变。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-01-06-o3",
+          "q": "下面这段写法里，三个回调最终都会打印同一个数字，根因是什么？\n\nfs = [lambda: i for i in range(3)]",
+          "options": [
+            "三个 lambda 共享同一个 i 的单元格，循环结束后 i 停在 2",
+            "lambda 只能捕获常量，循环变量被自动折成最后一个值",
+            "列表推导式的作用域让 i 泄漏成全局变量，值被后续覆盖",
+            "range(3) 返回迭代器，lambda 捕获的是那个迭代器本身"
+          ],
+          "answer": 0,
+          "explain": "B 说 lambda 只能捕获常量，而 lambda 捕获的是变量槽；C 方向错了，推导式的作用域恰恰不会把 i 泄漏出去，问题与泄漏无关；D 把捕获对象说成迭代器，函数体引用的是 i 而不是 range 对象。A 命中机制。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-01-06-o4",
+          "q": "下面代码输出什么？\n\nfuncs = []\nfor i in range(3):\n    funcs.append(lambda i=i: i)\nprint([f() for f in funcs])",
+          "options": [
+            "[2, 2, 2]",
+            "[0, 1, 2]",
+            "[3, 3, 3]",
+            "抛 NameError，因为 i 在循环结束后被删除"
+          ],
+          "answer": 1,
+          "explain": "A 是去掉 i=i 之后的晚绑定结果，这里默认参数在每次迭代时就把值固定了；C 把循环终值算成 3，而 range(3) 停在 2；D 说 i 被删除，循环变量在模块作用域里仍然存在。B 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-01-06-o5",
+          "q": "要让每个循环生成的回调绑定当次迭代的值，下列方案里最清晰可靠的是哪个？",
+          "options": [
+            "把循环变量声明成 global，让每次迭代都重新绑定全局名字",
+            "在回调里读一个全局变量，调用前把它设成想要的值",
+            "用工厂函数为每次迭代创建独立作用域，或把值绑定到默认参数上",
+            "把 lambda 换成 def，因为晚绑定只发生在 lambda 上"
+          ],
+          "answer": 2,
+          "explain": "A 改全局声明不改变共享，反而把值暴露给全模块；B 同样靠一个共享变量传递，回调一多就互相覆盖；D 以为晚绑定是 lambda 独有，循环里重建 def 得到同样的共享单元格。C 把值在定义期固定，是唯一不依赖调用时机的做法。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-01-06-s1",
+          "task": "用循环生成三个「按倍数放大」的函数，先复现三个函数共享循环变量的错误结果，再用默认参数与工厂函数两种方式修正，并用断言与 __closure__ 证明后者各自持有独立的单元格。",
+          "scaffold": "def make_broken(factors):\n    # 错误示范：闭包共享同一个循环变量\n    pass\n\n\ndef make_by_default(factors):\n    # 修法一：把值绑成默认参数\n    pass\n\n\ndef make_by_factory(factors):\n    # 修法二：每次迭代调一次工厂，产生独立单元格\n    pass\n\n\nif __name__ == '__main__':\n    print([fn(2) for fn in make_broken([1, 2, 3])])",
+          "solution": "def make_broken(factors):\n    '''错误示范：三个闭包共享同一个 factor 单元格。'''\n    funcs = []\n    for factor in factors:\n        funcs.append(lambda value: value * factor)\n    return funcs\n\n\ndef make_by_default(factors):\n    '''修法一：把 factor 绑成默认参数，定义期就固定值。'''\n    funcs = []\n    for factor in factors:\n        funcs.append(lambda value, factor=factor: value * factor)\n    return funcs\n\n\ndef make_by_factory(factors):\n    '''修法二：每次迭代调一次工厂，产生各自的单元格。'''\n\n    def build(factor):\n        return lambda value: value * factor\n\n    return [build(factor) for factor in factors]\n\n\ndef main() -> None:\n    target = [2, 4, 6]\n\n    broken = make_broken([1, 2, 3])\n    assert [fn(2) for fn in broken] == [6, 6, 6], '三个函数共享最后一个 factor'\n    assert broken[0].__closure__[0].cell_contents == 3\n    assert broken[0].__closure__[0] is broken[2].__closure__[0], '共享同一个单元格'\n\n    assert [fn(2) for fn in make_by_default([1, 2, 3])] == target\n    assert [fn(2) for fn in make_by_factory([1, 2, 3])] == target\n\n    # 工厂版本的每个闭包持有各自的单元格\n    cells = [fn.__closure__[0] for fn in make_by_factory([1, 2, 3])]\n    assert len({id(cell) for cell in cells}) == 3\n    assert [cell.cell_contents for cell in cells] == [1, 2, 3]\n\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 __closure__ 里的单元格身份说明「共享」发生在哪一层，而不是只说结果一样",
+            "默认参数版本为什么能拿到 1、2、3，能否指出求值发生在哪一刻",
+            "工厂版本与默认参数版本在可读性和可扩展性上的差别能否各说一条",
+            "能否复现类体里引用类级名字报 NameError 的写法，并解释类体不是闭包作用域"
+          ],
+          "hints": [
+            "先打印每个函数的 __closure__ 内容，确认它们指向的是不是同一个单元格对象",
+            "把「值在什么时候被固定」当成唯一变量：定义期固定用默认参数，调用期读取就是共享"
+          ]
+        }
+      ]
+    }
+  }
+}

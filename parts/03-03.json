@@ -1,0 +1,750 @@
+{
+  "topicId": "03-03",
+  "leaves": {
+    "03-03-01": {
+      "concept": {
+        "oneLine": "函数体里出现 yield 后，调用它只造出一个能被逐次推进的执行现场",
+        "points": [
+          "只要函数体里出现 yield，编译期就把它标成生成器函数，调用时返回生成器对象，函数体一行都不执行",
+          "next() 从当前挂起点推进到下一个 yield，把 yield 后面的值交出来，然后原地冻结",
+          "局部变量、循环进度、try 的嵌套层级都留在生成器自己的 frame 里，恢复时不需要手工还原状态",
+          "生成器是单向一次性迭代器，游标只有一份，走到末尾就停在 CLOSED，再 next 只抛 StopIteration"
+        ],
+        "terms": [
+          {
+            "name": "生成器函数",
+            "def": "函数体含 yield 的函数，调用它得到生成器对象而不是返回值"
+          },
+          {
+            "name": "挂起点",
+            "def": "yield 指令所在位置，frame 在此冻结，下次 next 从这里继续"
+          },
+          {
+            "name": "frame",
+            "def": "生成器内部保存的执行现场，装着字节码位置、局部变量与值栈"
+          },
+          {
+            "name": "GEN_SUSPENDED",
+            "def": "生成器停在 yield 上的状态，可用 inspect.getgeneratorstate 读到"
+          }
+        ]
+      },
+      "principle": {
+        "body": "调用一个函数体里含 yield 的函数，得到的是生成器对象，函数体一行都没跑。原因在编译期：函数体出现 yield 后，代码对象被打上生成器标志，调用语义从「执行并返回」改成「打包 frame 后返回」。真正执行发生在第一次 next()，此时 frame 被推入解释器，一路跑到第一个 yield。\n\nyield 是一条真实指令：它把栈顶的值交给调用方，同时把 frame 的当前指令位置、局部变量表、值栈留在生成器对象里，再交回控制权。下一次 next() 不重新进入函数，而是从保存的位置继续，于是循环变量、累加器、try 的嵌套层级全都还在。手写迭代器类要把这些状态搬进 self 的字段，每加一个中间变量就得改一次 __next__；生成器把这件事交给 frame，编译器负责把控制流切成可恢复的片段。\n\n代价是单向与一次性。frame 只有一个游标，恢复即前进，没有回退接口；for 循环里 break 不会重置它，剩余元素留在原地。状态可用 inspect.getgeneratorstate 观察：创建后是 GEN_CREATED，停在 yield 上为 GEN_SUSPENDED，函数返回或抛异常后为 GEN_CLOSED。\n\n可验证的判据有三条。调用生成器函数后函数体里的 print 不输出，状态为 GEN_CREATED；第一次 next 后变 GEN_SUSPENDED；取完最后一个值后它仍停在 GEN_SUSPENDED，要再 next 一次触发 StopIteration 才转入 GEN_CLOSED。若改成返回 list，这三条全部失效。",
+        "source": null,
+        "pitfalls": [
+          "把 gen() 的结果当成函数的执行结果直接比较或判空，实际拿到的是生成器对象，函数体根本没跑",
+          "以为 for 循环 break 会重置生成器，第二次 for 拿到的是剩余元素而不是从头开始",
+          "在生成器函数里用 return 提前结束却指望拿到返回值，那个值只藏在 StopIteration.value 里",
+          "同一个生成器对象传给两个消费函数，其中一个先取走全部元素，另一个拿到空序列"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-03-01-o1",
+          "q": "调用一个函数体里含 yield 的函数时，解释器实际做了什么？",
+          "options": [
+            "返回一个生成器对象，函数体一行都还没执行",
+            "立刻执行函数体，一直跑到遇到第一个 yield 才停下",
+            "把函数体里所有 yield 的产出预先算成一个列表返回",
+            "返回 yield 后面的那个值，函数体其余部分被跳过"
+          ],
+          "answer": 0,
+          "explain": "B 把首次执行提前到了调用时，实际要等第一次 next 才进 frame；C 把生成器当成惰性求值的列表构造器，它不做任何预取；D 混淆了 yield 与 return，调用拿到的是对象而不是值。A 正确：调用只打包 frame。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-03-01-o2",
+          "q": "生成器在 yield 处被挂起时，靠什么保证下次 next 能从原位置继续？",
+          "options": [
+            "解释器把整个函数重新执行一遍，再跳到相同位置",
+            "生成器把已产出的元素缓存起来，恢复时跳过它们",
+            "frame 保存了当前指令位置、局部变量与值栈，恢复即续跑",
+            "yield 会把函数体编译成多个独立函数依次调用"
+          ],
+          "answer": 2,
+          "explain": "A 会让已执行的副作用重放一遍，实际 frame 是冻结而不是重跑；B 描述的是缓存式物化，生成器不缓存历史产出；D 编造了编译方式，yield 并没有把函数拆成多个函数。C 才是挂起能续跑的真实依据。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-03-01-o3",
+          "q": "下面这段代码的问题出在哪里？\ndef gen():\n    print(\"start\")\n    yield 1\n\nresult = gen()\nif not result:\n    print(\"empty\")",
+          "options": [
+            "函数体缺少 return，调用时会直接抛 TypeError",
+            "result 是生成器对象，恒为真值，空判断分支永不触发",
+            "yield 只能写在循环里，否则调用时就报语法错误",
+            "print 会先于 result 赋值执行，输出顺序被整体提前"
+          ],
+          "answer": 1,
+          "explain": "A 认为没有 return 就会抛错，实际返回的就是生成器对象；C 编造了 yield 的位置限制，只有模块级 yield 才非法；D 弄反了惰性，print 要等 next 才执行。B 指出对象恒为真，判空逻辑失去意义。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-03-01-o4",
+          "q": "下面代码的输出是什么？\ndef counter():\n    print(\"A\")\n    yield 1\n    print(\"B\")\n    yield 2\n\ng = counter()\nprint(next(g))\nprint(next(g))",
+          "options": [
+            "1 和 2 两行，函数体里的 print 被丢弃",
+            "A 和 B 两行，两个 yield 的值没有被打印",
+            "A、1、2 三行，B 因为生成器已结束而不输出",
+            "A、1、B、2 四行依次输出"
+          ],
+          "answer": 3,
+          "explain": "A 漏掉了函数体里的 print，每次 next 都会推进到下一个 yield 并执行中间语句；B 以为 yield 的值不返回，next 正是返回它；C 误判第二次 next 时生成器已结束，此时还剩一个 yield。D 才是真实输出顺序。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-03-01-o5",
+          "q": "需要处理一个 20GB 的日志文件并逐行统计状态码，下列方案最合适的是哪个？",
+          "options": [
+            "把逐行读取写成生成器，用 for 消费，内存与文件大小无关",
+            "先 readlines() 全部载入列表，再遍历统计，实现最直观",
+            "把文件内容一次性读成一个大字符串，用 split 切行",
+            "用 while 加手工维护的行号与缓冲区类，替代生成器"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 都会把整个文件物化进内存，20GB 规模直接触发 MemoryError；D 能工作但把游标状态搬到类字段，维护成本高于生成器且更容易写错。A 用生成器只保留一个 frame，峰值内存恒定。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-03-01-s1",
+          "task": "实现 chunked 生成器把任意可迭代对象按固定大小切块，再写一个带打印副作用的 traced 生成器；用 inspect.getgeneratorstate 验证未消费时为 GEN_CREATED、停在 yield 上为 GEN_SUSPENDED、耗尽后为 GEN_CLOSED。",
+          "scaffold": "from inspect import getgeneratorstate\nfrom typing import Iterable, Iterator, List\n\n\ndef chunked(items: Iterable[int], size: int) -> Iterator[List[int]]:\n    # 每 size 个元素组成一个列表产出\n    pass\n\n\ndef traced(values: Iterable[int]) -> Iterator[int]:\n    # 每产出一个元素就打印一行，用于观察惰性\n    pass\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()",
+          "solution": "from inspect import getgeneratorstate\nfrom typing import Iterable, Iterator, List\n\n\ndef chunked(items: Iterable[int], size: int) -> Iterator[List[int]]:\n    \"\"\"按固定大小切块；size 非法时立刻报错，不静默产出空块。\"\"\"\n    if size <= 0:\n        raise ValueError(\"size must be positive\")\n    buffer: List[int] = []\n    for item in items:\n        buffer.append(item)\n        if len(buffer) == size:\n            yield buffer\n            buffer = []\n    if buffer:\n        yield buffer\n\n\ndef traced(values: Iterable[int]) -> Iterator[int]:\n    \"\"\"带打印的生成器，用来观察调用与执行分离。\"\"\"\n    for value in values:\n        print(f\"yield {value}\")\n        yield value\n\n\ndef main() -> None:\n    assert list(chunked(range(5), 2)) == [[0, 1], [2, 3], [4]]\n    assert list(chunked(range(4), 2)) == [[0, 1], [2, 3]]\n    assert list(chunked([], 3)) == []\n\n    gen = traced([1, 2, 3])\n    assert getgeneratorstate(gen) == \"GEN_CREATED\"\n    assert next(gen) == 1\n    assert getgeneratorstate(gen) == \"GEN_SUSPENDED\"\n    assert next(gen) == 2\n    assert next(gen) == 3\n    assert getgeneratorstate(gen) == \"GEN_SUSPENDED\"\n    try:\n        next(gen)\n    except StopIteration:\n        pass\n    else:\n        raise AssertionError(\"exhausted generator must raise StopIteration\")\n    assert getgeneratorstate(gen) == \"GEN_CLOSED\"\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否用 frame 保存的指令位置解释「停在哪、从哪续」，而不是只说「惰性」",
+            "chunked 在元素数不是 size 整数倍时是否产出末尾这个短块",
+            "traced 未 next 之前是否一条 yield 都没打印，印证函数体未执行",
+            "耗尽后是否断言了 GEN_CLOSED 与 StopIteration 两个判据"
+          ],
+          "hints": [
+            "先在纸上标出每次 next 对应函数体执行到哪一行，再看状态字符串如何变化",
+            "切块时把「装满就交出去并清空」当成两个动作，缓冲区不要复用同一个列表"
+          ]
+        }
+      ]
+    },
+    "03-03-02": {
+      "concept": {
+        "oneLine": "yield 是双向的：既向外递值，也能在恢复时把调用方送来的值接回函数体",
+        "points": [
+          "yield 是表达式而非语句，写成 received = yield produced 时先交出 produced，恢复时把收到的值赋给 received",
+          "next(g) 与 g.send(None) 完全等价，都是恢复执行且不给 yield 表达式传值",
+          "throw() 在挂起点注入异常，可被生成器内部的 try/except 捕获，也可原样穿回调用方",
+          "close() 在挂起点抛 GeneratorExit，走完 finally 后生成器转入 GEN_CLOSED"
+        ],
+        "terms": [
+          {
+            "name": "send",
+            "def": "恢复生成器并把一个值作为当前 yield 表达式的结果投进去"
+          },
+          {
+            "name": "throw",
+            "def": "在挂起点抛入指定异常，让生成器内部的异常处理接管"
+          },
+          {
+            "name": "GeneratorExit",
+            "def": "close() 注入的终止信号，继承 BaseException 而非 Exception"
+          },
+          {
+            "name": "预热",
+            "def": "用一次 next 或 send(None) 把生成器推进到首个 yield 的动作"
+          }
+        ]
+      },
+      "principle": {
+        "body": "yield 被当作表达式，因此 received = yield produced 包含两个时刻：执行到此处先把 produced 交给调用方并挂起；下一次恢复时，把调用方送来的值作为整个 yield 表达式的结果赋给 received。第一次 next 只把函数从开头推进到首个 yield，这个时刻还没有 yield 在等待接收值，所以对刚创建的生成器 send(非 None) 会立刻抛 TypeError——不是疏漏，而是「没有挂起点可投递」的明确拒绝，预热无法省略。\n\nsend 让生成器从「产出序列」变成「可被喂数据的过程」。计算可以停在半途，等外部递进新数据再继续，这已经是协程的雏形：控制权在调用方与被调方之间来回交接。代价是协议变复杂：必须预热，抛入未捕获异常时生成器直接死亡。\n\nthrow 与 close 沿同一条恢复通道工作。throw 在挂起点把异常冒出来，若生成器内部有 try/except 就能接住并继续 yield；接不住则异常穿回调用处，生成器转入 CLOSED。close 注入的是 GeneratorExit，它继承 BaseException 而不是 Exception，所以 except Exception 捕不到它，清理只能放进 finally。三条路径共用同一机制，区别只在递进去的是值还是异常。\n\n边界有三处：对未预热的生成器 send(3) 抛 TypeError；向已关闭的生成器 send 抛 StopIteration；生成器捕获 GeneratorExit 后继续 yield，close 抛 RuntimeError。",
+        "source": null,
+        "pitfalls": [
+          "跳过预热直接 send 非 None，TypeError 在第一次投递时就炸，而报错行号指向的是 send 调用处",
+          "在生成器里用 except Exception 包裹清理逻辑，close 时 GeneratorExit 绕过它，文件句柄一直开着",
+          "throw 注入未被捕获的异常后仍继续 send，此时生成器已 CLOSED，只会拿到 StopIteration",
+          "把 send 的返回值当成刚投进去的那个值，实际它是下一个 yield 交出的东西，整体错位一帧"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-03-02-o1",
+          "q": "对同一个已经预热过的生成器 g，next(g) 与 g.send(None) 的关系是什么？",
+          "options": [
+            "next(g) 会投递一个 None，send(None) 只是恢复但不投递",
+            "两者完全等价，都是恢复执行且不给 yield 表达式传值",
+            "next(g) 只能用于普通迭代器，send(None) 只能用于协程",
+            "send(None) 会跳过当前 yield，next(g) 会重新执行它"
+          ],
+          "answer": 1,
+          "explain": "A 虚构了投递差异，两者对 yield 表达式的效果相同；C 混淆了迭代器与协程的调用接口，生成器同时支持两者；D 认为 send(None) 会跳过挂起点，实际它正是在该点恢复。B 正确。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-03-02-o2",
+          "q": "received = yield produced 这条语句在执行时序上分成哪两个阶段？",
+          "options": [
+            "先算出 received，再把 produced 交给调用方并结束函数",
+            "两个动作在同一时刻完成，调用方与生成器共享同一份栈",
+            "先把 produced 存入缓冲区，等函数返回时统一交给调用方",
+            "先交出 produced 并挂起，恢复时把送来的值赋给 received"
+          ],
+          "answer": 3,
+          "explain": "A 把赋值提到交出之前，顺序反了；B 声称共享栈，实际生成器有独立的 frame；C 描述的是缓冲式产出，yield 不做缓存。D 才对应「先出口、后入口」这两个时刻。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-03-02-o3",
+          "q": "下面代码为什么会在 g.send(1) 这一行失败？\ndef acc():\n    total = 0\n    while True:\n        received = yield total\n        total += received\n\ng = acc()\ng.send(1)",
+          "options": [
+            "生成器尚未推进到首个 yield，send 非 None 直接抛 TypeError",
+            "yield 不能出现在 while 循环内部，定义时就报语法错误",
+            "received = yield total 是非法表达式，编译阶段被拒绝",
+            "send 的返回值没有被接收，要到第二次循环才报错"
+          ],
+          "answer": 0,
+          "explain": "B 编造了限制，yield 在循环里完全合法；C 误判语法，这个赋值能正常编译；D 把失败推迟到后文，实际第一次 send 就炸。A 指出了「未预热」这个真实原因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-03-02-o4",
+          "q": "下面代码依次打印什么？\ndef acc():\n    total = 0\n    while True:\n        value = yield total\n        total += value\n\ng = acc()\nnext(g)\nprint(g.send(10))\nprint(g.send(5))",
+          "options": [
+            "先打印 0，再打印 10",
+            "先打印 10，再打印 15",
+            "先打印 15，再打印 10",
+            "先打印 0，再打印 5"
+          ],
+          "answer": 1,
+          "explain": "A 把首个 next 的返回值当成一次打印，实际它没有 print；C 把两次累加的顺序颠倒，先收到的是 10 后收到 5；D 误以为 send 的值直接成为产出。B 对应累加之后的下一次产出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-03-02-o5",
+          "q": "需要一个对象在多次调用之间保留中间状态，并由外部逐次喂入数据，下列方案最合适的是哪个？",
+          "options": [
+            "写一个普通函数，每次调用时用模块级全局变量保存累计值",
+            "把全部输入收集成列表后一次性交给纯函数计算",
+            "写一个生成器，用 send 投递数据，用 yield 交出中间结果",
+            "每次调用都新建一个闭包，把状态放在外层函数的局部变量里"
+          ],
+          "answer": 2,
+          "explain": "A 用全局变量会污染模块命名空间，多实例互相干扰；B 要求先收集全部输入，失去流式处理能力；D 每次新建闭包等于丢掉上一次的状态，无法跨调用累积。C 把状态放在 frame 里，正好承载逐次投递。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-03-02-s1",
+          "task": "写一个 running_average 生成器：外部用 send 投递数值，生成器 yield 当前累计平均值；实现后验证未预热时 send 抛 TypeError、throw 注入的异常能被内部捕获、close 之后 finally 中的清理语句被执行。",
+          "scaffold": "from typing import Iterator\n\n\ndef running_average() -> Iterator[float]:\n    # 用 send 接收数值，yield 当前平均值\n    pass\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()",
+          "solution": "from typing import Iterator\n\n\ndef running_average() -> Iterator[float]:\n    \"\"\"用 send 投递数值，每次产出当前平均值；close 时走 finally。\"\"\"\n    total = 0.0\n    count = 0\n    try:\n        while True:\n            value = yield (total / count if count else 0.0)\n            if value is None:\n                continue\n            total += float(value)\n            count += 1\n    except ValueError:\n        print(\"caught ValueError inside generator\")\n        yield -1.0\n    finally:\n        print(\"cleaning up\")\n\n\ndef main() -> None:\n    gen = running_average()\n    try:\n        gen.send(1.0)\n    except TypeError:\n        print(\"send before priming rejected\")\n    else:\n        raise AssertionError(\"unprimed send must raise TypeError\")\n\n    assert next(gen) == 0.0\n    assert gen.send(2.0) == 2.0\n    assert gen.send(4.0) == 3.0\n    assert gen.send(6.0) == 4.0\n\n    assert gen.throw(ValueError) == -1.0\n\n    gen.close()\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否解释首次 send 非 None 一定失败，而 send(None) 与 next 等价的原因",
+            "running_average 遇到 throw(ValueError) 后是否返回 -1.0 而不是把异常抛给调用方",
+            "close 之后 finally 里的打印是否立即出现，而不是等到进程退出",
+            "累计值是否没有用模块级全局变量保存，多个生成器互不干扰"
+          ],
+          "hints": [
+            "先画出「交出值」和「接回值」两个时刻分别落在哪一行，再决定 send 的返回值是什么",
+            "预热那一步别省：先 next 一次，之后的 send 才有 yield 表达式可以接收"
+          ]
+        }
+      ]
+    },
+    "03-03-03": {
+      "concept": {
+        "oneLine": "把当前生成器的产出、投递与异常三条通道整体让给另一个生成器",
+        "points": [
+          "yield from sub 会持续消费 sub 的产出并原样转交，直到 sub 抛出 StopIteration",
+          "sub 的 return 值成为整个 yield from 表达式的结果，这是 for 加 yield 拿不到的东西",
+          "外层的 send、throw、close 会穿透到 sub 的挂起点，手写转发只搬运产出、丢掉另外两条通道",
+          "委托可以层层嵌套，形成透明调用链，是早期协程与 await 的语法前身"
+        ],
+        "terms": [
+          {
+            "name": "委托",
+            "def": "把迭代与通信职责整体交给子生成器，自身只做转发"
+          },
+          {
+            "name": "子生成器",
+            "def": "被 yield from 消费的那个生成器，持有真正的挂起点"
+          },
+          {
+            "name": "StopIteration.value",
+            "def": "子生成器结束时携带的返回值，被 yield from 取走"
+          },
+          {
+            "name": "透明通道",
+            "def": "send、throw、close 不经中间层处理直接抵达最深挂起点"
+          }
+        ]
+      },
+      "principle": {
+        "body": "yield from sub 等价于一段展开的循环：反复从 sub 取值并交出去，直到 sub 抛 StopIteration，然后把该异常的 value 属性取出来作为整个 yield from 表达式的结果。所以 result = yield from sub() 能拿到子生成器 return 的东西，这是 for 加 yield 做不到的，因为 for 捕获 StopIteration 之后只会静默结束。\n\n更关键的是它建立了一条透明通道。外层 g.send(v) 时，v 不被当前生成器接收，而是直接投递到 sub 的挂起点；g.throw(e) 把异常直接注入 sub 内部，让 sub 的 try/except 有机会处理；g.close() 会先关 sub 再关自己。手写 for item in sub: yield item 只转发了产出，send 的值落在当前层的 yield 上被丢弃，throw 根本到不了 sub，sub 的返回值也彻底丢失。\n\n设计动因是把生成器从「一段可暂停的代码」提升成「可像函数一样组合的子程序」。普通函数调用有调用栈：参数向下、返回值向上、异常穿透。yield from 给生成器补齐了这三件事，于是可以层层委托而调用方感知不到中间层。这正是 PEP 380 的动机，也是后来 await 沿用的语义，await 本质就是 yield from 的语法化版本。\n\n失效边界：右侧必须是可迭代对象，普通迭代器没有 send 方法，向委托链投递非 None 会得到 AttributeError；close 也不会传播到不支持该协议的迭代器上。",
+        "source": null,
+        "pitfalls": [
+          "用 for 加 yield 手工转发，子生成器的 return 值凭空消失，上层拿到的是 None",
+          "向委托链 send 非 None 而子生成器是普通迭代器，AttributeError 来自链路深处，很难定位",
+          "以为 yield from 会缓存子生成器产出，重复消费同一条委托链时第二次直接为空",
+          "在 yield from 结束后继续复用已耗尽的子生成器，返回值只在线结束时有效"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-03-03-o1",
+          "q": "yield from sub 与 for item in sub: yield item 的核心差别是什么？",
+          "options": [
+            "前者只能用于生成器，后者可以用于任何可迭代对象",
+            "前者会把 sub 的产出缓存起来，后者逐条转发不缓存",
+            "前者同时转发产出、send、throw 与返回值，后者只转发产出",
+            "前者在编译期展开成循环，后者要等到运行时才求值"
+          ],
+          "answer": 2,
+          "explain": "A 说反了，yield from 也接受列表等可迭代对象；B 虚构了缓存，两者都不缓存产出；D 编造了求值时机差异，两者都是运行时逐条推进。C 才点出三条通道与返回值的差别。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-03-03-o2",
+          "q": "result = yield from sub() 里的 result 最终拿到的是什么？",
+          "options": [
+            "子生成器结束时 StopIteration 携带的 return 值",
+            "子生成器最后一次 yield 出来的那个元素",
+            "子生成器产出的所有元素组成的列表",
+            "子生成器是否正常结束的布尔标志"
+          ],
+          "answer": 0,
+          "explain": "B 混淆了最后一个产出与返回值，两者可以完全不同；C 把委托当成物化收集，实际并不聚合；D 编造了布尔返回，协议里没有这个信号。A 对应 PEP 380 规定的 StopIteration.value。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-03-03-o3",
+          "q": "下面这种转发写法在语义上丢掉了什么？\ndef relay(sub):\n    for item in sub:\n        yield item",
+          "options": [
+            "丢掉了异常栈，for 会吞掉 sub 抛出的所有异常",
+            "丢掉了惰性，for 会把 sub 的产出全部预取到内存",
+            "只丢掉 close 语义，外层关闭时 sub 不会被关闭",
+            "丢掉 sub 的 return 值，也丢掉 send 与 throw 的转发"
+          ],
+          "answer": 3,
+          "explain": "A 说错，for 只吞 StopIteration，其它异常照常穿出；B 说错，for 逐条取用并不预取全部；C 只对了一部分，close 不传播只是其中一项。D 同时覆盖返回值、send、throw 三处丢失。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-03-03-o4",
+          "q": "下面代码打印什么？\ndef inner():\n    yield 1\n    yield 2\n    return \"done\"\n\ndef outer():\n    value = yield from inner()\n    yield value\n\nprint(list(outer()))",
+          "options": [
+            "[1, 2]",
+            "[1, 2, 'done']",
+            "[1, 2, None]",
+            "['done']"
+          ],
+          "answer": 1,
+          "explain": "A 忽略了 return 值被 yield from 接住后又产出一次；C 以为没写 return 就是 None，而 inner 明确返回了字符串；D 把委托当成只取返回值，丢掉了前面两个产出。B 才是完整序列。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-03-03-o5",
+          "q": "要展平任意深度的嵌套列表 [[1, [2, [3]]], 4]，下列实现最简洁可靠的是哪个？",
+          "options": [
+            "写一个 while 循环配显式栈，逐层压入子列表再弹出",
+            "先转成字符串再用正则表达式切出所有数字",
+            "用递归生成器，对 list 分支 yield from 展平自己的子列表",
+            "用列表推导式加两层 for，固定支持两层嵌套"
+          ],
+          "answer": 2,
+          "explain": "A 可行但状态管理成本高，不如递归直观；B 用正则切数字会把 12 拆成 1 和 2，语义已经错了；D 只固定两层，深度一变就失效。C 用 yield from 递归委托，深度自适应且保持惰性。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-03-03-s1",
+          "task": "用递归生成器加 yield from 实现 flatten，展平任意深度的嵌套列表；再实现两个转发函数，证明委托版能拿到子生成器的 return 值，而 for 加 yield 的写法只能拿到 None。",
+          "scaffold": "from typing import Iterable, Iterator\n\n\ndef flatten(items: Iterable) -> Iterator:\n    # 遇到 list 就递归委托，否则直接产出\n    pass\n\n\ndef relay_with_yield_from(sub: Iterator) -> Iterator:\n    pass\n\n\ndef relay_with_for(sub: Iterator) -> Iterator:\n    pass\n\n\nif __name__ == \"__main__\":\n    pass",
+          "solution": "from typing import Iterable, Iterator\n\n\ndef flatten(items: Iterable) -> Iterator:\n    \"\"\"递归展平嵌套列表；list 分支交给下一层处理。\"\"\"\n    for item in items:\n        if isinstance(item, list):\n            yield from flatten(item)\n        else:\n            yield item\n\n\ndef child() -> Iterator[int]:\n    yield 1\n    return \"ok\"\n\n\ndef relay_with_yield_from(sub: Iterator) -> Iterator:\n    \"\"\"委托式转发，子生成器的 return 值会被接住。\"\"\"\n    result = yield from sub\n    yield (\"returned\", result)\n\n\ndef relay_with_for(sub: Iterator) -> Iterator:\n    \"\"\"手写 for 转发，子生成器的 return 值在这里丢失。\"\"\"\n    for item in sub:\n        yield item\n    yield (\"returned\", None)\n\n\ndef main() -> None:\n    nested = [[1, [2, [3, 4]]], 5, [[6]]]\n    assert list(flatten(nested)) == [1, 2, 3, 4, 5, 6]\n    assert list(flatten([])) == []\n    assert list(flatten([[[[[7]]]]])) == [7]\n\n    delegated = list(relay_with_yield_from(child()))\n    manual = list(relay_with_for(child()))\n    assert delegated == [1, (\"returned\", \"ok\")]\n    assert manual == [1, (\"returned\", None)]\n    assert delegated != manual, \"yield from 与 for 转发的行为必须不同\"\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "flatten 能否处理三层以上嵌套，且遇到非 list 元素直接产出",
+            "relay_with_yield_from 是否拿到 'ok'，relay_with_for 是否只能拿到 None",
+            "是否没有把嵌套列表整体递归物化成中间列表再拼接",
+            "展平空列表与深层单元素列表时是否都不抛异常"
+          ],
+          "hints": [
+            "递归生成器里对 list 分支再委托一次，深度天然自适应",
+            "先在子生成器里写 return，再分别用两种转发方式观察差异"
+          ]
+        }
+      ]
+    },
+    "03-03-04": {
+      "concept": {
+        "oneLine": "同样能 for 的三类对象，差别在内存占用、能否重来、能否按下标取",
+        "points": [
+          "list 物化全部元素，支持随机访问、切片、len 与重复遍历，代价是内存随规模线性增长",
+          "迭代器只持一个游标，内存恒定但只能前进一次；生成器是迭代器的一种，由函数体定义",
+          "生成器不必然更快：逐元素推进有解释器开销，纯数值聚合时 list 上的 C 循环常更快",
+          "判据是「是否要重来」「是否要下标」「峰值内存能否接受」，而不是笼统的惰性更好"
+        ],
+        "terms": [
+          {
+            "name": "物化",
+            "def": "把全部元素实际放进内存容器，占用与规模成正比"
+          },
+          {
+            "name": "峰值内存",
+            "def": "整个处理过程中占用内存的最高点，流式处理可与数据量无关"
+          },
+          {
+            "name": "一次性",
+            "def": "游标只能前进且不重置，消费完再取即抛 StopIteration"
+          },
+          {
+            "name": "itertools.tee",
+            "def": "把一个迭代器分给多路，内部靠缓存实现，代价是内存"
+          }
+        ]
+      },
+      "principle": {
+        "body": "三者的差别不在接口而在状态存放位置。list 把元素全部握在自己身上，长度、下标、切片都由它直接支持；迭代器只握一个位置，元素由上游按需给出；生成器是迭代器的一个特例，位置和中间变量都放在自己的 frame 里。这个区别直接决定了三件事：内存、能否重来、能否随机访问。\n\n内存是最实际的判据。list 需要 N 个元素引用加元素对象本身，规模翻倍内存翻倍；生成器只持常量级状态，无论上游有十行还是一千万行，占用几乎不变。逐行处理大文件时这个差异是量级上的：先 readlines 再遍历会让进程吃到文件大小级别的内存，而生成器版只保留当前行。\n\n但惰性不等于更快。每次 next 都要经过一次 Python 层的调用与状态检查，逐元素推进的固定开销比 list 的直接迭代高；对一列数字求和，list 上的 sum 走的是 C 层循环，通常比生成器累加更快。生成器真正赚的是两点：峰值内存，以及首字节延迟——不必等全部产出就能开始处理，上游慢时下游可以立刻动手。\n\n一次性来自 frame 只有一个游标。for 走到末尾，位置停在函数返回处，再次迭代得到空序列而不是从头开始；要重来只能重新调用生成器函数换一个新对象。itertools.tee 能把一个迭代器分出多路，但它靠缓存落后分支的产出实现，两路差距越大缓存越大，并不是免费的复制。\n\n选型可以压缩成三个问题：需要多次遍历或随机访问吗，需要 len 或切片吗，峰值内存能不能接受 O(n)。三问里有一个答「是」，就该物化成 list；全部答「否」，生成器或迭代器更合适。",
+        "source": null,
+        "pitfalls": [
+          "把生成器函数调用一次存成变量，两个消费函数都拿它遍历，第二个拿到空序列却当成数据为空",
+          "用 len() 去数生成器有多少元素，TypeError 直接抛出，因为生成器不实现 __len__",
+          "为了省内存把每一层中间结果都写成生成器，结果上游被反复重算，总耗时反而翻倍",
+          "对大文件先 readlines 再包成生成器，物化那一步已经吃满内存，惰性包装毫无意义"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-03-04-o1",
+          "q": "关于生成器、迭代器与可迭代对象三者的关系，下列描述正确的是哪一项？",
+          "options": [
+            "生成器是一种可迭代对象，但不是迭代器",
+            "可迭代对象一定是迭代器，反过来不成立",
+            "迭代器必须实现 __len__，生成器继承了这个要求",
+            "生成器是迭代器，迭代器是可迭代对象，反过来都不成立"
+          ],
+          "answer": 3,
+          "explain": "A 说反了，生成器自身实现 __next__，是标准迭代器；B 把包含关系倒置，list 可迭代但不是迭代器；C 编造了 __len__ 要求，迭代器协议只要求 __next__。D 正确描述了单向包含关系。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-03-04-o2",
+          "q": "用生成器逐行处理一个 10GB 的文件时，峰值内存为什么能与文件大小无关？",
+          "options": [
+            "生成器会把文件压缩后再读入，所以占用更小",
+            "任何时刻只有一个元素在内存里，位置存在 frame 中",
+            "生成器把文件内容映射到磁盘，读取时不占内存",
+            "解释器为生成器分配了固定大小的缓存区，超出部分落盘"
+          ],
+          "answer": 1,
+          "explain": "A 虚构了压缩，生成器不做任何编码处理；C 描述的是内存映射技术，与生成器无关；D 编造了落盘缓存，生成器没有这种机制。B 点出常量级状态的来源。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-03-04-o3",
+          "q": "下面代码的输出说明了什么问题？\nnums = (x * x for x in range(3))\nprint(sum(nums))\nprint(sum(nums))",
+          "options": [
+            "第二次求和为 0，生成器已被第一次消费耗尽",
+            "两次都打印 5，sum 每次求和都会自动重置生成器",
+            "第二次抛 StopIteration，sum 不会捕获该异常",
+            "第一次打印 5，第二次打印 6，累计了上一次的结果"
+          ],
+          "answer": 0,
+          "explain": "B 以为 sum 会重置生成器，实际游标停在末尾；C 说错，sum 内部捕获 StopIteration 并返回 0；D 编造了跨调用累积。A 说出了耗尽这个真实原因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-03-04-o4",
+          "q": "下面代码打印出什么？\nnums = [1, 2, 3]\ngen = (n * 2 for n in nums)\nprint(list(gen), len(nums), list(gen))",
+          "options": [
+            "[2, 4, 6] 3 [2, 4, 6]",
+            "[2, 4, 6] 3 []",
+            "[] 3 [2, 4, 6]",
+            "[2, 4, 6] 3 None"
+          ],
+          "answer": 1,
+          "explain": "A 假定生成器能重复消费，实际游标已到末尾；C 把顺序颠倒，第一次才是完整的；D 认为第二次返回 None，而 list() 返回的是空列表。B 正确：源列表长度不受影响，生成器第二次为空。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-03-04-o5",
+          "q": "需要把一批数据先排序、再按下标取第 100 个元素、最后多次渲染进模板，下列方案最合适的是哪个？",
+          "options": [
+            "全程用生成器，排序时套 sorted 之后继续惰性传递",
+            "用迭代器加 islice 跳过前 100 个元素，再取值",
+            "物化成 list，排序后按下标访问，需要时再复制一份",
+            "用 itertools.tee 分出多路，分别处理排序与渲染"
+          ],
+          "answer": 2,
+          "explain": "A 的 sorted 本身就要物化全部元素，套生成器只是掩盖了这点；B 用 islice 取第 100 个要逐条跳过前 99 个，还要额外处理排序；D 用 tee 分路会在内部缓存，多路差距大时内存反超 list。C 与下标访问加多次渲染的需求直接对齐。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-03-04-s1",
+          "task": "分别用列表与生成器构造同样多的一万个整数，用 tracemalloc 测量两者构建并完整消费过程中的峰值内存并打印对比；再写一个工厂函数，证明生成器要靠重新创建才能二次消费。",
+          "scaffold": "import tracemalloc\nfrom typing import Callable, Iterable, Iterator, List\n\n\ndef build_list(n: int) -> List[int]:\n    pass\n\n\ndef build_gen(n: int) -> Iterator[int]:\n    pass\n\n\ndef peak_bytes(func: Callable[[], Iterable[int]]) -> int:\n    # 用 tracemalloc 测量构建并消费全程的峰值\n    pass\n\n\ndef reusable(n: int) -> Callable[[], Iterator[int]]:\n    pass\n\n\nif __name__ == \"__main__\":\n    pass",
+          "solution": "import tracemalloc\nfrom typing import Callable, Iterable, Iterator, List\n\n\ndef build_list(n: int) -> List[int]:\n    return [index * 2 for index in range(n)]\n\n\ndef build_gen(n: int) -> Iterator[int]:\n    for index in range(n):\n        yield index * 2\n\n\ndef peak_bytes(func: Callable[[], Iterable[int]]) -> int:\n    \"\"\"测量构建并完整消费过程中的峰值内存。\"\"\"\n    tracemalloc.start()\n    tracemalloc.reset_peak()\n    total = 0\n    for value in func():\n        total += value\n    _, peak = tracemalloc.get_traced_memory()\n    tracemalloc.stop()\n    return peak\n\n\ndef reusable(n: int) -> Callable[[], Iterator[int]]:\n    \"\"\"返回工厂而不是生成器本身，每次调用得到新游标。\"\"\"\n    return lambda: build_gen(n)\n\n\ndef main() -> None:\n    n = 10000\n    list_peak = peak_bytes(lambda: build_list(n))\n    gen_peak = peak_bytes(lambda: build_gen(n))\n    assert gen_peak < list_peak, (gen_peak, list_peak)\n    print(f\"list peak={list_peak} gen peak={gen_peak}\")\n\n    factory = reusable(3)\n    assert list(factory()) == [0, 2, 4]\n    assert list(factory()) == [0, 2, 4]\n\n    single = build_gen(3)\n    assert list(single) == [0, 2, 4]\n    assert list(single) == [], \"生成器只能消费一次\"\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否说清 list 与生成器的峰值内存差异来自哪里，而不只是背结论",
+            "build_gen 直接消费两次时第二次是否为空，工厂函数是否绕开了这点",
+            "peak_bytes 是否在测量前后正确启动与停止 tracemalloc",
+            "是否没有为了省内存而额外物化中间结果的步骤"
+          ],
+          "hints": [
+            "先让两种实现产出同样多的元素，再比较峰值，否则比的是规模而不是结构",
+            "生成器的一次性来自游标，复用的手段是重新创建，不是重置"
+          ]
+        }
+      ]
+    },
+    "03-03-05": {
+      "concept": {
+        "oneLine": "正挂在 yield 上的函数被外部要求收尾时，会先收到一次特殊的终止信号",
+        "points": [
+          "close() 在挂起点注入 GeneratorExit，生成器走完 finally 后才算正常关闭",
+          "GeneratorExit 继承 BaseException，生成器内写 except Exception 捕不到它",
+          "生成器捕获 GeneratorExit 后继续 yield，close 会抛 RuntimeError 而不是静默通过",
+          "for 循环 break 不会关闭生成器，只有显式 close 或对象被回收才触发清理"
+        ],
+        "terms": [
+          {
+            "name": "GeneratorExit",
+            "def": "close() 注入的终止异常，继承 BaseException，专供清理路径"
+          },
+          {
+            "name": "GEN_CLOSED",
+            "def": "生成器已终止的状态，frame 已释放，再 next 只抛 StopIteration"
+          },
+          {
+            "name": "确定性释放",
+            "def": "在明确的时间点执行清理，而不是等垃圾回收不确定地触发"
+          },
+          {
+            "name": "finally 屏障",
+            "def": "生成器内保证清理代码执行的唯一可靠手段"
+          }
+        ]
+      },
+      "principle": {
+        "body": "生成器停在 yield 上时 frame 仍然活着，里面可能有打开的文件或持有的锁。让资源在确定时刻释放需要主动终止协议：close()。它在挂起点抛入 GeneratorExit，控制流从 yield 处冒出，沿异常路径穿过函数体，try/finally 得以执行，函数返回后 frame 释放，状态转入 GEN_CLOSED。\n\nGeneratorExit 继承 BaseException 而不是 Exception，这是刻意的层级选择。若它属于 Exception，常见的 except Exception 兜底会把它吞掉，close 永远等不到终止，资源泄漏且调用方无感。只有 finally 这种无条件路径能可靠覆盖它。\n\nclose 有三条出口：让 GeneratorExit 正常冒出或直接 return，close 返回 None；捕获 GeneratorExit 后再次 yield，解释器抛 RuntimeError 指出它忽略终止信号；抛出别的异常，该异常原样传给调用方。第二条最容易踩：在 finally 里写 yield，清理代码自己制造了这个 RuntimeError。\n\nfor 循环不负责清理：break 只停止索取，生成器仍挂在原地，资源没释放；只有显式 close 或引用归零才触发。\n\n判据：close 之后 finally 里的打印立刻出现，状态变 GEN_CLOSED；保留 finally 里的 yield，close 抛 RuntimeError；把清理写进 except Exception，close 时那段代码不执行。",
+        "source": null,
+        "pitfalls": [
+          "把资源清理写在 except Exception 里，close 时 GeneratorExit 绕过它，文件句柄一直开着",
+          "在 finally 里再 yield 一次，close 抛 RuntimeError，异常从清理路径反向炸回调用方",
+          "以为 for 循环 break 会自动关闭生成器，实际它只是停止索取，frame 与资源都还在",
+          "close 之后继续 next 期望拿到剩余元素，得到的是 StopIteration，剩余部分永久丢失"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-03-05-o1",
+          "q": "GeneratorExit 在异常层次中的位置，决定了它有什么行为特点？",
+          "options": [
+            "它继承 BaseException，except Exception 捕不到，只有 finally 能可靠覆盖",
+            "它继承 Exception，能被常规的 except Exception 分支统一处理",
+            "它继承 StopIteration，因此生成器每次结束时都会被自动抛出",
+            "它继承 RuntimeError，只在 close 违反协议时才出现"
+          ],
+          "answer": 0,
+          "explain": "B 把它归到 Exception 分支，正是资源泄漏的根源；C 混淆了终止信号与迭代结束信号；D 说反了，close 违规时抛的是 RuntimeError，不是 GeneratorExit。A 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-03-05-o2",
+          "q": "调用 g.close() 时，生成器内部实际发生了什么？",
+          "options": [
+            "直接把 frame 释放掉，finally 块不会被执行",
+            "先执行到函数末尾的 return，再回头补跑 finally",
+            "在挂起点抛 GeneratorExit，沿异常路径穿过 finally 后终止",
+            "把生成器标记为暂停，等下一次 next 时才真正清理"
+          ],
+          "answer": 2,
+          "explain": "A 跳过了清理代码，等于主动泄漏资源；B 描述的是正常返回路径，close 不走这条；D 把它当成暂停，而 close 的语义是不可恢复的终止。C 描述了真实的注入方式与传播路径。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-03-05-o3",
+          "q": "下面这个生成器被 close 时会发生什么？\ndef g():\n    try:\n        yield 1\n    finally:\n        yield 2\n\nit = g()\nnext(it)\nit.close()",
+          "options": [
+            "正常关闭，finally 里的 yield 产出 2 后被丢弃",
+            "抛 RuntimeError，因为生成器在终止信号之后又 yield 了",
+            "把 GeneratorExit 抛给调用方，close 本身不返回",
+            "静默关闭，finally 里的 yield 被解释器忽略"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都以为 yield 会被静默处理，实际解释器把再次 yield 视为拒绝终止；C 说错，GeneratorExit 被生成器消化在内部，外抛的是 RuntimeError。B 才是真实结果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-03-05-o4",
+          "q": "下面代码打印什么？\ndef g():\n    try:\n        yield 1\n        yield 2\n    finally:\n        print(\"cleanup\")\n\nit = g()\nfor value in it:\n    print(value)\n    break\nprint(\"after loop\")",
+          "options": [
+            "打印 1、cleanup、after loop 三行",
+            "打印 1、2、cleanup、after loop 四行",
+            "打印 1，随后抛 GeneratorExit 终止程序",
+            "打印 1、after loop，cleanup 不出现"
+          ],
+          "answer": 3,
+          "explain": "A 以为 break 会触发清理，实际 for 只停止索取并不调用 close；B 忽略 break，循环不会取第二个元素；C 编造了异常外泄。D 正确：清理要等显式 close 或对象被回收。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-03-05-o5",
+          "q": "一个函数需要在使用期内持有网络连接并逐条产出结果，下列清理方案最稳妥的是哪个？",
+          "options": [
+            "把生成器包在 with 语句里，由上下文管理器负责 close 与资源释放",
+            "在生成器内部依赖对象被垃圾回收时自动触发清理",
+            "在调用方每次用完后手动调用 close，并省略 finally 里的清理",
+            "把清理代码放在 except Exception 分支里，覆盖异常退出路径"
+          ],
+          "answer": 0,
+          "explain": "B 把释放时机交给回收器，长驻进程里可能拖很久；C 依赖调用方自律，一旦提前 return 就漏掉；D 用 Exception 分支捕不到 close 注入的 GeneratorExit。A 用 with 把释放点固定在语法作用域出口。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-03-05-s1",
+          "task": "写一个按行读取文件的生成器，用 try/finally 保证被 close 时文件确实关闭；验证显式 close 之后清理标记只追加一次，并验证 for 加 break 之后生成器仍处于挂起状态、清理尚未发生。",
+          "scaffold": "from inspect import getgeneratorstate\nfrom pathlib import Path\nfrom typing import Iterator, List\n\n\nCLOSED_FLAGS: List[bool] = []\n\n\ndef read_lines(path: Path) -> Iterator[str]:\n    # 打开文件，逐行产出，finally 里关闭并记录状态\n    pass\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()",
+          "solution": "from inspect import getgeneratorstate\nfrom pathlib import Path\nfrom typing import Iterator, List\n\nCLOSED_FLAGS: List[bool] = []\n\n\ndef read_lines(path: Path) -> Iterator[str]:\n    \"\"\"逐行产出文件内容；无论正常结束还是被 close，都关闭文件。\"\"\"\n    handle = path.open(\"r\", encoding=\"utf-8\")\n    try:\n        for line in handle:\n            yield line.rstrip(\"\\n\")\n    finally:\n        handle.close()\n        CLOSED_FLAGS.append(handle.closed)\n\n\ndef main() -> None:\n    sample = Path(\"cleanup_demo.txt\")\n    sample.write_text(\"alpha\\nbeta\\ngamma\\n\", encoding=\"utf-8\")\n    try:\n        gen = read_lines(sample)\n        assert next(gen) == \"alpha\"\n        assert getgeneratorstate(gen) == \"GEN_SUSPENDED\"\n        assert CLOSED_FLAGS == [], \"尚未关闭\"\n\n        for _ in gen:\n            break\n        assert getgeneratorstate(gen) == \"GEN_SUSPENDED\"\n        assert CLOSED_FLAGS == [], \"break 不会触发清理\"\n\n        gen.close()\n        assert getgeneratorstate(gen) == \"GEN_CLOSED\"\n        assert CLOSED_FLAGS == [True], \"close 必须执行 finally 并关闭文件\"\n        assert list(gen) == []\n    finally:\n        sample.unlink()\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "close 之后 CLOSED_FLAGS 是否恰好追加一次 True，证明 finally 真的执行了",
+            "for 加 break 之后生成器状态是否仍为 GEN_SUSPENDED，文件尚未关闭",
+            "是否把清理写在 finally 而不是 except Exception 分支",
+            "临时文件是否在 finally 中删除，测试跑完不留残渣"
+          ],
+          "hints": [
+            "把「关闭」放进 finally，它才会在异常路径与 close 路径上都执行",
+            "先观察 break 之后的清点结果，再观察 close 之后的，两者对比才看得清差别"
+          ]
+        }
+      ]
+    },
+    "03-03-06": {
+      "concept": {
+        "oneLine": "把若干只持一个上游的迭代器串起来，每段都不落地成中间列表",
+        "points": [
+          "itertools 里的函数全部返回迭代器，串联多层之后内存仍是常量级",
+          "chain 依次接上多个来源，islice 取区间，groupby 把相邻同键元素聚成子迭代器",
+          "拉式驱动：下游要一个才向上游取一个，天然形成背压，不会把上游一次抽干",
+          "groupby 只聚合相邻元素，必须先按同一 key 排序，否则同一个键被切成多段"
+        ],
+        "terms": [
+          {
+            "name": "惰性管道",
+            "def": "多个迭代器首尾相接，元素逐个流过而不在任何一层堆积"
+          },
+          {
+            "name": "拉式求值",
+            "def": "由最下游的 next 触发上游计算，而不是上游主动推送"
+          },
+          {
+            "name": "groupby",
+            "def": "把相邻同键元素聚成一个子迭代器，不排序也不缓存全量"
+          },
+          {
+            "name": "背压",
+            "def": "下游消费慢时上游自然被拖慢，避免中间缓冲膨胀"
+          }
+        ]
+      },
+      "principle": {
+        "body": "itertools 的每个函数都只持有一个上游迭代器和极少内部状态，返回的又是迭代器。串联 chain、islice、groupby 之后，元素从最上游逐个取出、经过每层立即交给下游，任何一层都不累积整批数据，所以内存与管道长度无关，只与单个元素大小有关。\n\n驱动方向是拉式的：调用方对管道末尾 next 一次，请求沿链向上传递，最上游才产出一个元素，逐层加工后返回。没有中间队列，也就没有队列膨胀；下游消费慢，上游产出自然被拖慢，这就是背压。相比之下，先物化成 list 再分步处理的写法会在每步产生一整份中间结果，链条越长峰值内存越高。\n\nchain 把多个可迭代对象首尾相接，内部只需记住当前消费到哪个来源。islice 按 start、stop、step 取区间，注意它必须把 start 之前的元素真实取出来丢掉，无法跳过，因此对昂贵上游而言前置丢弃仍有代价；它也拒绝负数下标，因为惰性流不知道总量。\n\ngroupby 是最容易误用的一环。它只做一件事：把相邻且 key 相同的元素聚成一个子迭代器。key 一变就开新组，所以同一个 key 出现两次就是两个独立组，中间不合并、不回溯。这是它保持常量内存的代价，要得到真正的分组必须先按同一个 key 排序。另一处约束是子迭代器与父迭代器共享位置：一旦对父迭代器继续 next，之前的子组立刻失效，想留住内容必须当场消费掉。\n\n可验证的结论有两条：对无限序列套一层 islice 取前五项能立即返回，证明没有预取；对未排序序列做 groupby，组数会多于去重后的键数，排序后组数才等于键数。",
+        "source": null,
+        "pitfalls": [
+          "直接对未排序序列跑 groupby，同一个键被切成多段，统计结果偏大且看上去毫无规律",
+          "把 groupby 返回的子迭代器存进列表稍后再读，父迭代器一前进这些子组就失效成空",
+          "以为 islice 能跳过昂贵计算，实际 start 之前的元素仍会被逐个取出再丢弃",
+          "把 tee 当成免费的复制，两路消费速度差距大时内部缓存膨胀到与数据量同阶"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-03-06-o1",
+          "q": "groupby 返回的「分组」与用 dict 手工分组的结果，本质差别在哪？",
+          "options": [
+            "前者按 value 分组，后者按 key 分组",
+            "前者只合并相邻的同键元素，后者按全量聚合",
+            "前者会先自动排序，后者保持原始顺序",
+            "前者返回列表，后者返回视图对象"
+          ],
+          "answer": 1,
+          "explain": "A 编造了分组依据的差别，两者都按 key；C 说反了，groupby 明确不做排序；D 混淆了返回类型，groupby 的每个组是迭代器而不是列表。B 点出「相邻」这个关键约束。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-03-06-o2",
+          "q": "把 chain、islice、groupby 串成多层管道后，内存为什么不随层数增长？",
+          "options": [
+            "每层只持一个上游迭代器与少量状态，元素逐个流过不堆积",
+            "管道会先把输入压缩，再在每一层解压出一小块使用",
+            "解释器为 itertools 分配了共享缓冲区，各层共同复用",
+            "每层都会把结果写入磁盘临时区，内存里只留索引"
+          ],
+          "answer": 0,
+          "explain": "B 虚构了压缩解压，itertools 不做任何编码处理；C 编造了共享缓冲，各层状态彼此独立；D 描述的是外部排序的做法，管道不落盘。A 说明了常量级状态的来源。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-03-06-o3",
+          "q": "下面代码统计出的分组数量为什么偏多？\nfrom itertools import groupby\nrows = [(\"a\", 1), (\"b\", 2), (\"a\", 3)]\ncount = sum(1 for _ in groupby(rows, key=lambda r: r[0]))",
+          "options": [
+            "因为 groupby 每次都会复制一份输入，行数因此翻倍",
+            "因为 lambda 每次返回新对象，key 比较永远不相等",
+            "因为 a 出现两次却被 b 隔开，groupby 只合并相邻元素",
+            "因为 sum 把每个子迭代器的长度也一起算了进去"
+          ],
+          "answer": 2,
+          "explain": "A 虚构了复制，groupby 不复制输入；B 说错，字符串相等判断正常；D 混淆了计数对象，生成器表达式只数组不数元素。C 指出了「相邻才合并」这个真实原因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-03-06-o4",
+          "q": "下面代码打印什么？\nfrom itertools import chain, islice\nfirst = [1, 2, 3]\nsecond = (x for x in [4, 5, 6])\nprint(list(islice(chain(first, second), 2, 5)))",
+          "options": [
+            "[1, 2, 3, 4, 5]",
+            "[4, 5, 6]",
+            "[3, 4, 5, 6]",
+            "[3, 4, 5]"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了 start=2 会先丢弃前两个元素；B 把 chain 当成只接第二个来源，丢掉了 first 的全部内容；C 把 stop 当成闭区间边界，多取了末尾的 6。D 正确：丢弃 1、2 之后取到 3、4、5。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-03-06-o5",
+          "q": "要从三份日志里筛出 level=ERROR 的行、只取前 100 条、并按来源文件分组输出，下列实现最合适的是哪个？",
+          "options": [
+            "逐个文件 readlines 成三个列表，合并后再筛选取前 100 条",
+            "用 chain 接三个文件对象，筛掉非 ERROR 后 islice 取 100 条，再按来源分组",
+            "把三份日志全部读进一个 dict，键为文件名，值为该文件的行列表",
+            "用 groupby 直接对三份日志分组，省略筛选与截断步骤"
+          ],
+          "answer": 1,
+          "explain": "A 与 C 都把全部行物化，内存随日志规模线性增长；D 跳过了筛选与截断，而且 groupby 不排序就无法正确分组。B 用 chain 拼接来源、islice 提前截断，只消费到第 100 条为止。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-03-06-s1",
+          "task": "用 itertools 组装一条日志处理管道：用 chain 合并三份日志行，筛出 ERROR 行，用 islice 只取前若干条，最后按来源文件统计条数；要求全程不物化整份日志，并验证 groupby 在排序前后的组数差异。",
+          "scaffold": "from itertools import chain, groupby, islice\nfrom typing import Iterable, Iterator, List, Tuple\n\nRecord = Tuple[str, str]\n\n\ndef make_logs() -> List[Record]:\n    pass\n\n\ndef stream_records(records: List[Record]) -> Iterator[Record]:\n    pass\n\n\ndef pipeline(records: List[Record], limit: int) -> List[Tuple[str, int]]:\n    pass\n\n\nif __name__ == \"__main__\":\n    pass",
+          "solution": "import itertools\nfrom itertools import chain, groupby, islice\nfrom typing import Iterable, Iterator, List, Tuple\n\nRecord = Tuple[str, str]\n\n\ndef make_logs() -> List[Record]:\n    \"\"\"构造三份日志，每条是 (来源文件, 行内容)。\"\"\"\n    app = [\n        (\"app.log\", \"ERROR disk full\"),\n        (\"app.log\", \"INFO started\"),\n        (\"app.log\", \"ERROR timeout\"),\n    ]\n    web = [\n        (\"web.log\", \"ERROR 502\"),\n        (\"web.log\", \"WARN slow\"),\n        (\"web.log\", \"ERROR 500\"),\n    ]\n    db = [\n        (\"db.log\", \"ERROR lock wait\"),\n        (\"db.log\", \"INFO vacuum\"),\n    ]\n    return app + web + db\n\n\ndef stream_records(records: List[Record]) -> Iterator[Record]:\n    \"\"\"按来源文件依次串接，chain 只记住当前来源。\"\"\"\n    sources = sorted({record[0] for record in records})\n\n    def by_source(source: str) -> Iterator[Record]:\n        for record in records:\n            if record[0] == source:\n                yield record\n\n    per_source = [by_source(source) for source in sources]\n    yield from chain.from_iterable(per_source)\n\n\ndef pipeline(records: List[Record], limit: int) -> List[Tuple[str, int]]:\n    \"\"\"筛 ERROR、取前 limit 条、再按来源统计；只物化被截断后的少量元素。\"\"\"\n    errors = (record for record in stream_records(records) if \"ERROR\" in record[1])\n    head = list(islice(errors, limit))\n    head.sort(key=lambda record: record[0])\n    grouped = groupby(head, key=lambda record: record[0])\n    return [(source, sum(1 for _ in group)) for source, group in grouped]\n\n\ndef main() -> None:\n    records = make_logs()\n    assert pipeline(records, 100) == [(\"app.log\", 2), (\"db.log\", 1), (\"web.log\", 2)]\n    assert pipeline(records, 3) == [(\"app.log\", 2), (\"db.log\", 1)]\n\n    assert list(islice(itertools.count(0), 5)) == [0, 1, 2, 3, 4]\n\n    unsorted_rows = [(\"a\", 1), (\"b\", 2), (\"a\", 3)]\n    raw_groups = sum(1 for _ in groupby(unsorted_rows, key=lambda row: row[0]))\n    sorted_rows = sorted(unsorted_rows, key=lambda row: row[0])\n    fixed_groups = sum(1 for _ in groupby(sorted_rows, key=lambda row: row[0]))\n    assert raw_groups == 3 and fixed_groups == 2\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "pipeline 是否在 islice 截断之后才做排序与分组，没有把整份日志读进内存",
+            "对未排序序列直接 groupby 时组数是否明显大于排序之后的组数",
+            "islice 作用于 itertools.count() 这类无限序列时是否立即返回",
+            "chain 合并三份来源时是否保持各来源内部的行顺序"
+          ],
+          "hints": [
+            "先想清楚 groupby 需要什么前提，再决定排序放在截断之前还是之后",
+            "把「取前 N 条」放在筛选之后、分组之前，能省掉大量后续计算",
+            "在列表推导式里嵌生成器表达式时要盯住变量绑定时机，晚绑定会让每个生成器都指向最后一个来源"
+          ]
+        }
+      ]
+    }
+  }
+}

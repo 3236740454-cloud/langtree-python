@@ -1,0 +1,743 @@
+{
+  "topicId": "05-01",
+  "leaves": {
+    "05-01-01": {
+      "concept": {
+        "oneLine": "先直接执行目标操作，失败时按异常类型接手，而不是在执行前单独探测状态",
+        "points": [
+          "EAFP 的收益不是代码短，而是把检查与操作合并成一次动作，消除了检查通过到执行之间资源被改动的空窗。",
+          "异常类构成一棵继承树，except 的匹配语义是 isinstance，写父类就把整棵子树一起接住。",
+          "选哪个异常类就是选捕获粒度：内置的 KeyError、ValueError 语义明确，except Exception 只应出现在进程或框架的最外层。",
+          "EAFP 与 LBYL 不是审美之争，命中率高时前者更快，命中率低时反复抛异常会拖慢热路径。"
+        ],
+        "terms": [
+          {
+            "name": "EAFP",
+            "def": "先尝试执行、失败再按异常类型处理的写法，与先检查后执行的 LBYL 相对。"
+          },
+          {
+            "name": "异常继承层次",
+            "def": "从 BaseException 分出的树状结构，except 按 isinstance 匹配整棵子树。"
+          },
+          {
+            "name": "栈展开",
+            "def": "抛出后沿调用栈逐帧回退、直到找到匹配 handler 的过程。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "try 块编译后并不插入「进入异常模式」的指令：3.11 起解释器把 try 覆盖的字节码区间与 handler 入口记在一张异常表里，正常路径不执行任何附加操作，只有真的抛出时才查表。抛出时先构造异常实例，再把当前帧链挂到 __traceback__ 上，然后沿调用栈逐帧回退；每到一层就按 isinstance 语义比较异常与 except 列出的类，写 OSError 会连带接住 FileNotFoundError 与 PermissionError 整棵子树。第一个匹配的 handler 接管后其余帧不再回退，所以一次抛出只被捕获一次。\n\n语言把 EAFP 摆在前台，是因为 LBYL 无法消除检查与操作之间的空窗。`if path.exists(): open(path)` 在两次系统调用之间文件可能被删除，检查通过不等于操作成功；EAFP 把判断交给真正执行操作的那一次调用，内核返回 ENOENT 时由 FileNotFoundError 承载，决策点只剩一个。对字典同理：`d[k]` 配一个 KeyError handler 只做一次哈希查找，`if k in d: d[k]` 要做两次。\n\n代价集中在抛出侧：构造实例、填充 traceback、逐帧展开，单次成本远高于一次字典查找。所以 EAFP 的收益依赖失败罕见——若十次里有九次 KeyError，循环里累积的开销会让它反过来更慢，此时 `dict.get` 或 `collections.Counter` 这类不抛异常的接口更合适。另一条边界是 except 的宽度：`except Exception` 会把 TypeError、AttributeError、NameError 这类本该立刻暴露的编程错误一并吞掉，函数从「当场崩溃」退化成「返回半成品」，定位成本剧增。\n\n判断写法是否真省，用 timeit 在同一字典上对比两种实现：命中率百分之百时 try/except 通常快于 in 加下标，把键全换成不存在的再测，结论会反过来。判断 except 是否过宽，在 handler 里打印 type(e).__name__ 跑一遍测试，看是否出现预期之外的类名。两条实验都能在几十行脚本里复现，不需要读解释器源码。",
+        "source": null,
+        "pitfalls": [
+          "在业务函数里写 except Exception，把 TypeError、AttributeError 一起吞掉，程序不再崩溃而是返回半成品数据，真正的问题被推迟到很远的地方才暴露。",
+          "把 except 的顺序写反，父类放在子类前面，子类分支永远走不到，异常处理被降级成父类的粗粒度逻辑。",
+          "在 except ... as e 的块里定义闭包并让闭包继续引用 e，块结束时解释器会解除该绑定以打断引用环，事后调用闭包抛 NameError。",
+          "对可能返回 None 的接口做 LBYL 检查却忘了 None 也是合法结果，把「没有值」与「出错」混成同一个分支。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-01-01-o1",
+          "q": "EAFP 与 LBYL 的真正分歧，落在下面哪一个判断上？",
+          "options": [
+            "EAFP 用 try 包住代码，LBYL 用 if 包住代码，差别只在缩进层级",
+            "EAFP 只适用于文件操作，LBYL 只适用于字典与列表下标",
+            "EAFP 把校验合并进真正执行操作的那次调用，LBYL 在执行前单独探测状态",
+            "EAFP 能接住所有失败，LBYL 只能接住可以预先想到的失败"
+          ],
+          "answer": 2,
+          "explain": "A 把分歧降级成排版差异，真正的区别是校验发生在操作内还是操作前；B 窄化了适用范围，字典下标同样是 EAFP 的典型场景；D 夸大了能力，没写 handler 的异常两种风格都接不住。C 说中本质：决策点合并进一次调用，才消除了检查与执行之间的空窗。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-01-01-o2",
+          "q": "CPython 3.11 之后，一段从未被触发的 try 块在正常路径上付出什么代价？",
+          "options": [
+            "几乎没有额外指令开销，异常处理信息记在独立的异常表里",
+            "每次进入 try 都压入一个块栈条目，退出时再弹出",
+            "每次进入 try 都复制一份当前帧的局部变量做快照",
+            "每次进入 try 都向操作系统注册一次信号处理器"
+          ],
+          "answer": 0,
+          "explain": "B 描述的是早期块栈式实现，3.11 起改由异常表描述覆盖区间，不再压栈；C 凭空发明快照机制，帧的局部变量不会被复制；D 把解释器内部的异常处理与信号机制混为一谈。A 正确：代价后移到真正抛出并展开的那一侧。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-01-o3",
+          "q": "函数里写 `try: return int(text) except Exception: return 0`，最需要警惕的后果是什么？",
+          "options": [
+            "int() 不接受字符串，异常永远不会被触发",
+            "return 写在 try 内部，finally 不会执行",
+            "捕获范围过窄，ValueError 之外的异常会漏出去",
+            "把 TypeError 等编程错误一起吞掉，非法输入与代码缺陷都变成 0"
+          ],
+          "answer": 3,
+          "explain": "A 说反了，int() 正是为解析字符串设计的；B 与事实不符，return 之前 finally 照样执行；C 把宽度说反，Exception 覆盖整棵子树而非过窄。D 才是真问题：调用方拿到 0 无法区分「输入是空串」和「传进来的是 None」，缺陷被静默。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-01-01-o4",
+          "q": "执行下面代码，屏幕上会打印出什么？\n```py\nd = {'a': 1}\ntry:\n    v = d['b']\nexcept KeyError:\n    print('miss')\nexcept LookupError:\n    print('lookup')\nfinally:\n    print('done')\n```",
+          "options": [
+            "打印 miss 与 lookup 两行",
+            "打印 miss 与 done 两行",
+            "只打印 lookup 一行",
+            "什么都不打印，KeyError 继续向外抛"
+          ],
+          "answer": 1,
+          "explain": "A 误以为多个 handler 会依次匹配，实际上第一个匹配的分支执行完就跳出整个 try 语句；C 忽略了 KeyError 是 LookupError 的子类，靠前的分支先命中；D 漏掉已有 handler 会接管异常这一点。B 正确：KeyError 命中第一分支，finally 再补一行。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-01-01-o5",
+          "q": "一个每秒调用十万次的解析循环里，输入九成是非法格式，应该在哪种写法之间取舍？",
+          "options": [
+            "先用 str.isdigit 之类的轻量判断过滤，只有通过校验的少数才进解析",
+            "坚持 EAFP，用 try/except ValueError 包住每一次解析",
+            "把所有异常收集进列表，循环结束后统一 raise 一次",
+            "关掉异常传播，用 sys.settrace 统计失败次数"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了抛出侧成本，九成失败意味着九成调用要走构造与展开；C 只是把抛出次数攒起来，单次成本没变还多一次汇总；D 用跟踪钩子做统计会让整个循环更慢。A 让常态路径承担开销、异常路径回归例外，符合这个失败率下的取舍。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-01-01-s1",
+          "task": "写一个 fetch_fields(records, keys)：对每条记录用 EAFP 方式逐键取值，成功与失败分别计入两个列表，失败明细要带记录下标、键名与异常类名，最后打印统计结果。用给出的四条样例记录跑通，并观察缺少 id 的那条与空记录分别产生几条失败明细。",
+          "scaffold": "records = [\n    {'id': 1, 'name': 'ada'},\n    {'id': 2},\n    {'id': 3, 'name': 'lin'},\n    {},\n]\n\n\ndef fetch_fields(records, keys):\n    # 在此用 try/except KeyError 取值，失败只记录不中断\n    pass\n\n\nif __name__ == '__main__':\n    ok, bad = fetch_fields(records, ['id', 'name'])\n    print('ok =', ok)\n    print('bad =', bad)\n",
+          "solution": "records = [\n    {'id': 1, 'name': 'ada'},\n    {'id': 2},\n    {'id': 3, 'name': 'lin'},\n    {},\n]\n\n\ndef fetch_fields(records, keys):\n    ok = []\n    bad = []\n    for index, record in enumerate(records):\n        row = {}\n        for key in keys:\n            try:\n                row[key] = record[key]\n            except KeyError as exc:\n                bad.append({\n                    'index': index,\n                    'key': key,\n                    'error': type(exc).__name__,\n                })\n        if row:\n            ok.append(row)\n    return ok, bad\n\n\nif __name__ == '__main__':\n    ok, bad = fetch_fields(records, ['id', 'name'])\n    print('ok =', ok)\n    print('bad =', bad)\n    print('成功', len(ok), '失败', len(bad))\n",
+          "checks": [
+            "能否在某个键缺失时只记录失败、不让整批处理中断",
+            "能否让每条失败明细同时包含记录下标、键名与异常类名",
+            "能否避免用返回 None 表示失败，保持返回值结构稳定",
+            "能否用 type(exc).__name__ 取类名而不是把字符串硬编码进分支"
+          ],
+          "hints": [
+            "先决定失败粒度是整条记录还是单个字段，这决定 bad 列表的长度",
+            "用 enumerate 拿下标，捕获到的异常对象有类型信息可读",
+            "不要在 except 分支里 pass 掉，否则统计无从下手"
+          ]
+        }
+      ]
+    },
+    "05-01-02": {
+      "concept": {
+        "oneLine": "收尾代码进 finally 才保证执行，被顶掉的异常靠上下文指针留证",
+        "points": [
+          "try/except/else/finally 四个子句分工明确：else 只在无异常时走，finally 无论正常返回、抛异常还是 break 都走。",
+          "finally 中的 return 或 raise 会替换正在传播的异常，原异常只剩 __context__ 里一条引用。",
+          "raise 新异常时解释器自动把当前活动异常挂到 __context__，形成隐式链。",
+          "raise X from Y 显式写入 __cause__ 并置 __suppress_context__，展示时只报直接原因那一层。"
+        ],
+        "terms": [
+          {
+            "name": "finally",
+            "def": "无论 try 正常结束、return 还是抛异常都会执行的分支，用于释放资源。"
+          },
+          {
+            "name": "__context__",
+            "def": "隐式异常链指针，指向处理上一个异常过程中又抛出的新异常所参照的原始异常。"
+          },
+          {
+            "name": "__cause__",
+            "def": "由 raise ... from 显式设置的因果指针，展示时优先于上下文链。"
+          },
+          {
+            "name": "__suppress_context__",
+            "def": "raise ... from 会把它置真，让解释器不再打印自动推断的上下文。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "进入 try 后，解释器用异常表记录 handler 与 finally 的落点。正常走完 try 主体后先执行 else——else 的意义是把「只在成功时做的事」与「必须收尾的事」分开，避免把成功分支的代码塞进 try 而被自己的 except 误捕。无论 try 是正常结束、被 return 中断还是异常向上传播，控制流都会先跳到 finally 入口。return 的实现是先把返回值算出来暂存，再走 finally，最后才真的返回，这正是 finally 里的 return 能覆盖前一个返回值的机制来源。\n\n异常链的存在是为了不丢信息。函数把底层 OSError 包装成业务异常时，调用方需要业务语义，排查的人需要根因，只保留一层必然牺牲一方。语言因此给了两条通道：隐式通道 __context__ 由解释器自动维护，处理异常过程中再抛新异常时，新异常的 __context__ 指向旧异常；显式通道 __cause__ 由 raise X from Y 写入，同时把 __suppress_context__ 置真。traceback 打印优先用 __cause__，因为程序员显式声明的因果比自动推断更可信；raise X from None 则是「知道原因但不想让它出现在日志里」的开关。\n\nfinally 并非绝对执行：os._exit 直接结束进程、进程收到 SIGKILL、以及 finally 之前的代码陷入死循环，都会让它等不到执行机会，它只覆盖「解释器还活着」的范围。更常见的问题是 finally 自身抛异常：它替换掉正在传播的原始异常，原始异常退到 __context__，若日志只打最外层类型，真正的失败原因就被掩盖。finally 里 return 同理，它让异常凭空消失，调用方看到的是正常返回。\n\n两段小实验足够定论：在 try 里 return 1、finally 里 return 2，函数返回 2，证明返回值在 finally 之后才定稿；写 try 抛 ValueError、except 里 raise RuntimeError，打印 e.__context__ 与 e.__cause__ 会看到前者是 ValueError、后者为 None，改写成 raise RuntimeError from exc 后 cause 被填上、suppress_context 变成 True。判断清理是否可靠，只需检查 finally 块内是否可能再次抛出或提前 return。",
+        "source": null,
+        "pitfalls": [
+          "在 finally 里写 return，异常被静默吞掉，调用方拿到正常返回值，很久以后才发现那批数据从未写成功。",
+          "except 里 raise 新异常却不带 from，日志只显示包装后的类型，根因藏在 __context__ 里没被打印出来。",
+          "把成功分支的代码也塞进 try，它抛出的 KeyError 被同一个 except 捕获，被误判成「取数失败」。",
+          "在 finally 里关闭一个可能已关闭的句柄却不处理二次关闭的异常，收尾代码自己变成新的故障点。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-01-02-o1",
+          "q": "try/except/else/finally 里，else 分支的执行条件是什么？",
+          "options": [
+            "try 里发生了异常并且没有任何 except 匹配时执行",
+            "try 主体没有抛出异常、正常执行完毕时执行",
+            "无论 try 是否抛出异常都会执行，与 finally 等价",
+            "只有在 try 里写了 return 的时候才执行"
+          ],
+          "answer": 1,
+          "explain": "A 与事实相反，没被匹配的异常会直接越过 else 向外传播；C 把 else 与 finally 混成一个分支，后者才是无条件执行；D 把 return 当成触发条件，实际没有 return 时 else 同样运行。B 正确：else 专放「成功后才做的事」。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-01-02-o2",
+          "q": "`raise RuntimeError('wrap') from exc` 相比直接 `raise RuntimeError('wrap')`，解释器多做了什么？",
+          "options": [
+            "把 exc 的 traceback 复制到新异常上，覆盖原有的帧链",
+            "把新异常的类型改成 exc 的类型，便于调用方按原类型捕获",
+            "把 exc 加入 sys.modules，让它在进程内长期存活",
+            "设置新异常的 __cause__ 并置 __suppress_context__，展示时只报直接原因"
+          ],
+          "answer": 3,
+          "explain": "A 混淆了因果链与 traceback 本身，新异常保留自己的帧链；B 说反了，异常类型不变，from 只影响属性与展示；C 凭空发明注册表行为，异常对象不进 sys.modules。D 正确：cause 记录显式因果，suppress_context 让自动推断的上下文不再重复打印。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-02-o3",
+          "q": "在 finally 块里写 `return result`，而 try 里刚刚抛出 ValueError，最终发生了什么？",
+          "options": [
+            "ValueError 被丢弃，函数正常返回 result，调用方看不到失败",
+            "ValueError 优先传播，finally 的 return 被忽略",
+            "两个结果同时生效，函数返回元组 (result, ValueError)",
+            "解释器直接报错，禁止在 finally 里写 return"
+          ],
+          "answer": 0,
+          "explain": "B 把优先级弄反，finally 里的 return 会中断传播；C 发明了不存在的合并语义，Python 不会把返回值与异常打包；D 高估了限制，语法上允许这样写，代价是吞异常。A 正确：这正是最危险的写法，缺陷变成静默的成功。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-01-02-o4",
+          "q": "下面代码的最终输出是什么？\n```py\ndef f():\n    try:\n        return 'try'\n    finally:\n        print('cleanup')\n\nprint(f())\n```",
+          "options": [
+            "只输出 try，cleanup 被 return 跳过",
+            "输出 try 与 cleanup，且 try 在前",
+            "先输出 cleanup，再输出 try",
+            "输出 cleanup 后抛出异常，因为 finally 覆盖了返回值"
+          ],
+          "answer": 2,
+          "explain": "A 以为 return 能跳过 finally，实际上返回值先暂存、finally 执行完才定稿；B 把顺序弄反，finally 在返回动作之前运行；D 混淆了「执行 finally」与「修改返回值」，没写 return 就不会覆盖。C 正确：cleanup 先打印，随后返回 'try' 并打印。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-01-02-o5",
+          "q": "一个函数要读取配置并解析，失败时抛带业务语义的 ConfigError，同时希望排查时能看到原始解析异常的类型，最合适的写法是？",
+          "options": [
+            "在 except 里只记一条字符串日志，然后 raise ConfigError(msg)，不保留原异常",
+            "在 except 里用 raise ConfigError(path) from exc，让 cause 指向原始解析异常",
+            "用 except BaseException 捕获后统一 raise ConfigError(path)",
+            "把所有异常转成字符串拼进 ConfigError 的消息，不再 raise from"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都只留文本，机器可读的因果链丢失，日志里既无法按类型过滤也看不到原始 traceback；C 把捕获面扩到 BaseException，连带接住 KeyboardInterrupt 与 SystemExit。B 正确：业务语义交给外层类型，根因交给 cause，两层信息都不丢。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-01-02-s1",
+          "task": "写 load_config(path)：读取并解析 JSON 配置，路径打不开时抛 ConfigError 并把 OSError 设为直接原因，内容不是合法 JSON 时也抛 ConfigError 但因果指向解析异常。要求两类失败都能通过 __cause__ 追溯到具体类型，并打印出该类型名。",
+          "scaffold": "import json\nimport tempfile\nfrom pathlib import Path\n\n\nclass ConfigError(Exception):\n    pass\n\n\ndef load_config(path):\n    # 用 raise ... from 把底层异常挂成直接原因\n    pass\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        base = Path(tmp)\n        (base / 'broken.json').write_text('{oops', encoding='utf-8')\n        for name in ('missing.json', 'broken.json'):\n            try:\n                load_config(base / name)\n            except ConfigError as exc:\n                print(name, '->', exc, '| cause =', type(exc.__cause__).__name__)\n",
+          "solution": "import json\nimport tempfile\nfrom pathlib import Path\n\n\nclass ConfigError(Exception):\n    pass\n\n\ndef load_config(path):\n    target = Path(path)\n    try:\n        text = target.read_text(encoding='utf-8')\n    except OSError as exc:\n        raise ConfigError(f'读取失败: {target.name}') from exc\n    try:\n        return json.loads(text)\n    except json.JSONDecodeError as exc:\n        raise ConfigError(f'格式错误: {target.name}') from exc\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        base = Path(tmp)\n        (base / 'good.json').write_text('{\"a\": 1}', encoding='utf-8')\n        (base / 'broken.json').write_text('{oops', encoding='utf-8')\n        for name in ('missing.json', 'broken.json', 'good.json'):\n            try:\n                print(name, '->', load_config(base / name))\n            except ConfigError as exc:\n                cause = type(exc.__cause__).__name__\n                print(name, '->', exc, '| cause =', cause)\n",
+          "checks": [
+            "能否让文件缺失与解析失败分别表现为 ConfigError 的 __cause__，且类型不同",
+            "能否不在 except 里打印完整堆栈，而是把信息交给上层统一处理",
+            "能否保证没有任何一条失败路径返回 None 来掩盖问题",
+            "能否用断言检查 type(exc.__cause__) 与预期类型一致"
+          ],
+          "hints": [
+            "把读取与解析分成两个 try，才能让两类底层异常各自作为 cause",
+            "Path.read_text 抛出的失败属于 OSError 子树，捕获父类即可",
+            "想验证链路是否成立，就在外层打印 type(exc.__cause__).__name__"
+          ]
+        }
+      ]
+    },
+    "05-01-03": {
+      "concept": {
+        "oneLine": "with 把进入与释放编译成固定结构，ExitStack 支持动态数量的资源",
+        "points": [
+          "with 只要求对象实现 __enter__ 与 __exit__，两个方法的返回值分别决定绑定变量与是否吞掉异常。",
+          "多个 with 或 ExitStack 中的多个注册项按后进先出释放，顺序由依赖关系决定而不是书写习惯。",
+          "contextlib.contextmanager 用一个生成器把 yield 前后切成进入与退出两段，异常在 yield 处注入。",
+          "ExitStack 适合数量在运行时才确定的资源，close 时按注册逆序统一关闭。"
+        ],
+        "terms": [
+          {
+            "name": "上下文管理器",
+            "def": "实现 __enter__ 与 __exit__ 的对象，能在 with 块结束时保证释放动作执行。"
+          },
+          {
+            "name": "__exit__",
+            "def": "接收异常三元组的方法，返回真值表示异常已被处理、不再向外传播。"
+          },
+          {
+            "name": "ExitStack",
+            "def": "运行时按需注册多个清理动作、退出时逆序执行的容器。"
+          },
+          {
+            "name": "@contextmanager",
+            "def": "把单 yield 生成器适配成上下文管理器的装饰器。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "with 在编译期被改写成带 finally 的结构：先调用 mgr.__enter__()，把返回值绑定到 as 后面的名字（没有 as 就丢弃），然后进入块体；块体正常结束或带异常离开时，都调用 mgr.__exit__(exc_type, exc, tb)。正常退出的三个参数是 None；异常退出时分别是异常类、实例与 traceback。__exit__ 返回真值，解释器把这个异常当作已处理，继续执行 with 之后的语句；返回假值或 None，异常继续向外传播。释放动作因此由语言结构保证，而不是靠调用者记得写 close。\n\n同时写 `with A() as a, B() as b:` 与嵌套两个 with 等价：先进入 A 再进入 B，退出时先退 B 再退 A，是严格的栈序。顺序不是风格问题——B 的构造可能依赖 A 已就绪，那么释放就必须反过来，先让 B 停止使用 A。contextlib.ExitStack 把这套栈序搬到运行期：enter_context 立即进入并压栈，callback 只登记不调用，close 时按注册逆序逐个执行；pop_all 把全部登记项转移到新栈，用于把清理责任交给别人。\n\n@contextmanager 用生成器实现协议：进入时把执行推进到 yield，yield 的值成为 as 的绑定；退出时把控制流送回 yield 之后。块体抛异常时，异常被 throw 进生成器并在 yield 处重新抛出；生成器若用 try/except 接住并正常结束，__exit__ 相当于返回真值，异常被吞掉；没接住就继续向外传播。关键约束是 yield 之后的清理代码只有写在 finally 里才能在异常路径上执行，因为异常在 yield 那一行炸开，后面的普通语句没有机会运行。另一个约束是必须恰好 yield 一次。\n\n三条实验足以定论：用打印语句观察两个嵌套 with 的进入与退出顺序是否互为镜像；在 @contextmanager 函数里把清理写在 yield 之后而不加 finally，制造块内异常，会看到清理没有执行；把 __exit__ 的返回值改成 True，同样的异常不再出现在调用方。ExitStack 的栈序也能直接观察：注册三个打印型 callback，close 后输出是注册的反序。",
+        "source": null,
+        "pitfalls": [
+          "在 @contextmanager 里把释放代码写在 yield 之后却没有 try/finally，块内一抛异常，文件或锁就永远不释放。",
+          "多个 with 按依赖正序书写却以为释放也正序，先关掉被依赖的对象，后关的对象在退出时访问已释放资源报错。",
+          "让 __exit__ 返回 True 来顺手忽略异常，调用方拿不到任何信号，故障被静默降级成正常流程。",
+          "把只提供 close 方法的对象直接塞进 with，运行到那一行就抛 AttributeError，因为协议方法不存在。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-01-03-o1",
+          "q": "一个对象要能被 with 语句使用，最少需要满足什么条件？",
+          "options": [
+            "实现 __enter__ 与 __exit__ 两个方法",
+            "实现 __init__ 与 close 两个方法",
+            "继承 contextlib.ContextDecorator 基类",
+            "实现 __iter__ 并返回自身作为迭代器"
+          ],
+          "answer": 0,
+          "explain": "B 描述的是文件式资源的手写习惯，with 只认协议方法，close 不在协议里；C 把可选工具当必需基类，装饰器只是适配手段；D 混淆了迭代协议与上下文协议，两者没有继承关系。A 正确：两个方法构成完整的上下文管理器协议。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-01-03-o2",
+          "q": "`with A() as a, B() as b:` 执行时，进入与退出分别是什么顺序？",
+          "options": [
+            "进入 A、进入 A，退出 B、退出 A",
+            "进入 B、进入 A，退出 A、退出 B",
+            "进入 A、进入 B，退出 B、退出 A",
+            "进入 A、进入 B，退出 A、退出 B"
+          ],
+          "answer": 2,
+          "explain": "A 把进入写重复了，两个对象各进入一次；B 让后面的先进入，与从左到右求值的规则相反；D 让退出与进入同序，等于没有栈结构，依赖关系会被破坏。C 正确：进入按书写顺序，退出严格逆序，B 的清理先于 A。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-03-o3",
+          "q": "下面的上下文管理器在块内抛异常时会发生什么？\n```py\n@contextlib.contextmanager\ndef guard():\n    print('in')\n    yield\n    print('out')\n```",
+          "options": [
+            "打印 in 与 out，异常被吞掉",
+            "只打印 in，异常越过 out 继续向外传播",
+            "打印 in 与 out，然后抛出新的 RuntimeError",
+            "进入时就报错，因为生成器必须 yield 一个值"
+          ],
+          "answer": 1,
+          "explain": "A 以为 yield 之后的代码是必经路径，实际异常在 yield 处炸开，后面的 print 不会执行；C 混淆了「跳过清理」与「抛新异常」，这里没有新异常产生；D 把 yield 的返回值当必需项，yield 空值完全合法。B 正确：没有 finally 包住 yield，清理就被跳过。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-01-03-o4",
+          "q": "d 是空字典，执行下面代码后屏幕上是什么？\n```py\nimport contextlib\n\nwith contextlib.suppress(KeyError):\n    d['k']\nprint('after')\n```",
+          "options": [
+            "先打印 traceback，after 不执行",
+            "什么都不打印，异常继续传播",
+            "打印 after，同时 KeyError 被重新抛出一次",
+            "只打印 after，KeyError 被 suppress 吞掉"
+          ],
+          "answer": 3,
+          "explain": "A 误判 suppress 的作用，它正是让指定异常安静通过的；B 以为异常照旧外抛，那 suppress 就失去意义；C 发明了「吞掉再抛一次」的语义，解释器不会重复抛出同一异常。D 正确：suppress 的 __exit__ 对匹配类型返回真值，后续语句照常执行。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-01-03-o5",
+          "q": "一个函数要在运行时按配置打开 1 到 20 个文件，且必须全部成功才继续，最合适的资源管理方式是？",
+          "options": [
+            "把打开的对象放进列表，最后在 finally 里循环 close",
+            "写 20 层嵌套的 with，用不到的层传 None",
+            "用 ExitStack，在循环里 enter_context 打开，异常时统一逆序关闭",
+            "用 contextlib.closing 逐个包一层，不考虑打开顺序"
+          ],
+          "answer": 2,
+          "explain": "A 能跑但需要手写关闭循环，中途 open 失败时列表里只有半批对象，容易漏关；B 把数量写死在源码里，配置一变就要改代码；D 的 closing 只补 close，不解决动态数量与逆序释放。C 正确：ExitStack 在运行期登记任意多个资源，失败时按逆序回滚已进入的部分。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-01-03-s1",
+          "task": "实现上下文管理器 open_all(paths)：进入时按顺序打开全部文件，任何一个失败都要把已打开的文件逆序关闭后再抛出原异常，退出时同样逆序关闭。用 ExitStack 实现，并用两个真实路径加一个不存在路径验证回滚是否发生。",
+          "scaffold": "import tempfile\nfrom contextlib import ExitStack, contextmanager\nfrom pathlib import Path\n\n\n@contextmanager\ndef open_all(paths):\n    # 用 ExitStack 逐个 enter_context，让 with 结构负责回滚\n    pass\n\n\nif __name__ == '__main__':\n    with open_all(['a.txt']) as handles:\n        print([h.name for h in handles])\n",
+          "solution": "import tempfile\nfrom contextlib import ExitStack, contextmanager\nfrom pathlib import Path\n\n\n@contextmanager\ndef open_all(paths):\n    with ExitStack() as stack:\n        handles = [stack.enter_context(open(p, 'r', encoding='utf-8')) for p in paths]\n        yield handles\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        base = Path(tmp)\n        for name in ('a.txt', 'b.txt'):\n            (base / name).write_text(name, encoding='utf-8')\n\n        with open_all([str(base / 'a.txt'), str(base / 'b.txt')]) as handles:\n            print('已打开:', [h.name for h in handles])\n            print('内容:', [h.read().strip() for h in handles])\n\n        try:\n            with open_all([str(base / 'a.txt'), str(base / 'nope.txt'), str(base / 'b.txt')]):\n                print('不该走到这里')\n        except FileNotFoundError as exc:\n            print('回滚后抛出原始异常:', exc.filename)\n",
+          "checks": [
+            "能否在第二个文件打开失败时自动关闭已打开的第一个文件",
+            "能否让异常保持原始类型向外传播，而不是包装成自定义异常",
+            "能否让成功路径与失败路径共用同一段释放逻辑",
+            "能否不手写 close 循环就完成清理"
+          ],
+          "hints": [
+            "ExitStack 的 enter_context 会立即进入并把退出动作压栈",
+            "把打开动作写进列表推导，失败时栈里已有的项照样会被关闭",
+            "用 try/finally 手写也能过，但会让释放逻辑出现两处"
+          ]
+        }
+      ]
+    },
+    "05-01-04": {
+      "concept": {
+        "oneLine": "异常类按调用方能否分别处理来分层，让 except 的粒度等于业务决策的粒度",
+        "points": [
+          "异常类是公开接口，类名与继承位置一旦发布就被调用方按类型捕获，改名等于破坏性变更。",
+          "分层依据应是调用方能否采取不同补救动作（可重试、需改输入、需人介入），而不是代码模块或函数。",
+          "异常应携带结构化字段（下标、键名、路径），消息只负责给人看，程序判定读字段。",
+          "自定义异常从 Exception 派生而不是 BaseException，避免被当作控制信号而绕过常规捕获。"
+        ],
+        "terms": [
+          {
+            "name": "异常根类",
+            "def": "一个库对外暴露的顶层异常，调用方用一个 except 就能兜住该库全部失败。"
+          },
+          {
+            "name": "异常分层",
+            "def": "按可处理性把异常组织成父子关系的做法，父类用于粗捕获，子类用于分流。"
+          },
+          {
+            "name": "结构化字段",
+            "def": "挂在异常实例上的具名属性，供调用方程序化读取，不必解析消息文本。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "raise 语句接受异常类或实例，接受类时解释器会无参构造一个实例。异常一旦被捕获，调用方拿到的是实例，可以用 isinstance 判定类型、用属性取上下文、用 str() 取消息。except 的匹配走 isinstance，因此异常类的继承树就是调用方的选择菜单：写父类等于声明这些失败我用同一种方式处理，写子类等于声明这一种要单独处理。pickle 传输异常时默认按类与 args 重建实例，所以自定义 __init__ 若把关键信息放进关键字参数而不写进 args，跨进程回传异常会在重建阶段失败。\n\n一个库若每层函数都造新异常，调用方写不出稳定的 except，只能在最外层写 except Exception，等于放弃按类型分流的能力。反过来，全库只抛 ValueError，调用方也无法区分用户输入错了和远端返回了畸形数据。可处理性是唯一稳定的切分维度：调用方对可重试与需改配置的反应完全不同，而对错误来自哪个模块通常并不关心。这也解释了标准库为什么把 OSError 细分成 FileNotFoundError、PermissionError 等子类——它们对应不同的补救动作。\n\n过度细分同样有害：为每个函数造一个新异常，调用方要么逐个列举，要么退化成捕获父类，细分没有换来任何决策能力。另一条边界是构造签名：带必填关键字参数的异常在 raise 时更啰嗦，在 pickle 重建、日志格式化、被框架统一包装时都可能出问题。还有一条容易被忽略：把敏感数据塞进异常消息（完整连接串、令牌）会随日志扩散，结构化字段应存标识而不是凭据。\n\n验证分层是否合理，可以站到调用方视角写测试：只 import 该库的根异常，尝试用一个 except 覆盖最常见的三种失败，看是否成立；再针对其中一种写更窄的 except，看是否只影响那一类。验证 pickle 兼容性，可以把带自定义 __init__ 的异常实例用 pickle.dumps 与 loads 往返一次，成功与否直接暴露签名问题。验证字段可用性，检查调用方是否必须先解析 str(exc) 才能拿到下标或路径，若是则说明该信息该升级为属性。",
+        "source": null,
+        "pitfalls": [
+          "为每个函数造一个新异常类，调用方只能写 except Exception，分层白做还多出一堆类要维护。",
+          "自定义 __init__ 只收关键字参数、不把参数写进 args，异常跨进程回传时在 pickle 重建阶段直接失败。",
+          "异常消息里拼进完整连接串或令牌，一次日志采集就把凭据扩散到多处存储。",
+          "让根异常继承 BaseException 以便捕获一切，结果 Ctrl-C 也被业务分支接住，进程无法正常中断。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-01-04-o1",
+          "q": "判断一个自定义异常该放在继承树的哪一层，最可靠的依据是什么？",
+          "options": [
+            "抛出它的函数属于哪个模块，就归到该模块的异常类下",
+            "按抛出点的代码行号顺序，从前往后编号分层",
+            "按消息文本的长度，消息越长归到越具体的子类",
+            "按调用方是否需要采取不同补救动作来划分父子关系"
+          ],
+          "answer": 3,
+          "explain": "A 按模块切分只对维护者有意义，调用方关心的是补救动作而不是错误出自哪个文件；B 把行号当层次依据，重构一次就全乱；C 用消息长度决定类型，与处理方式毫无关系。D 正确：分层的价值在于让 except 的粒度贴合决策粒度。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-01-04-o2",
+          "q": "`raise MyError` 与 `raise MyError('detail')` 在解释器层面有什么区别？",
+          "options": [
+            "前者不创建实例，捕获时拿到的是类对象",
+            "前者无参构造实例，捕获到的仍是实例，只是 args 为空",
+            "前者抛出的是异常类本身，isinstance 判定会失败",
+            "前者会跳过 except 匹配，直接终止进程"
+          ],
+          "answer": 1,
+          "explain": "A 与 C 都把类与实例弄混，raise 类时解释器会实例化，捕获到的永远是实例；D 高估了后果，两种写法都走同一套匹配流程。B 正确：区别只在实例的 args 是否为空，从而影响 str() 的输出。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-04-o3",
+          "q": "某库为 30 个函数各定义一个异常类，全部直接继承 Exception 而没有共同父类，调用方最可能遇到什么问题？",
+          "options": [
+            "异常无法被 raise，必须继承 BaseException 才行",
+            "异常消息会自动丢失，只剩类型名",
+            "无法用一个 except 覆盖整库失败，只能逐个列举或退回宽捕获",
+            "异常类数量会让 import 慢到不可接受"
+          ],
+          "answer": 2,
+          "explain": "A 错在继承方向，Exception 正是常规异常的基类；B 与事实不符，消息仍保存在 args 与 str() 中；D 夸大导入成本，几十个类定义对导入时间没有可感影响。C 才是真实代价：缺少共同父类，调用方失去粗粒度兜底的能力。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-01-04-o4",
+          "q": "下面代码最终会打印什么？\n```py\nclass Root(Exception):\n    pass\n\n\nclass Sub(Root):\n    pass\n\n\ntry:\n    raise Sub('x')\nexcept Root:\n    print('root')\nexcept Sub:\n    print('sub')\n```",
+          "options": [
+            "打印 root，Sub 分支永远走不到",
+            "打印 sub，更具体的子类会自动优先",
+            "两个分支依次打印 root 与 sub",
+            "抛出异常，因为匹配出现歧义"
+          ],
+          "answer": 0,
+          "explain": "B 假设解释器会按具体程度自动排序，实际按书写顺序取第一个匹配项；C 误以为会继续匹配后续分支，命中即跳出；D 凭空发明歧义报错，isinstance 匹配没有歧义。A 正确：Root 在前就把整棵子树截走，Sub 分支成了死代码。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-01-04-o5",
+          "q": "给一个会被多进程调用的解析库设计异常，下面哪种方案最经得起长期使用？",
+          "options": [
+            "每个解析函数各定义一个异常，消息里写清函数名便于定位",
+            "统一抛 RuntimeError，把细节全部拼进消息字符串",
+            "所有失败都返回 None，由调用方判断结果是否为空",
+            "一个公共根异常加少量按可处理性划分的子类，关键上下文放具名属性"
+          ],
+          "answer": 3,
+          "explain": "A 会让调用方无法统一捕获，函数改名还会连带改异常名；B 丢掉类型信息，调用方只能解析字符串；C 用返回值代替异常，把「空结果合法」与「解析失败」混成一个信号。D 正确：根类保证可兜底，子类保留分流能力，属性让信息可程序化读取。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-01-04-s1",
+          "task": "为文本解析模块设计异常层次：根异常 ParseError 下分 EmptyInputError 与 BadSyntaxError，后者要带 line 与 column 两个属性，并把构造参数写进 args 以便跨进程重建。实现 parse_lines(text)，空输入抛前者、出现合法字符集之外的字符抛后者，最后分别演示粗捕获与细分捕获。",
+          "scaffold": "class ParseError(Exception):\n    pass\n\n\nclass EmptyInputError(ParseError):\n    pass\n\n\nclass BadSyntaxError(ParseError):\n    def __init__(self, message, line, column):\n        super().__init__(message, line, column)\n        self.line = line\n        self.column = column\n\n\ndef parse_lines(text):\n    # 逐行检查，按情况抛不同子类\n    pass\n",
+          "solution": "class ParseError(Exception):\n    \"\"\"解析模块的根异常，调用方可用它兜住全部失败。\"\"\"\n\n\nclass EmptyInputError(ParseError):\n    \"\"\"整段输入为空，调用方应提示补内容。\"\"\"\n\n\nclass BadSyntaxError(ParseError):\n    \"\"\"出现非法字符，调用方应定位到行列后修正输入。\"\"\"\n\n    def __init__(self, message, line, column):\n        super().__init__(message, line, column)\n        self.line = line\n        self.column = column\n\n\ndef parse_lines(text):\n    if not text or not text.strip():\n        raise EmptyInputError('输入为空')\n    rows = []\n    for line_no, line in enumerate(text.splitlines(), start=1):\n        for col_no, ch in enumerate(line, start=1):\n            if ch == '#':\n                break\n            if not (ch.isalnum() or ch in ' \\t_-'):\n                raise BadSyntaxError(f'非法字符 {ch}', line_no, col_no)\n        rows.append(line)\n    return rows\n\n\nif __name__ == '__main__':\n    samples = ['', 'ok line\\n', 'bad $ line\\n']\n    for text in samples:\n        try:\n            print('ok:', parse_lines(text))\n        except ParseError as exc:\n            print('粗捕获:', type(exc).__name__, exc)\n            if isinstance(exc, BadSyntaxError):\n                print('细分处理: line', exc.line, 'column', exc.column)\n",
+          "checks": [
+            "能否用一个 except ParseError 兜住两种失败，再用 isinstance 分流其中一种",
+            "能否让 BadSyntaxError 的 line 与 column 为独立属性而不是拼在消息里",
+            "能否让构造参数进入 args，使 pickle 往返不报错",
+            "能否验证空字符串与全空白字符串走同一分支"
+          ],
+          "hints": [
+            "先把根异常与两个子类的父子关系定下来，再想各自的字段",
+            "super().__init__(message, line, column) 决定 args 的内容",
+            "用 isinstance 而不是比较 type()，让子类也能被识别"
+          ]
+        }
+      ]
+    },
+    "05-01-05": {
+      "concept": {
+        "oneLine": "写 try 几乎不花钱，抛出才花钱，所以异常适合罕见分支而不适合当返回通道",
+        "points": [
+          "3.11 起进入 try 的成本接近零，异常信息以表的形式与代码分离，正常路径不执行附加指令。",
+          "抛出成本由构造实例、填充 traceback、沿栈展开三部分构成，帧越深越贵。",
+          "异常对象持有 traceback，traceback 持有帧，帧持有局部变量，长期保存异常就拖住整条引用链。",
+          "用异常表达正常分支会让热路径成本随失败率线性上升，迭代协议里的 StopIteration 是语言内置的例外。"
+        ],
+        "terms": [
+          {
+            "name": "零成本异常",
+            "def": "正常路径不产生附加指令、只在抛出时查表的异常实现方式。"
+          },
+          {
+            "name": "traceback",
+            "def": "异常发生时逐帧记录的位置链，由异常对象通过 __traceback__ 持有。"
+          },
+          {
+            "name": "异常控制流",
+            "def": "用抛出与捕获承担正常分支跳转的写法，可读性尚可但热路径代价高。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "3.11 之前的实现靠 SETUP_FINALLY 这类指令在进入 try 时压入块栈条目、退出时弹出，即使从不抛异常也要付出这点固定开销。3.11 起改成异常表：编译器把 try 覆盖的字节码范围与对应 handler 入口记进一张表，与代码并存但不被执行，正常路径上一条附加指令都没有。真正抛出时才走另一条路：构造异常实例（分配对象、执行 __init__）、沿当前帧链填充 traceback（每层记一个位置）、再从最内层逐帧回退并查表匹配。这三步都不便宜，且 traceback 的填充成本随调用深度线性增长。\n\n把进入成本压到零，等于宣布写 try 不需要犹豫，语言因此可以放心地把异常用于罕见但真实的失败：文件缺失、键不存在、连接断开。但这条设计有意不为高频失败优化——异常一旦被当作正常返回通道，构造与展开的成本就落到了主路径上。这也解释了迭代协议为什么用 StopIteration：它由 for 循环按固定协议在内部消费，不需要携带上下文，也不需要用户写 handler；业务代码模仿这种做法，就得自己承担每次构造的开销。\n\n成本的量级要靠测量而不是直觉：同一循环里抛一次并捕获的开销明显高于一次字典查找，差距可到两个数量级，而未抛异常的 try 块几乎测不出差异。另一条失效路径在内存：异常对象的 __traceback__ 持有帧，帧持有局部变量，把异常存进列表或挂在全局状态上，等于把当时的整个调用现场钉在内存里；except ... as e 在分支结束时由解释器解除绑定，正是为了避免 e、traceback、帧三者构成引用环。\n\n用 timeit 在同一段逻辑上分别测 try 包裹但不抛、以及必定抛异常两种情况，差值就是抛出路径的成本；把调用深度从一层加到十层，差值随之上升。用 tracemalloc 观察：捕获后把异常存进列表，再看该对象能否拿到帧的局部变量，即可确认现场被拖住。判断某处是否误用，只看失败率——失败是常态就该改用返回值或 dict.get，失败是例外才保留异常。",
+        "source": null,
+        "pitfalls": [
+          "在每秒数十万次的循环里用异常表示「没找到，继续下一个」，失败率高时整个循环被抛出成本主导，profile 里却容易被归因成语言慢。",
+          "把捕获到的异常对象长期存进列表或缓存，traceback 拖住帧与局部变量，内存随运行时间持续上涨。",
+          "为了省一次判断把 KeyError 当成正常分支，同时用宽泛的 except 包住整个循环，真实的编程错误被一起吞掉。",
+          "在 except 里调用可能再次失败的清理代码而不加保护，清理抛出的新异常替换了原始异常，现场信息丢失。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-01-05-o1",
+          "q": "关于 try 语句的开销，下面哪种描述与 CPython 3.11 之后的实现一致？",
+          "options": [
+            "进入 try 要压栈，开销与块内语句数量成正比",
+            "进入 try 几乎没有开销，代价集中在真正抛出并展开的那一侧",
+            "try 的开销与 except 分支数量成正比，分支越多越慢",
+            "try 的开销等于一次函数调用，与是否抛出无关"
+          ],
+          "answer": 1,
+          "explain": "A 描述的是旧版块栈实现，且开销也不随块内语句数增长；C 把 handler 数量当成本因素，查表发生在抛出之后；D 把进入成本抬到函数调用级别，实测几乎测不出差异。B 正确：异常表让正常路径零成本，代价后移到抛出侧。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-05-o2",
+          "q": "一次异常的抛出成本主要由哪几部分构成？",
+          "options": [
+            "构造实例、逐帧填充 traceback、沿栈回退并匹配 handler",
+            "编译期生成异常表、运行期查表、以及垃圾回收扫描",
+            "分配栈帧、切换线程状态、刷新标准输出缓冲",
+            "解析异常消息字符串、写入日志文件、同步磁盘"
+          ],
+          "answer": 0,
+          "explain": "B 把编译期工作算进运行期，异常表在编译时生成；C 与 D 描述的是外部副作用，抛异常本身不写日志也不刷缓冲。A 正确：实例化、traceback 填充、栈展开三步构成主要成本，且随调用深度增长。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-05-o3",
+          "q": "把捕获到的异常对象存进一个长期存在的列表，最需要警惕的副作用是什么？",
+          "options": [
+            "异常对象会在下一次 raise 时被自动复用，导致类型错乱",
+            "列表会自动把异常转成字符串，属性全部丢失",
+            "traceback 持有帧与局部变量，整条引用链被拖住不放",
+            "解释器会拒绝把异常放进容器，运行时报 TypeError"
+          ],
+          "answer": 2,
+          "explain": "A 凭空发明复用机制，每次 raise 都构造新实例；B 错在容器不做隐式转换，存进去的仍是对象；D 与事实不符，异常可以自由放进任何容器。C 正确：__traceback__ 指向帧，帧指向局部变量，长期持有等于长期驻留内存。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-01-05-o4",
+          "q": "d 有一万个键，下面循环每次都能命中，最可能观察到什么现象？\n```py\nfor k in keys:\n    try:\n        v = d[k]\n    except KeyError:\n        v = None\n```",
+          "options": [
+            "每次迭代都抛一次 KeyError，循环极慢",
+            "try 块让每次迭代多一次函数调用开销",
+            "KeyError 分支被预先执行，覆盖了正常取值",
+            "几乎没有额外开销，与 d.get(k) 处于同一量级"
+          ],
+          "answer": 3,
+          "explain": "A 误判命中率，全部命中时一次异常都不会抛出；B 把 try 想成函数调用，它不产生调用；C 颠倒执行顺序，handler 只在异常发生时才进入。D 正确：进入 try 零成本，命中路径只做一次下标查找。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-01-05-o5",
+          "q": "一个函数约九成调用都会遇到「目标不存在」，此时最合适的实现策略是？",
+          "options": [
+            "改用返回哨兵值或 dict.get 这类不抛异常的接口，把异常留给真正罕见的情况",
+            "继续用异常表示未找到，因为 EAFP 是推荐风格",
+            "在异常里附带完整 traceback 字符串，方便事后统计失败率",
+            "用 sys.settrace 记录每次调用的结果，再决定是否抛异常"
+          ],
+          "answer": 0,
+          "explain": "B 把风格当无条件规则，EAFP 的收益建立在失败罕见的前提上；C 让每次失败多付一次 traceback 格式化成本，失败越多越慢；D 用跟踪钩子处理业务分支，开销远超异常本身。A 正确：失败是常态时，让常态路径走廉价分支。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-01-05-s1",
+          "task": "写一个基准脚本：对同一个字典，用 timeit 比较 try/except KeyError 与 dict.get 在命中率百分之百与命中率为零两种情形下的耗时，打印四种组合的结果，并按命中率给出该选哪种写法的结论。",
+          "scaffold": "import timeit\n\n\ndef bench(hit_ratio):\n    # 构造键列表，按比例掺入不存在的键，分别测两种写法\n    pass\n\n\nif __name__ == '__main__':\n    for ratio in (1.0, 0.0):\n        print(ratio, bench(ratio))\n",
+          "solution": "import timeit\n\n\ndef make_keys(total, hit_ratio):\n    hit = int(total * hit_ratio)\n    keys = [f'k{i}' for i in range(hit)]\n    keys += [f'miss{i}' for i in range(total - hit)]\n    return keys\n\n\ndef bench(hit_ratio, total=2000, repeat=5):\n    data = {f'k{i}': i for i in range(total)}\n    keys = make_keys(total, hit_ratio)\n\n    def with_try():\n        out = []\n        for key in keys:\n            try:\n                out.append(data[key])\n            except KeyError:\n                out.append(None)\n        return out\n\n    def with_get():\n        return [data.get(key) for key in keys]\n\n    t_try = min(timeit.repeat(with_try, number=20, repeat=repeat))\n    t_get = min(timeit.repeat(with_get, number=20, repeat=repeat))\n    faster = 'try/except' if t_try < t_get else 'dict.get'\n    return {'try': round(t_try, 4), 'get': round(t_get, 4), 'faster': faster}\n\n\nif __name__ == '__main__':\n    for ratio in (1.0, 0.0):\n        print('命中率', ratio, bench(ratio))\n",
+          "checks": [
+            "能否让两种写法使用完全相同的输入键序列",
+            "能否用 min(repeat) 而不是单次计时来压低噪声",
+            "能否在看到两种命中率的结果后说出取舍关系",
+            "能否避免把异常对象存进列表从而干扰内存与计时"
+          ],
+          "hints": [
+            "命中率靠构造键列表实现，不要在同一份数据上改两次",
+            "timeit.repeat 返回一组时间，取最小值更稳定",
+            "结论要按命中率给，而不是给出一个固定答案"
+          ]
+        }
+      ]
+    },
+    "05-01-06": {
+      "concept": {
+        "oneLine": "根异常分支下混着中断与退出信号，只有写 Exception 才不把它们当错误吞掉",
+        "points": [
+          "BaseException 的直接子类包含 SystemExit、KeyboardInterrupt、GeneratorExit 与 Exception，前三个是控制信号而非错误。",
+          "except Exception 只覆盖错误分支，因此不会拦下 Ctrl-C、sys.exit 与生成器关闭。",
+          "需要在任何退出路径上清理资源就用 try/finally 或 with，不要指望捕获异常来承担清理职责。",
+          "捕获 BaseException 只应出现在进程入口或任务框架最外层，记录后必须原样重抛。"
+        ],
+        "terms": [
+          {
+            "name": "BaseException",
+            "def": "所有异常的根类，其直接子类包含中断、退出与生成器关闭三类控制信号。"
+          },
+          {
+            "name": "KeyboardInterrupt",
+            "def": "由 SIGINT 触发、在解释器主线程抛出的异常，用于打断正在运行的代码。"
+          },
+          {
+            "name": "GeneratorExit",
+            "def": "生成器被关闭时在其内部抛出的信号，用于结束 yield 循环。"
+          },
+          {
+            "name": "SystemExit",
+            "def": "由 sys.exit 抛出的退出请求，解释器接管后按状态码结束进程。"
+          }
+        ]
+      },
+      "principle": {
+        "body": "except 的匹配走 isinstance，写 Exception 时匹配集合是 Exception 及其全部子类，BaseException 自身与另外三个直接子类不在其中：SystemExit、KeyboardInterrupt、GeneratorExit。这三者的共同点不是程序出了错，而是控制流要改变：SystemExit 表示调用方要求结束进程，KeyboardInterrupt 表示用户按下了中断键，GeneratorExit 表示有人正在关闭生成器。把它们放到 Exception 之外，是为了让常规错误处理在结构上无法拦截它们。\n\nCtrl-C 的链路从信号层通到字节码层：终端把 SIGINT 送给进程，解释器注册的处理器只设置一个待处理标志，真正的抛出发生在主线程的下一条字节码边界，类型是 KeyboardInterrupt。因此它不在任意时刻出现，而是在指令之间被插入；长时间停留在一次 C 扩展调用里的代码感受不到中断。信号处理器只在主线程运行，工作线程不会凭空收到 KeyboardInterrupt，这也是多线程程序里 Ctrl-C 有时只结束主线程的原因。\n\n裸 except 等价于 except BaseException，一旦出现在业务循环里，Ctrl-C 会被当成普通失败接住，循环继续，用户按多少次都退不出去；更隐蔽的是它同样接住 SystemExit，导致 sys.exit 失效，脚本对外的退出码永远是 0。GeneratorExit 更严格：生成器捕获它之后如果继续 yield 出值，解释器抛 RuntimeError，因为关闭流程已宣告结束。反过来，若用 except Exception 描述业务失败，就得接受一个事实：清理代码不能挂在这条分支上，因为进程被中断时它根本不会进入。\n\n把 `try: raise KeyboardInterrupt except Exception: print('caught')` 写成脚本，会看到没有任何输出，异常照样冒到顶层；改成 except BaseException 或裸 except 才打印 caught。清理是否可靠可以直接测：在 with 块里 sleep，从另一个终端发 SIGINT，观察文件是否被关闭、临时目录是否被删除。要确认某个 except 会否误吞信号，只需检查它是否写了 Exception 之外的宽类型，或在 handler 里打印 type(e) 与 isinstance(e, Exception) 的结果。",
+        "source": null,
+        "pitfalls": [
+          "在轮询循环里写裸 except 兜住所有失败，Ctrl-C 被当成普通错误吞掉，用户只能强行杀掉进程。",
+          "用 except BaseException 包住主流程来保证不崩，结果 sys.exit 的退出码被吃掉，脚本对外永远报告成功。",
+          "捕获 GeneratorExit 后继续产出值，解释器抛 RuntimeError，生成器的清理逻辑本身变成新的失败源。",
+          "以为 finally 覆盖一切退出路径，进程被强制杀死或调用 os._exit 时清理代码根本没有机会执行。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "05-01-06-o1",
+          "q": "下面哪个异常不是 Exception 的子类，因此不会被 `except Exception` 捕获？",
+          "options": [
+            "KeyboardInterrupt，由用户中断信号触发",
+            "ValueError，参数值不符合预期时抛出",
+            "FileNotFoundError，目标路径不存在时抛出",
+            "RuntimeError，运行期状态不满足要求时抛出"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 都是常见的内置错误，仍在 Exception 子树内；D 同样继承 Exception，写 except Exception 会把它接住。A 正确：KeyboardInterrupt 直接继承 BaseException，与 Exception 平级，常规错误处理在结构上碰不到它。",
+          "tag": "concept"
+        },
+        {
+          "id": "05-01-06-o2",
+          "q": "Python 收到 SIGINT 之后，KeyboardInterrupt 是在什么位置被抛出的？",
+          "options": [
+            "在信号处理器内部立即抛出，与当前执行位置无关",
+            "在主线程的下一条字节码边界，由解释器检查待处理标志后抛出",
+            "在任意一个工作线程里抛出，取决于哪个线程空闲",
+            "在进程退出时统一抛出，作为收尾阶段的最后一个异常"
+          ],
+          "answer": 1,
+          "explain": "A 把信号处理器想成直接抛异常的地方，它只设置标志；C 违背了信号处理器只在主线程运行这一约束；D 把中断推迟到退出阶段，与实际时机不符。B 正确：抛出发生在字节码之间的检查点，长时间停留在 C 调用里的代码感知不到。",
+          "tag": "principle"
+        },
+        {
+          "id": "05-01-06-o3",
+          "q": "一个后台轮询函数写成 `while True: try: poll() except: continue`，用户按 Ctrl-C 后会发生什么？",
+          "options": [
+            "循环立即结束，KeyboardInterrupt 正常向外传播",
+            "进程立刻退出，退出码为 130",
+            "循环结束一次迭代后正常返回 None",
+            "KeyboardInterrupt 被接住，循环继续，用户无法用 Ctrl-C 退出"
+          ],
+          "answer": 3,
+          "explain": "A 与 B 都假设裸 except 不拦中断，实际上它等价于 except BaseException；C 把 continue 的效果猜错，它回到循环开头而不是返回。D 正确：中断被当成普通失败处理，只能靠关闭终端或更强的手段停下。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "05-01-06-o4",
+          "q": "执行下面代码，屏幕上会输出什么？\n```py\ntry:\n    raise KeyboardInterrupt\nexcept Exception:\n    print('error')\nfinally:\n    print('clean')\n```",
+          "options": [
+            "输出 error 与 clean 两行",
+            "什么都不输出，进程被中断",
+            "输出 clean 一行，KeyboardInterrupt 继续向外传播",
+            "输出 error 一行，finally 被异常跳过"
+          ],
+          "answer": 2,
+          "explain": "A 误以为 Exception 能接住中断，两者是平级分支；B 漏掉了 finally 的执行保证；D 把 finally 当可被异常绕过的普通语句。C 正确：handler 不匹配，异常继续传播，但 finally 在离开前必然执行一次。",
+          "tag": "practice"
+        },
+        {
+          "id": "05-01-06-o5",
+          "q": "批处理脚本要在任何退出路径上删除临时目录，同时不干扰 Ctrl-C 的中断语义，最合适的做法是？",
+          "options": [
+            "在最外层写 except BaseException，捕到后先删目录再 pass",
+            "用 try/finally 或 with 包住主流程，清理放 finally，异常原样传播",
+            "注册 atexit 回调删目录，主流程不做任何捕获",
+            "在每个函数里写 try/except Exception，逐个删自己创建的文件"
+          ],
+          "answer": 1,
+          "explain": "A 把中断吃掉，Ctrl-C 的语义被破坏；C 的 atexit 在进程被强制杀死或 os._exit 时不会运行，也覆盖不了中途失败；D 把清理散落到各处，漏一处就残留。B 正确：finally 只负责清理、不改变异常传播，中断语义与资源释放兼得。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "05-01-06-s1",
+          "task": "写 run_batch(paths)：在临时目录里为每个输入建一份副本，处理结束后删除临时目录。要求用 try/finally 保证清理，except 分支只捕获 Exception 并在记录类型后重抛，最后用一个伪造的 KeyboardInterrupt 验证中断不会被业务分支吞掉。",
+          "scaffold": "import shutil\nimport tempfile\nfrom pathlib import Path\n\nTEMP_ROOT = None\n\n\ndef run_batch(paths):\n    # 建临时目录、逐个复制、在 finally 里清理\n    pass\n\n\nif __name__ == '__main__':\n    print(run_batch(['x.txt']))\n",
+          "solution": "import shutil\nimport tempfile\nfrom pathlib import Path\n\nTEMP_ROOT = None\n\n\ndef run_batch(paths):\n    global TEMP_ROOT\n    TEMP_ROOT = Path(tempfile.mkdtemp(prefix='batch-'))\n    try:\n        done = []\n        for src in paths:\n            source = Path(src)\n            target = TEMP_ROOT / source.name\n            shutil.copyfile(source, target)\n            done.append(target.name)\n        return done\n    except Exception as exc:\n        print('业务失败，类型:', type(exc).__name__)\n        raise\n    finally:\n        shutil.rmtree(TEMP_ROOT, ignore_errors=True)\n\n\nif __name__ == '__main__':\n    with tempfile.TemporaryDirectory() as tmp:\n        base = Path(tmp)\n        (base / 'x.txt').write_text('hello', encoding='utf-8')\n\n        print('正常路径:', run_batch([str(base / 'x.txt')]))\n        print('临时目录已清理:', not TEMP_ROOT.exists())\n\n        try:\n            run_batch([str(base / 'missing.txt')])\n        except FileNotFoundError as exc:\n            print('缺失文件按 Exception 处理:', exc.filename)\n        print('临时目录已清理:', not TEMP_ROOT.exists())\n\n        try:\n            raise KeyboardInterrupt\n        except Exception:\n            print('不该走到这里')\n        except BaseException as exc:\n            print('中断未被业务分支吞掉:', type(exc).__name__)\n",
+          "checks": [
+            "能否在正常结束与异常结束两条路径上都删掉临时目录",
+            "能否让 except 分支只捕获 Exception 而中断继续向外传播",
+            "能否用 TEMP_ROOT.exists() 断言清理已经发生",
+            "能否不把清理逻辑写进 except 分支"
+          ],
+          "hints": [
+            "清理动作放在 finally，异常处理只负责记录后重抛",
+            "裸 raise 可以保留原异常而不改变类型",
+            "验证中断是否被吞，用一个显式抛出的 KeyboardInterrupt 就够"
+          ]
+        }
+      ]
+    }
+  }
+}

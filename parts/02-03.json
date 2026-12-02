@@ -1,0 +1,677 @@
+{
+  "topicId": "02-03",
+  "leaves": {
+    "02-03-01": {
+      "concept": {
+        "oneLine": "让对象自己报告「下一个元素是什么」，for 只负责反复索取直到它说没有了",
+        "points": [
+          "for 的执行拆开就是三步：iter() 取迭代器、反复 next()、捕获 StopIteration 后静默结束",
+          "iter() 优先走 __iter__，只有该属性缺失时才回退到 __getitem__ 的旧式序列协议",
+          "__next__ 返回下一个元素；抛出 StopIteration 表示耗尽，抛别的异常会直接穿出 for",
+          "同一对象既写 __iter__ 又写 __getitem__ 时，for 一定用 __iter__，__getitem__ 只服务下标访问"
+        ],
+        "terms": [
+          { "name": "迭代器", "def": "实现了 __next__ 且 __iter__ 返回自身的对象，只有一个位置游标" },
+          { "name": "StopIteration", "def": "迭代器报告耗尽的信号异常，for 捕获它并结束循环而不外泄" },
+          { "name": "旧式序列协议", "def": "缺 __iter__ 时按 0 起递增下标一直取到 IndexError 的兜底方式" },
+          { "name": "自身迭代器", "def": "iter(obj) is obj 为真的对象，位置状态存在自己身上，不能重复消费" }
+        ]
+      },
+      "principle": {
+        "body": "for 语句的展开是固定三步：先调用 iter() 拿到迭代器，再反复调用 next() 取元素，一旦 next() 抛出 StopIteration 就静默结束循环，其余异常原样向上传播。\n\niter() 的查找分两层。第一层找 __iter__，调用它并把返回值当迭代器；返回值若没有 __next__，解释器立刻抛 TypeError。第二层是旧式序列协议：没有 __iter__ 但有 __getitem__ 时，iter() 合成从 0 递增取值的迭代器，取到 IndexError 才停。优先级是混乱的主要来源——两个方法同时存在时 for 走的一定是 __iter__；反过来，为了 lst[0] 才写的 __getitem__ 会让对象顺带变成可迭代的。\n\n这套设计把「容器持有数据」和「迭代器持有位置」拆成两个角色。list 的 __iter__ 每次返回新的 list_iterator，三个 for 可同时遍历同一个 list 而互不干扰；生成器的 __iter__ 返回 self，游标只有一份，第二次遍历自然空了。用异常而非哨兵值表示结束，让任意对象都能表达「没有更多元素」，代价是 StopIteration 被特许当作正常控制流。\n\n边界很硬：__next__ 抛出的非 StopIteration 异常会穿出 for，循环当场中断；迭代器耗尽后不重置，继续 next() 一直抛 StopIteration；用 return None 当结束标记会被当成合法元素。可验证判据是 iter(obj) is obj：list 为 False，生成器为 True。",
+        "source": null,
+        "pitfalls": [
+          "只写了 __iter__ 却 return self，忘了实现 __next__，for 首轮直接抛 TypeError",
+          "在 __next__ 里用 return None 表示结束，for 会把 None 当元素反复取，循环停不下来",
+          "用 __getitem__ 描述无限序列却永远等不到 IndexError，for 循环变成死循环",
+          "把迭代器当容器缓存起来复用，第二次遍历拿到空序列，下游静默算出错误结果"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-03-01-o1",
+          "q": "关于内置函数 iter() 与 next() 的职责划分，下列哪一项描述是正确的？",
+          "options": [
+            "iter() 取出迭代器，next() 从迭代器取下一个元素",
+            "iter() 取下一个元素，next() 返回迭代器本身",
+            "两者只对内置容器有效，自定义类无法参与",
+            "iter() 会把所有元素预先加载成一个列表再返回"
+          ],
+          "answer": 0,
+          "explain": "B 把这两个内置函数的职责对调了，next() 不会返回迭代器；C 忽略了自定义类实现 __iter__ 后同样能被 iter() 消费；D 把迭代器当成预先物化的列表，iter() 不做任何预取。A 才是两层职责的正确划分。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-03-01-o2",
+          "q": "for 循环判断「已经没有更多元素」时，真正依赖的信号是什么？",
+          "options": [
+            "每次循环都调用 len() 比较已取个数",
+            "迭代器抛出的 StopIteration 异常",
+            "看 __next__ 的返回值是不是 None",
+            "读取迭代器对象上的 exhausted 标志位"
+          ],
+          "answer": 1,
+          "explain": "A 站不住：迭代器协议不要求 __len__，生成器就完全没有长度；C 把 None 当结束标记，而 None 是合法元素，for 会照常交出去；D 提到的 exhausted 成员并不存在，协议里没有这个属性。B 才是规范定义的终止条件。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-03-01-o3",
+          "q": "类 A 只实现了 __iter__ 且直接 return self，没有定义 __next__，执行 for x in A() 会怎样？",
+          "options": [
+            "什么也不迭代，静默返回空序列",
+            "正常迭代，解释器会自动补一个 __next__",
+            "抛 TypeError，提示该对象不是迭代器",
+            "抛 RuntimeError，提示迭代器已耗尽"
+          ],
+          "answer": 2,
+          "explain": "A 以为会静默返回空，实际解释器拿到 iter() 的返回值后立刻校验 __next__ 是否存在；B 认为语言会自动补齐，协议要求显式实现；D 报的不是 RuntimeError。C 描述的 TypeError 才是真实异常。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-03-01-o4",
+          "q": "下面代码打印出什么？\nclass Counter:\n    def __init__(self):\n        self.n = 0\n    def __iter__(self):\n        return self\n    def __next__(self):\n        if self.n >= 2:\n            raise StopIteration\n        self.n += 1\n        return self.n\n\nc = Counter()\nprint(list(c), list(c))",
+          "options": [
+            "[1, 2] [1, 2]",
+            "[1] [2]",
+            "第一次打印后抛 StopIteration",
+            "[1, 2] []"
+          ],
+          "answer": 3,
+          "explain": "A 假定 list() 会重置迭代器，而 __iter__ 返回 self 时游标不会复位；B 算错边界，条件是 n>=2 才停，第一遍正好产出 1 和 2；C 误解了异常归属，StopIteration 被 list() 当作正常终止吞掉。D 才是实际结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-03-01-o5",
+          "q": "需要一个自定义容器同时支持下标访问和多次重复遍历，下列做法最合适的是哪个？",
+          "options": [
+            "实现 __iter__ 并每次返回一个全新的独立迭代器对象",
+            "只实现 __getitem__，完全依赖旧式序列协议兜底",
+            "实现 __iter__ 返回 self，把游标存在实例属性上",
+            "实现 __iter__ 但内部直接 return iter(list(self))"
+          ],
+          "answer": 0,
+          "explain": "B 靠 __getitem__ 兜底虽然能迭代，但每次遍历都逐下标取值，且缺了显式签名与清晰的错误提示；C 把容器变成自身迭代器，第二次遍历必然为空；D 每次迭代都物化一份列表，容器一大就把惰性优势丢掉。A 正解。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-03-01-s1",
+          "task": "实现 Countdown 容器：构造参数 start 生成倒序整数序列，支持 len()、下标访问与不限次数的 for 遍历；再写 classify 函数，用协议判据把任意外部对象分成可迭代对象、迭代器、不可迭代三类并打印结果。",
+          "scaffold": "from collections.abc import Iterator\n\n\nclass Countdown:\n    def __init__(self, start: int) -> None:\n        # 在这里保存数据\n        pass\n\n    def __len__(self) -> int:\n        pass\n\n    def __getitem__(self, index: int) -> int:\n        pass\n\n    def __iter__(self) -> Iterator[int]:\n        # 每次都要返回独立的迭代器\n        pass\n\n\ndef classify(obj: object) -> str:\n    pass\n\n\nif __name__ == \"__main__\":\n    print(classify(Countdown(3)), classify([1, 2]), classify(7))",
+          "solution": "from collections.abc import Iterator\n\n\nclass Countdown:\n    \"\"\"倒序容器：__iter__ 每次返回新迭代器，因此可重复遍历。\"\"\"\n\n    def __init__(self, start: int) -> None:\n        self._items = list(range(start, 0, -1))\n\n    def __len__(self) -> int:\n        return len(self._items)\n\n    def __getitem__(self, index: int) -> int:\n        return self._items[index]\n\n    def __iter__(self) -> Iterator[int]:\n        return iter(self._items)\n\n\ndef classify(obj: object) -> str:\n    \"\"\"用协议判据分类，而不是靠类型名去猜。\"\"\"\n    try:\n        iterator = iter(obj)\n    except TypeError:\n        return \"not-iterable\"\n    return \"iterator\" if iterator is obj else \"iterable\"\n\n\ndef main() -> None:\n    countdown = Countdown(3)\n    assert classify(countdown) == \"iterable\"\n    assert classify([1, 2, 3]) == \"iterable\"\n    assert classify(iter([1, 2, 3])) == \"iterator\"\n    assert classify(42) == \"not-iterable\"\n\n    assert list(countdown) == [3, 2, 1]\n    assert list(countdown) == [3, 2, 1], \"第二次遍历必须仍完整\"\n    assert countdown[0] == 3 and len(countdown) == 3\n\n    gen = (value for value in range(3))\n    assert classify(gen) == \"iterator\"\n    assert list(gen) == [0, 1, 2]\n    assert list(gen) == [], \"生成器只能走一次\"\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否用 iter(obj) is obj 说清为什么 list 可重复遍历而生成器不行",
+            "Countdown 连续两次 list() 是否都拿到完整三元组而非第二次为空",
+            "classify 对不可迭代对象是否返回 not-iterable 而不是抛异常",
+            "是否没有把 __iter__ 写成 return self"
+          ],
+          "hints": [
+            "先想清楚 for 到底调用了哪两个方法、按什么顺序、靠什么信号停下来",
+            "把「位置状态」当成独立的东西：它应该存在迭代器里，而不是存在容器实例上"
+          ]
+        }
+      ]
+    },
+    "02-03-02": {
+      "concept": {
+        "oneLine": "一次把可迭代对象拆成多个名字，星号吸收剩余部分，调用时星号反向展开",
+        "points": [
+          "赋值左侧的星号目标收集剩余元素，结果固定是 list，不论右侧是 tuple 还是生成器",
+          "调用实参里的 * 展开可迭代对象为位置参数，** 展开映射为关键字参数，发生在调用之前",
+          "同一层目标里星号只能出现一次，写两个星号会直接 SyntaxError",
+          "元素个数与目标个数对不上且没有星号兜底时，抛 ValueError 而不是静默截断"
+        ],
+        "terms": [
+          { "name": "序列解包", "def": "把右侧可迭代对象按位置逐个绑定到左侧目标名上的动作" },
+          { "name": "星号目标", "def": "形如 *rest 的赋值目标，把多余元素收成一个新列表" },
+          { "name": "参数展开", "def": "调用时用 * 把序列摊成位置实参、用 ** 把映射摊成关键字实参" },
+          { "name": "嵌套解包", "def": "左侧目标本身是序列，按结构递归匹配右侧的嵌套可迭代对象" }
+        ]
+      },
+      "principle": {
+        "body": "解包不是语法魔法，而是一条明确的执行序：先把右侧表达式整体求值一次，再用解释器专门的分包指令按目标个数逐个取值绑定。带星号时指令变成可变长版本，把剩余元素装进新列表。两个细节常被忽略：右侧只求值一次，所以 a, b = b, a 能靠先打包右侧完成交换；星号目标的结果类型恒为 list，与右侧是 tuple、字符串还是生成器无关，因为剩余个数编译期不可知，只能装进可增长容器。\n\n调用时的 * 与 ** 走另一条路：在调用前把实参重建成新的位置参数序列与新关键字字典，函数体收到的是摊平结果。** 要求键是字符串，非字符串键抛 TypeError；同一参数既被位置实参填过又被关键字写一次，得到的是「重复赋值」TypeError，而不是后者覆盖前者。\n\n设计动因是消除下标。命令式写法要先取长度、再按下标切、再拼回去，每步都可能错位；解包把「结构」直接写在赋值语句里，head, *body, tail = line 用一个表达式替代三次切片与两次边界判断。代价是形态必须匹配，错了要到运行时才报——静态语言里由编译器承担的工作，Python 交给了执行期。\n\n边界集中在三处。无星号目标与右侧长度不等时抛 ValueError，且在已取走元素后才报，右侧若是生成器那部分数据就没了。对无限迭代器写带星号解包会收集到内存耗尽。嵌套解包的层级与右侧结构不对应时抛的是 TypeError 而不是 ValueError。可验证结论：type(rest) 恒为 list；a, *b, c = [1, 2, 3] 得 b == [2]；f(*[1, 2], c=3) 与 f(1, 2, c=3) 等价。",
+        "source": null,
+        "pitfalls": [
+          "以为解包会像切片那样丢弃多余元素，少写星号后直接吃 ValueError",
+          "对生成器做长度不匹配的解包，异常抛出时前几个元素已被消费掉，数据无法回滚",
+          "把 ** 展开的字典当成可覆盖位置实参的写法，同参数重复传值抛 TypeError",
+          "以为 *rest 得到的是 tuple，后续代码按 tuple 处理，遇到原地修改就报错"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-03-02-o1",
+          "q": "赋值目标里的星号与调用实参里的星号，语义上有什么不同？",
+          "options": [
+            "两处都是把对象整体复制成一个新的元组",
+            "前者收集剩余元素成列表，后者把序列展开成位置实参",
+            "两处完全等价，只是允许出现的位置不同",
+            "前者展开元素，后者收集参数"
+          ],
+          "answer": 1,
+          "explain": "A 把收集与复制混为一谈，收集只搬引用不复制元素；C 忽略了一收一展这个方向差别，写反了就会把序列当成单个参数；D 把两处语义整个颠倒过来。B 描述的才是赋值收、调用展。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-03-02-o2",
+          "q": "执行 a, *rest = (1, 2, 3) 之后，type(rest) 得到什么，原因是什么？",
+          "options": [
+            "list，因为剩余元素个数编译期未知，只能装进可增长容器",
+            "tuple，因为右侧是元组，结果会继承右侧的容器类型",
+            "tuple，因为解包总是保持原容器类型不变",
+            "list，因为解包会先调用 list() 把整体转成列表"
+          ],
+          "answer": 0,
+          "explain": "B 与 C 都把右侧容器的类型错当成收集结果的类型，实际星号目标固定产出 list；D 描述错了实现路径，解包不会把整体先物化再切片，它是边取边装。A 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-03-02-o3",
+          "q": "执行 a, b = 1, 2, 3 时会发生什么？",
+          "options": [
+            "a 得 1、b 得 2，多余的那个被静默忽略",
+            "抛 IndexError，因为索引超出边界",
+            "a 得 1、b 得 (2, 3)，剩余部分自动打包",
+            "抛 ValueError，右侧元素比左侧目标多"
+          ],
+          "answer": 3,
+          "explain": "A 以为会像切片一样截断，解包不做截断；B 报的是 ValueError，IndexError 属于按下标取越界；C 只有显式写 *b 才会收集剩余，不写星号不会自动打包。D 正确。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-03-02-o4",
+          "q": "下面代码的输出是什么？\ndef f(a, b, c):\n    return a + b + c\n\nprint(f(*[1, 2], c=3))\nprint(f(*[1, 2, 3], **{'c': 4, 'b': 5}))",
+          "options": [
+            "6 然后 12",
+            "6 然后 10",
+            "第一行输出 6，第二行抛 TypeError 提示 c 被重复赋值",
+            "第一行就抛 TypeError，因为列表只有两个元素"
+          ],
+          "answer": 2,
+          "explain": "A 与 B 都以为后面的关键字实参会覆盖位置实参，实际重复赋值直接报错；D 错在展开后正好补齐 a 与 b，第一行完全合法。C 才符合规则：同一参数被填两次不允许。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-03-02-o5",
+          "q": "要写一个包装函数，它接收不定数量的位置参数与关键字参数并原样转发给下游函数，同时不把下游签名复制到上游，最稳的写法是？",
+          "options": [
+            "用 *args 收集，把下游需要的参数逐个写成固定位置参数",
+            "用 *args, **kwargs 收集后原样展开转发，签名里不预设下游参数",
+            "先拼一个列表，调用时手工按下标逐个取值传入",
+            "只用 **kwargs 收集，把位置参数也塞进字典里"
+          ],
+          "answer": 1,
+          "explain": "A 把下游签名复制到上游，下游一改就要同步两处，最容易漏改；C 丢掉解包的结构校验，下标错位只在运行时炸；D 把位置语义硬塞进关键字，下游按位置传参时立刻不匹配。B 对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-03-02-s1",
+          "task": "实现 split_row 把任意长度的行拆成「首字段、中间字段列表、末字段」，不足两个字段时抛出自定义信息的 ValueError；再实现 forward 用 * 与 ** 把收集到的参数原样转发给下游函数，并用断言验证两种场景。",
+          "scaffold": "def split_row(row):\n    # 用带星号的解包完成拆分，并处理长度不足\n    pass\n\n\ndef forward(func, args, kwargs):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(split_row([\"id\", \"name\", \"age\"]))",
+          "solution": "def split_row(row: list[str]) -> tuple[str, list[str], str]:\n    \"\"\"拆成 (首字段, 中间字段列表, 末字段)，字段不足两个时报清晰错误。\"\"\"\n    try:\n        head, *middle, tail = row\n    except ValueError as exc:\n        raise ValueError(f\"行至少需要 2 个字段，实际收到 {len(row)} 个\") from exc\n    return head, middle, tail\n\n\ndef forward(func, args: list, kwargs: dict):\n    \"\"\"把收集到的位置参数与关键字参数原样展开给下游函数。\"\"\"\n    return func(*args, **kwargs)\n\n\ndef main() -> None:\n    assert split_row([\"id\", \"name\", \"age\"]) == (\"id\", [\"name\"], \"age\")\n    assert split_row([\"a\", \"b\"]) == (\"a\", [], \"b\")\n    assert split_row([\"x\", \"y\", \"z\", \"w\"])[1] == [\"y\", \"z\"]\n\n    try:\n        split_row([\"only\"])\n    except ValueError as exc:\n        assert \"至少需要 2 个字段\" in str(exc)\n    else:\n        raise AssertionError(\"单字段行必须报错\")\n\n    rows = [[\"a\", \"b\", \"c\"], [\"x\", \"y\"]]\n    widths = [len(middle) for _, middle, _ in map(split_row, rows)]\n    assert widths == [1, 0]\n\n    def add(a, b, *, scale=1):\n        return (a + b) * scale\n\n    assert forward(add, [1, 2], {\"scale\": 10}) == 30\n\n    try:\n        forward(add, [1, 2], {\"a\": 9})\n    except TypeError:\n        pass\n    else:\n        raise AssertionError(\"重复传值必须报 TypeError\")\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否说清 *rest 的结果类型为什么恒为 list",
+            "两字段、三字段、四字段三种输入是否都给出正确的中段列表",
+            "单字段输入是否抛出带元素个数的 ValueError 而不是原始报错",
+            "forward 在关键字与位置重复传值时是否确实抛 TypeError"
+          ],
+          "hints": [
+            "先跑一遍 a, *b, c = [1, 2, 3]，把 b 的类型打印出来再看你的假设",
+            "边界情况只有三类：元素比目标少、正好相等、比目标多，逐个用断言覆盖"
+          ]
+        }
+      ]
+    },
+    "02-03-03": {
+      "concept": {
+        "oneLine": "把多个序列按位置配对、给元素编号、对迭代流做切片与串联的现成工具",
+        "points": [
+          "zip 每次向各参数迭代器各取一个值配成元组，任一先耗尽就整体停止，默认不校验长度",
+          "enumerate 把单个序列的下标与值配成对，start 参数决定起始编号而非从 1 固定",
+          "islice 给迭代器做切片但不支持负索引，因为它看不到末尾也没法回退",
+          "groupby 只合并相邻的同键元素，输入没按同一键排序时分组会被切成多段"
+        ],
+        "terms": [
+          { "name": "zip 截断", "def": "长度不齐时以最短序列为准停止，多余元素被静默丢弃的行为" },
+          { "name": "enumerate", "def": "包装单个可迭代对象，逐项产出 (下标, 元素) 二元组的迭代器" },
+          { "name": "islice", "def": "对任意迭代器按起止与步长取片段的函数，不支持负索引" },
+          { "name": "tee", "def": "把一个迭代器复制成若干个，靠内部缓存差值实现分流" }
+        ]
+      },
+      "principle": {
+        "body": "zip 的内部模型是「n 个迭代器加一次向量取值」：它把每个参数转成迭代器保存，每次 next() 按顺序向各迭代器各取一个值凑成元组；某个迭代器抛 StopIteration，整体就停，本轮已取到的值被丢弃。这解释了三个现象：结果长度等于最短参数；多余元素不是报错而是消失；zip 对象被消费一次就空。较新的实现把参数求值顺序明确为从左到右，避免短路时后续参数没被转换，让「传进去的生成器有没有被消耗」变得可推断。\n\nenumerate 的机制是给原迭代器加一层计数器，返回 (下标, 元素)。它不复制序列，对生成器同样可用；start 只决定编号起点。历史上大量 range(len(items)) 再按下标取值的写法，等于把「位置」与「元素」拆成两个真相源，中间一旦过滤或排序就错位；enumerate 把两者绑在一次取值里。\n\nitertools 的定位是把迭代器当流加工。islice 按次数取、不依赖长度，因此能处理无限流；它不支持负索引，因为流没有末尾。chain 把多段接成一段；tee 分流靠内部缓冲，两分支进度差多少就缓存多少，长期只推进一边会让缓存一直增长。groupby 只看相邻元素，键一变就切新组，正确用法是先用同一个键排好序。\n\n失效边界可归成三条可验证判断：zip 的两参数长度不等时结果条数等于较短者；zip_longest 默认补 None，会把缺失变成看起来合法的数据；对无限流用 islice 必须给次数，否则取片本身也会挂住。工程上的取舍是「默认静默」还是「默认报错」，标准库选了前者，因为流式拼接里长度不等常常合法，代价是数据损坏会被悄悄吞掉。",
+        "source": null,
+        "pitfalls": [
+          "用 zip 对齐两份来源不同的数据，长度不等时多的部分静默消失，报表少了行也无人报警",
+          "以为 zip 返回列表，把它存下来第二次遍历，实际拿到的是空迭代器",
+          "对无限流用 islice 却漏掉次数参数，进程卡死在取片这一步",
+          "groupby 之前没有按同一键排序，同一组数据被切成多段，聚合结果翻倍"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-03-03-o1",
+          "q": "zip(names, scores) 与 enumerate(scores) 产出的单组值分别是什么？",
+          "options": [
+            "前者是 (下标, 元素)，后者是 (元素, 下标)",
+            "两者都是 (下标, 元素)，只差起始编号",
+            "前者把多个序列同位置的值配成元组，后者把单个序列的下标与值配成对",
+            "前者返回列表，后者返回生成器"
+          ],
+          "answer": 2,
+          "explain": "A 把两者的产出对调了；B 把 zip 当成多序列版 enumerate，实际前者不含下标；D 说反了，Python 3 的 zip 同样返回迭代器而不是列表。C 才是各自的真实形态。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-03-03-o2",
+          "q": "zip 遇到两个参数长度不一致时，内部实际发生了什么？",
+          "options": [
+            "以较长序列为准，较短的那个用 None 补齐",
+            "立刻抛 ValueError 提示长度不相等",
+            "以第一个序列长度为准，其余按余数循环取值",
+            "逐个迭代器取下一个值，任一先耗尽就停止且不再消耗其余"
+          ],
+          "answer": 3,
+          "explain": "A 是 zip_longest 的默认行为，与 zip 不同；B 只有显式开启严格模式才会报错，默认不校验；C 混淆了 zip 与 cycle 的语义，zip 不做循环。D 描述的截断机制才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-03-03-o3",
+          "q": "用 zip([1, 2, 3], ['a', 'b']) 对齐两份数据，后果是什么？",
+          "options": [
+            "只得到 2 对结果，第 3 个元素被静默丢弃且不报错",
+            "立刻抛异常，长度不一致无法配对",
+            "得到 3 对，缺失的那项被补成 None",
+            "得到 2 对结果，但标准库会打印一条警告"
+          ],
+          "answer": 0,
+          "explain": "B 默认不报错，只有显式严格模式才抛；C 补 None 是 zip_longest 的行为，zip 从不补齐；D 标准库不会替你打警告，这正是问题隐蔽的原因。A 描述的是真实后果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-03-03-o4",
+          "q": "下面代码三次打印分别是什么？\nfrom itertools import islice, count\n\npairs = zip([1, 2, 3], \"abcd\")\nprint(list(pairs))\nprint(list(pairs))\nprint(list(islice(count(10, 2), 4)))",
+          "options": [
+            "3 对、3 对、[10, 11, 12, 13]",
+            "3 对、空列表、[10, 12, 14, 16]",
+            "第一行抛 ValueError，因为 \"abcd\" 更长",
+            "4 对、4 对、[10, 12, 14, 16]"
+          ],
+          "answer": 1,
+          "explain": "A 以为 zip 对象可重复遍历，还把 count 的步长当成 1；C 默认 zip 不校验长度，不会因长短不等报错；D 把较长序列当成结果长度。B 才对：三次分别是 3 对、空、等差 4 项。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-03-03-o5",
+          "q": "要把两个长度可能不等的列表配对，且长度不等就意味着上游数据损坏，最合适的方案是？",
+          "options": [
+            "直接用 zip，长度差异靠事后翻日志发现",
+            "用 zip_longest 补 None，再过滤掉含 None 的对",
+            "用 zip 的严格模式，长度不等时立刻抛 ValueError 暴露问题",
+            "先自己算 min(len) 再切片配对，保证不越界"
+          ],
+          "answer": 2,
+          "explain": "A 把截断变成静默数据丢失，最难排查；B 补 None 会污染下游判断，脏数据看起来合法；D 能防越界却把「数据损坏」掩盖成一次正常截断。C 让错误在发生点暴露，最符合意图。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-03-03-s1",
+          "task": "实现两个函数：chunk 用 islice 把任意可迭代对象按固定大小切块（含最后不完整的一块）；zip_checked 在长度不等时抛 ValueError，长度相等时返回带序号的三元组列表，并用断言覆盖三种边界。",
+          "scaffold": "from itertools import islice\n\n\ndef chunk(iterable, size):\n    pass\n\n\ndef zip_checked(left, right):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(list(chunk(range(7), 3)))",
+          "solution": "from itertools import islice\n\n\ndef chunk(iterable, size: int):\n    \"\"\"按 size 切块，最后不足一块也产出，整体只走一遍迭代器。\"\"\"\n    if size <= 0:\n        raise ValueError(\"size 必须为正整数\")\n    iterator = iter(iterable)\n    while True:\n        block = list(islice(iterator, size))\n        if not block:\n            return\n        yield block\n\n\ndef zip_checked(left: list, right: list) -> list[tuple[int, object, object]]:\n    \"\"\"长度不等即报错，避免 zip 的静默截断。\"\"\"\n    if len(left) != len(right):\n        raise ValueError(f\"长度不一致：{len(left)} != {len(right)}\")\n    return [(index, a, b) for index, (a, b) in enumerate(zip(left, right))]\n\n\ndef main() -> None:\n    assert list(chunk(range(7), 3)) == [[0, 1, 2], [3, 4, 5], [6]]\n    assert list(chunk([], 3)) == []\n    assert list(chunk(\"abc\", 2)) == [[\"a\", \"b\"], [\"c\"]]\n\n    pairs = zip_checked([10, 20, 30], [\"a\", \"b\", \"c\"])\n    assert pairs[0] == (0, 10, \"a\") and len(pairs) == 3\n\n    try:\n        zip_checked([1, 2, 3], [1, 2])\n    except ValueError as exc:\n        assert \"长度不一致\" in str(exc)\n    else:\n        raise AssertionError(\"长度不等必须报错\")\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "chunk 是否能处理空输入与不能整除的长度，且不把整体物化成列表",
+            "zip_checked 在长度相等与不等两种输入下是否分别返回结果与抛错",
+            "能否解释为什么 islice 不能接受负索引",
+            "chunk 对同一迭代器是否只消费一遍，没有回头重取"
+          ],
+          "hints": [
+            "明确区分「长度可预知」和「长度不可预知」两类输入，前者能校验，后者只能流式处理",
+            "切块的核心是「取一批、判空、再取」，循环条件不要写成依赖长度"
+          ]
+        }
+      ]
+    },
+    "02-03-04": {
+      "concept": {
+        "oneLine": "不改元素本身，只给每个元素算一个用于比较的代理值，再据此排定次序",
+        "points": [
+          "sorted 接受任意可迭代对象并返回新列表，list.sort 只属于列表且原地改、返回 None",
+          "排序稳定，相等元素的原有相对次序被保留，这正是多级排序能分两步完成的前提",
+          "key 对每个元素只调用一次，结果被缓存，所以比较次数远多于 key 的调用次数",
+          "key 的返回值必须彼此可比较，混入 None 会直接抛 TypeError 而不是排到末尾"
+        ],
+        "terms": [
+          { "name": "稳定性", "def": "比较结果为相等时，保留元素在输入中的原始先后位置" },
+          { "name": "key 函数", "def": "接收单个元素并返回一个用于比较的代理值，每个元素只被调用一次" },
+          { "name": "多级排序", "def": "用元组作 key，按元素位置依次比较，前面相等才看后面" },
+          { "name": "Timsort", "def": "识别已有序片段并归并的排序实现，稳定且最坏 O(n log n)" }
+        ]
+      },
+      "principle": {
+        "body": "sorted 与 list.sort 共用同一套实现：先把每个元素喂给 key 得到代理值并缓存成平行数组，再只对代理值做比较排序，最后按排好的位置重排元素引用。这个「先算键、再排键」的结构决定 key 的调用次数等于元素个数 n，而不是比较次数 O(n log n)——所以 key 里做一点计算可接受，但对需要网络请求的字段做 key 就是灾难。\n\n底层是 Timsort：先扫描输入，识别连续上升或下降的片段，把下降片段就地反转，再把有序片段按规则归并。因此最坏 O(n log n)，对已部分有序的输入接近 O(n)。它不交换相等元素，稳定性由此而来。稳定性的价值在于可组合：先按次要键排一遍，再按主键排一遍，同主键内部自动保持次要键次序；用元组 key 一次写完两层等价，但分两步在需要动态决定排序层数时更灵活。\n\n设计上是把「比较函数」换成「变换函数」。旧式三路比较要求返回负、零、正，每次比较都要调一次，回调成本高，还容易写出不自洽的比较（既不传递也不对称），结果依赖具体算法。key 只要求「能把元素映射成可比较的值」，把一致性的负担从用户挪到语言，代价是无法直接表达非传递的偏好顺序。\n\n失效边界有三条可验证判断：key 返回混合类型时抛 TypeError，因为 None 与 str 之间没有大小关系；key 含 NaN 时结果不保证有序，因为 NaN 与任何值的比较都为假；对生成器排序会先整体物化，内存峰值等于整个序列。想强制某种并列处理，就在 key 里返回元组，把「缺失」编码成可比较的哨兵值。",
+        "source": null,
+        "pitfalls": [
+          "写 x = y.sort() 以为拿到排好的列表，实际得到 None，后续操作在 None 上炸",
+          "key 直接返回可能为 None 的字段，遇到混合数据抛 TypeError 才发现线上有条脏记录",
+          "对需要多级排序的场景重复调用 sorted 却把两次的键顺序写反，主次完全颠倒",
+          "在 key 里做重计算或查库，n 次调用被放大成接口上的 n 次往返"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-03-04-o1",
+          "q": "sorted() 与 list.sort() 的关键区别是什么？",
+          "options": [
+            "前者原地排序并返回 None，后者返回新列表",
+            "两者都返回新列表，只差是否接受 key 参数",
+            "前者只能用于列表，后者可用于任意可迭代对象",
+            "前者接受任意可迭代对象并返回新列表，后者只属于列表、原地修改并返回 None"
+          ],
+          "answer": 3,
+          "explain": "A 把两个函数的行为对调了，原地改并返回 None 的是方法；B 忽略「新建还是原地」这个根本差异；C 说反了，能吃任意可迭代对象的是 sorted。D 才对。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-03-04-o2",
+          "q": "为什么排序的稳定性让「先按次要键排、再按主键排」这种两步做法成立？",
+          "options": [
+            "相等元素保持原有相对次序，第二步按主键排时同主键内部仍留着第一步的次序",
+            "稳定排序比较次数更少，所以能承受两轮排序的额外开销",
+            "稳定意味着 key 只被调用一次，多级排序靠缓存的键值实现",
+            "稳定排序保证结果唯一，因此两步排序的结果可以复现"
+          ],
+          "answer": 0,
+          "explain": "B 把复杂度差异当成正确性前提，稳定性与比较次数无关；C 把「key 只调一次」与稳定性混为一谈，那是键缓存的效果；D 稳定性恰恰意味着并列元素存在多个合法次序，并非唯一。A 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-03-04-o3",
+          "q": "对 rows = [{'n': 'a'}, {'n': None}] 用 key=lambda r: r['n'] 排序，结果如何？",
+          "options": [
+            "None 被当成空串参与比较，排在最前面",
+            "抛 TypeError，NoneType 与 str 之间无法比较",
+            "None 被自动丢弃，结果只剩一条记录",
+            "排序成功，None 被排到末尾"
+          ],
+          "answer": 1,
+          "explain": "A 与 D 都假设 None 在大小关系里有位置，Python 3 中 None 不参与排序比较；C 排序不会删元素。B 描述的 TypeError 才是真实结果，处理办法是在 key 里返回可比较的哨兵元组。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-03-04-o4",
+          "q": "下面代码三次打印分别是什么？\ndata = [('b', 1), ('a', 2), ('b', 0)]\nprint(sorted(data, key=lambda p: p[0]))\nprint(data)\nresult = data.sort(key=lambda p: p[1])\nprint(data, result)",
+          "options": [
+            "第二行打印排好的新列表，result 也是那个列表",
+            "第三行打印结果时因为 result 是 None 而抛异常",
+            "第三行打印 [('b', 0), ('b', 1), ('a', 2)] 和 None",
+            "第一行打印 [('b', 1), ('b', 0), ('a', 2)]，因为稳定排序保留原序"
+          ],
+          "answer": 2,
+          "explain": "A 把方法当成返回新列表的函数，它原地改并返回 None；B 打印 None 本身合法，不会抛异常；D 误用稳定性，key 取 p[0] 时 'b' 与 'a' 不相等，仍按字母重排。C 才对。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-03-04-o5",
+          "q": "要按「优先级降序、同级按时间升序」对几十万条字典记录排序，且这段在热路径上，最合适的做法是？",
+          "options": [
+            "写一个三路比较函数，在一次比较里同时判断两级",
+            "先按时间排序，再手工按优先级分桶拼接结果",
+            "把两级拼成一个字符串键再直接排序",
+            "用 key 返回 (优先级取负, 时间) 的元组，一次排序完成"
+          ],
+          "answer": 3,
+          "explain": "A 的比较函数会在每次比较时被调用，几十万条上是上百万次回调，成本远高于只调 n 次 key；B 手工分桶容易在并列值与边界上出错，还多一次完整遍历；C 拼字符串键在优先级超过一位数时退化成字典序。D 对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-03-04-s1",
+          "task": "实现 sort_records 对字典列表做多级排序：优先级降序、同级按名称升序，且名称缺失或为 None 的记录统一排在所有有名称的记录之后；再实现一个 top_names 取前 N 个名称，并用断言验证稳定性与混合类型两种情况。",
+          "scaffold": "def sort_records(records, descending_priority=True):\n    pass\n\n\ndef top_names(records, limit):\n    pass\n\n\nif __name__ == \"__main__\":\n    data = [\n        {\"priority\": 2, \"name\": \"beta\"},\n        {\"priority\": 3, \"name\": None},\n        {\"priority\": 2, \"name\": \"alpha\"},\n    ]\n    print(sort_records(data))",
+          "solution": "def sort_records(records: list[dict], descending_priority: bool = True) -> list[dict]:\n    \"\"\"优先级降序、同级按名称升序，名称为 None 的排到有名称者之后。\"\"\"\n\n    def key(record: dict) -> tuple:\n        name = record.get(\"name\")\n        name_part = (1, \"\") if name is None else (0, name)\n        priority = record[\"priority\"]\n        return (-priority if descending_priority else priority, name_part)\n\n    return sorted(records, key=key)\n\n\ndef top_names(records: list[dict], limit: int) -> list[str]:\n    \"\"\"按排定次序取前 limit 个非空名称。\"\"\"\n    names = [record[\"name\"] for record in sort_records(records) if record.get(\"name\")]\n    return names[:limit]\n\n\ndef main() -> None:\n    data = [\n        {\"priority\": 2, \"name\": \"beta\"},\n        {\"priority\": 3, \"name\": None},\n        {\"priority\": 2, \"name\": \"alpha\"},\n        {\"priority\": 1, \"name\": \"gamma\"},\n    ]\n    ordered = sort_records(data)\n    assert [r[\"priority\"] for r in ordered] == [3, 2, 2, 1]\n    assert [r[\"name\"] for r in ordered[1:3]] == [\"alpha\", \"beta\"]\n    assert ordered[0][\"name\"] is None\n\n    assert top_names(data, 2) == [\"alpha\", \"beta\"]\n\n    tied = [{\"priority\": 1, \"name\": \"x\"}, {\"priority\": 1, \"name\": \"x\"}, {\"priority\": 1, \"name\": \"a\"}]\n    assert [r[\"name\"] for r in sort_records(tied)] == [\"a\", \"x\", \"x\"]\n\n    assert sort_records(data, descending_priority=False)[-1][\"priority\"] == 1\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否解释为什么 sorted 返回新列表而 list.sort 返回 None",
+            "混合 None 与字符串时是否不再抛 TypeError 且缺失值排到末尾",
+            "同名同优先级的两条记录是否保持输入中的相对次序",
+            "是否用元组 key 一次完成两级比较，而不是排序两遍"
+          ],
+          "hints": [
+            "把「缺失」编码成元组的第一个分量，让它天然排在有值者之后，而不是在排序后手工搬移",
+            "想清楚降序怎么实现：取负只适用于数值，非数值字段要先转成可比较的替代值"
+          ]
+        }
+      ]
+    },
+    "02-03-05": {
+      "concept": {
+        "oneLine": "能反复交出遍历器的叫可迭代对象，自己记着走到哪儿的才叫迭代器",
+        "points": [
+          "可迭代对象只承诺 iter() 能返回迭代器；迭代器还承诺自己有 __next__ 且 iter() 返回自身",
+          "list 每次 iter() 都造一个新迭代器，所以能反复遍历；生成器返回 self，只能走一次",
+          "迭代器耗尽后不重置，继续 next() 一直抛 StopIteration，遍历第二次得到空而非报错",
+          "判断标准是一行代码：iter(obj) is obj，为真说明位置状态存在对象自己身上"
+        ],
+        "terms": [
+          { "name": "可迭代对象", "def": "实现 __iter__ 的对象，只负责生产迭代器，本身不必记录遍历位置" },
+          { "name": "迭代器", "def": "实现 __next__ 且 __iter__ 返回自身的对象，持有唯一一份游标" },
+          { "name": "一次性消费", "def": "数据在第一次遍历时被抽干，后续遍历只能拿到空结果" },
+          { "name": "物化", "def": "把惰性序列整体取进列表，用内存换取可重复遍历能力" }
+        ]
+      },
+      "principle": {
+        "body": "这两个概念的区别不在名字，而在「谁持有遍历位置」。可迭代对象只承诺调用 iter() 能得到迭代器；迭代器承诺两件事：自己有 __next__，且 iter() 返回自身。for 只依赖前者，因此任何可迭代对象都能进 for；迭代器额外把「走到哪了」这个可变状态放在自己身上，这份状态只有一份，所以只能被消费一次。\n\nlist 的 __iter__ 每次调用都新建 list_iterator，把列表引用与初始下标装进去。三个 for 同时遍历同一个 list，是三个互不相干的迭代器各自记位置。生成器函数返回的对象本身就是迭代器，__iter__ 返回 self，游标存在帧对象里；第二次 for 时游标已在末尾，第一次 next() 立刻抛 StopIteration，for 当作正常结束，循环体一次都不执行。危险在于「空结果」不报错——下游算出 0，错误被推到很远的地方才暴露。\n\n这种分层是刻意的。若让容器自己持游标，嵌套遍历同一容器会互相踩：内层结束会把外层位置也推到末尾。把位置抽到独立迭代器后，同一份数据支持任意多个并发遍历，容器只需保证 iter() 能造出新游标。代价是出现两种对象，且对生成器这类双角色对象，使用者必须记得它只有一份状态。语言不提供统一重置接口：对无限流，重置本身无法实现。\n\n可验证判断：iter(lst) is lst 为 False，iter(gen) is gen 为 True；把同一个 gen 传给两个函数各遍历一次，第二次拿到空；有 len() 不代表可重复遍历。工程上只有一个方向：在函数边界约定入参能否重复消费，需要两遍就显式物化并写明代价。",
+        "source": null,
+        "pitfalls": [
+          "把生成器存进属性或全局变量当缓存，第二次读取拿到空，业务静默返回零值",
+          "函数入参可能是列表也可能是生成器，按容器写法遍历两遍，只有列表那条路径正确",
+          "用 list(it) 判断迭代器是否为空，这一取就把数据抽干，后续逻辑全部落空",
+          "以为迭代器耗尽后再 next() 会返回 None，实际一直抛 StopIteration，循环外的调用直接中断"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-03-05-o1",
+          "q": "区分「可迭代对象」与「迭代器」的判据，下列哪一项是对的？",
+          "options": [
+            "有 __iter__ 的是迭代器，有 __next__ 的是可迭代对象",
+            "可迭代对象只要求 iter() 能取到迭代器，迭代器还要求自己有 __next__ 且 iter() 返回自身",
+            "能放进 for 的就是迭代器，其余是可迭代对象",
+            "两者是同义词，只是不同版本文档的叫法不同"
+          ],
+          "answer": 1,
+          "explain": "A 把两个协议的名字对调了；C 用「能不能进 for」作判据，而 for 只要求可迭代，几乎所有容器都满足，无法区分两者；D 抹掉了「位置状态归谁持有」这个关键差别。B 才是准确定义。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-03-05-o2",
+          "q": "为什么同一个 list 能被反复遍历，而生成器不行？",
+          "options": [
+            "因为 list 自己实现了 __next__ 而生成器没有",
+            "因为 list 每次把元素复制进新迭代器，生成器只存引用",
+            "因为 list 的 __iter__ 每次返回新的独立迭代器，而生成器的 __iter__ 返回 self，只有一份位置状态",
+            "因为生成器只能用于一次推导式，之后会被立即回收"
+          ],
+          "answer": 2,
+          "explain": "A 说反了，list 本身没有 __next__，它只提供 __iter__；B 用复制解释重复遍历，真正原因是位置状态是否独立；D 编了个不存在的回收机制。C 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-03-05-o3",
+          "q": "写 it = iter(data) 后把 it 分别传给两个都要完整遍历的函数，通常会发生什么？",
+          "options": [
+            "两次都能拿到全部元素，因为 iter() 会重置位置",
+            "第二次抛 StopIteration，程序在循环外中断",
+            "第二次只拿到剩余元素，两份结果拼起来正好不重不漏",
+            "第二次拿到空序列，函数通常静默返回空结果而不是报错"
+          ],
+          "answer": 3,
+          "explain": "A 误以为 iter() 会重置，实际对迭代器返回的是它自身；B 空迭代在 for 里不会抛异常，StopIteration 被 for 吞掉；C 只有在第一次没走完时才成立，而两侧都做了完整遍历。D 才对。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-03-05-o4",
+          "q": "下面代码四次打印分别是什么？\ndata = [10, 20, 30]\nit = iter(data)\nprint(next(it))\nprint(sum(it))\nprint(sum(it))\nprint(next(it, 'done'))",
+          "options": [
+            "10 / 50 / 0 / done",
+            "10 / 60 / 60 / 30",
+            "10 / 50 / 0 / 抛 StopIteration",
+            "10 / 50 / 50 / done"
+          ],
+          "answer": 0,
+          "explain": "B 把已经取走的 10 又算了一次，还忽略了默认值语义；C 忘记 next 的第二个参数正是耗尽时的默认返回；D 以为迭代器耗尽后能重放。A 是逐行执行的真实结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-03-05-o5",
+          "q": "某个函数要读同一份数据两遍（第一遍统计、第二遍输出），入参既可能是列表也可能是生成器，最合适的写法是？",
+          "options": [
+            "直接把入参当容器，用两个 for 各遍历一次",
+            "在函数入口用一次 list() 物化，并在文档里写明内存代价",
+            "先调用 iter() 保存返回值，两次都用它遍历",
+            "用 tee 分流成两个迭代器，两遍都比较省内存"
+          ],
+          "answer": 1,
+          "explain": "A 对列表成立、对生成器第二遍就空，行为取决于入参类型；C 只是拿到同一个迭代器，第二遍照样为空；D 的 tee 在两条分支进度差很大时要缓存差值，两次完整遍历结束时缓存等价于全量物化，收益消失且更难推理。B 对。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-03-05-s1",
+          "task": "实现 reiterable 函数：接收任意可迭代对象，若入参是自身迭代器（只能消费一次）则物化成列表并返回，否则原样返回；再用断言验证生成器与列表两条路径在两次遍历下都能拿到完整结果。",
+          "scaffold": "def reiterable(data, verbose=False):\n    # 判断入参是否可重复遍历\n    pass\n\n\ndef total(values):\n    return sum(values)\n\n\ndef dump(values):\n    return list(values)\n\n\nif __name__ == \"__main__\":\n    gen = (x * x for x in range(4))\n    print(total(reiterable(gen)))",
+          "solution": "def reiterable(data, verbose: bool = False):\n    \"\"\"保证返回值可被重复遍历；对一次性迭代器显式物化并说明代价。\"\"\"\n    try:\n        iterator = iter(data)\n    except TypeError as exc:\n        raise TypeError(\"入参必须可迭代\") from exc\n\n    if iterator is not data:\n        return data\n\n    materialized = list(data)\n    if verbose:\n        print(f\"入参是一次性迭代器，已物化 {len(materialized)} 个元素\")\n    return materialized\n\n\ndef total(values) -> int:\n    return sum(values)\n\n\ndef dump(values) -> list:\n    return list(values)\n\n\ndef main() -> None:\n    data = [1, 2, 3]\n    assert reiterable(data) is data\n    assert total(reiterable(data)) == total(dump(reiterable(data)))\n\n    gen = (value * value for value in range(4))\n    safe = reiterable(gen, verbose=True)\n    assert total(safe) == 14\n    assert dump(safe) == [0, 1, 4, 9]\n    assert dump(safe) == [0, 1, 4, 9], \"物化之后必须能重复遍历\"\n\n    iterator_only = iter([5, 6])\n    assert reiterable(iterator_only) == [5, 6]\n\n    try:\n        reiterable(42)\n    except TypeError:\n        pass\n    else:\n        raise AssertionError(\"不可迭代对象必须报 TypeError\")\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否用 iter(obj) is obj 一行说清判据，而不是靠类型名判断",
+            "列表路径是否原样返回、没有多余复制",
+            "生成器路径在两次 sum 或 list 之后结果是否一致",
+            "不可迭代入参是否抛出明确的 TypeError 而不是让 iter 的原始报错穿透"
+          ],
+          "hints": [
+            "先想：谁持有游标？持有游标的那个对象被遍历一次之后就废了",
+            "把判断写成 iter(x) is x，这比检查任何类型名都可靠"
+          ]
+        }
+      ]
+    },
+    "02-03-06": {
+      "concept": {
+        "oneLine": "读出子序列时得到新对象，写回子序列时改的却是原容器本身",
+        "points": [
+          "切片读取按索引规则复制出被选中的元素，原容器一字不改，元素仍是同一批引用",
+          "切片赋值把右侧物化成列表后替换被切出的区间，步长为 1 时可增可删，长度不必相等",
+          "带步长的扩展切片赋值要求右侧长度与切出长度严格相等，否则抛 ValueError",
+          "越界切片被截断成空或短片段而不报错，越界单索引则抛 IndexError"
+        ],
+        "terms": [
+          { "name": "浅拷贝", "def": "只复制容器这一层，元素仍是原对象，改动内层可变对象会互相可见" },
+          { "name": "扩展切片", "def": "带步长的切片形式，赋值时不允许改变被切区间的长度" },
+          { "name": "切片赋值", "def": "用右侧可迭代对象替换指定区间的写操作，可改变容器长度" },
+          { "name": "memoryview", "def": "对缓冲区做零拷贝视图的包装对象，切片产生视图而非副本" }
+        ]
+      },
+      "principle": {
+        "body": "同一个方括号语法在读和写两个位置走的是不同方法。读 lst[i:j:k] 时调用 __getitem__ 并传入切片对象，内置列表用切片自己的归一化规则换算起止与步长：步长为 0 抛 ValueError；步长为负时默认起止点整体翻转；越界下标被夹到合法边界，所以 lst[6:100] 得到空列表。换算完成后按步长复制引用到新列表，切片一定是新对象，里面的元素还是原来那些对象。\n\n写的时候调用 __setitem__，语义完全不同：先把右侧整体取成列表，再用它替换被切出的那一段。步长为 1 时允许改变长度——右侧更长就是插入，右侧为空就是删除，等价于 del 那段区间；带步长时不允许改变长度，右侧个数必须与被切出的位置数严格相等，否则抛 ValueError。原因是步长不为 1 时选中位置不连续，无法用连续内存替换，长度一变还得挪动。\n\n设计动因是让「取子序列」和「改子序列」共享一套索引语法，并把改变长度的能力收敛到显式赋值。代价是同一语法两侧含义相反：读是复制，写是变异；lst[:] = other 会原地替换掉调用方持有的列表内容，所有别名都会看到变化——这与 lst = other 只是把名字重新绑定到另一个对象，完全不同。\n\n边界：lst[:] 只复制一层，内层列表仍共享；字符串与元组切片返回同类型新对象；memoryview 是反例，它的切片是视图，改视图等于改原始缓冲区。可验证判断：a = b[:] 之后 a is b 为 False 但 a[0] is b[0] 为 True；lst 有 6 个元素时 lst[::2] = [1] 抛 ValueError。",
+        "source": null,
+        "pitfalls": [
+          "把 lst[:] 当成深拷贝，改内层列表后发现原数据也被改了",
+          "对带步长的切片做不等长赋值，抛 ValueError 才发现规则与普通切片赋值不同",
+          "用 lst[:] = new 替换内容，以为只影响局部，实际所有别名都变了",
+          "对大 bytes 反复切片处理，每一刀都复制一份，内存峰值成倍上涨"
+        ]
+      },
+      "objective": [
+        {
+          "id": "02-03-06-o1",
+          "q": "切片读取与切片赋值在语义上的根本区别是什么？",
+          "options": [
+            "两者都会修改原列表，只是返回值不同",
+            "切片赋值只允许等长替换，切片读取允许任意长度",
+            "读取生成新对象且不动原容器，赋值原地替换被切区间并可改变长度",
+            "切片是原容器的视图，赋值改的是视图背后的缓冲区"
+          ],
+          "answer": 2,
+          "explain": "A 误以为读取也会改原容器；B 说反了，正是切片赋值在步长为 1 时允许改变长度；D 把列表切片当成视图，实际它是新建的列表。C 才是两者的正确分工。",
+          "tag": "concept"
+        },
+        {
+          "id": "02-03-06-o2",
+          "q": "为什么 lst[100] 抛 IndexError，而 lst[6:100] 在只有三个元素时却不报错？",
+          "options": [
+            "单索引越界算错误，切片边界会被截断到合法范围而不报错",
+            "切片会先检查长度，超界时返回 None",
+            "切片走的是另一套对象类型，根本不做边界检查",
+            "只有步长为负数时切片才做边界处理"
+          ],
+          "answer": 0,
+          "explain": "B 返回的是空列表或截断结果，绝不是 None；C 切片确实处理边界，只是策略选成截断；D 步长不决定是否截断，lst[6:100:-1] 同样得到空列表。A 才对。",
+          "tag": "principle"
+        },
+        {
+          "id": "02-03-06-o3",
+          "q": "lst 有 6 个元素时执行 lst[::2] = [1, 2, 3]，会发生什么？",
+          "options": [
+            "把前三个位置分别替换成 1、2、3，其余保留",
+            "抛 ValueError，扩展切片赋值的右侧长度必须与切出长度相同",
+            "正常执行，多余元素被追加到列表末尾",
+            "抛 TypeError，因为带步长的切片不允许赋值"
+          ],
+          "answer": 1,
+          "explain": "A 把步长为 1 的规则套到了扩展切片上；C 赋值不会追加元素到末尾；D 语法上合法，lst[::2] = [...] 是允许的写法。真正原因是长度不匹配，报的是 ValueError，B 对。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "02-03-06-o4",
+          "q": "下面代码两次打印分别是什么？\na = [1, 2, 3]\nb = a[:]\nc = a\nb[0] = 99\nprint(a, b)\nc[1] = 88\nprint(a, b, c)",
+          "options": [
+            "两次都是 [1, 2, 3] 与 [99, 2, 3]，最后 c 仍是 [1, 2, 3]",
+            "第一次 [99, 2, 3] 两次相同，三行打印完全一致",
+            "第二次打印 [1, 2, 3] [99, 2, 3] [1, 2, 3]",
+            "第一次 [1, 2, 3] [99, 2, 3]，第二次 [1, 88, 3] [99, 2, 3] [1, 88, 3]"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都以为 c 是副本，实际 c 只是贴在同一个列表上的另一个名字；B 把 b 的修改算回到 a 上，而 a[:] 建的是新容器。D 才符合浅拷贝与别名的区别。",
+          "tag": "practice"
+        },
+        {
+          "id": "02-03-06-o5",
+          "q": "函数收到一个很大的 bytes，需要按每 100 字节切块交给下游逐块处理，最合适的是？",
+          "options": [
+            "用 memoryview 包一层后切片，得到零拷贝视图再按偏移处理",
+            "直接用 buf[i:j] 逐块切片，代码最短",
+            "先 buf = buf[::1] 复制一份再切，避免改到原数据",
+            "用 list(buf) 摊成整数列表再逐块拼回 bytes"
+          ],
+          "answer": 0,
+          "explain": "B 每切一次复制一份，累计等于把整个缓冲区又搬了一遍；C 的 [::1] 本身只是复制，对「避免修改」没有帮助；D 把字节摊成上百万个整数对象，内存放大数十倍。A 是唯一不复制正文的做法。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "02-03-06-s1",
+          "task": "实现 chunked_view 用 memoryview 对大 bytes 做零拷贝分块并在每块上读首字节，再实现 shallow_trap 演示 lst[:] 只复制一层导致的联动修改，最后用断言验证视图不复制数据、浅拷贝会互相影响。",
+          "scaffold": "def chunked_view(buf, size):\n    pass\n\n\ndef shallow_trap():\n    pass\n\n\nif __name__ == \"__main__\":\n    data = bytes(range(250))\n    print([len(chunk) for chunk in chunked_view(data, 100)])",
+          "solution": "def chunked_view(buf: bytes, size: int) -> list:\n    \"\"\"用 memoryview 分块，块是视图不是副本，不复制正文。\"\"\"\n    if size <= 0:\n        raise ValueError(\"size 必须为正整数\")\n    view = memoryview(buf)\n    return [view[offset:offset + size] for offset in range(0, len(view), size)]\n\n\ndef shallow_trap() -> tuple[list, list]:\n    \"\"\"演示 lst[:] 只复制一层：内层列表仍被两个容器共享。\"\"\"\n    inner = [1, 2]\n    original = [inner, inner]\n    copied = original[:]\n    copied[0].append(99)\n    return original, copied\n\n\ndef main() -> None:\n    data = bytes(range(250))\n    chunks = chunked_view(data, 100)\n    assert [len(chunk) for chunk in chunks] == [100, 100, 50]\n    assert bytes(chunks[0]) == data[:100]\n    assert chunks[0].obj is data, \"视图必须指回原缓冲区，说明没有复制\"\n    assert chunks[1][0] == 100\n\n    try:\n        chunked_view(data, 0)\n    except ValueError:\n        pass\n    else:\n        raise AssertionError(\"size 为 0 必须报错\")\n\n    original, copied = shallow_trap()\n    assert original[0] is copied[0], \"内层仍是同一个列表\"\n    assert original[0] == [1, 2, 99]\n    assert len(original) == 2 and len(copied) == 2\n\n    plain = [1, 2, 3]\n    clone = plain[:]\n    clone[0] = 0\n    assert plain == [1, 2, 3] and clone == [0, 2, 3]\n\n    slots = [0, 1, 2, 3, 4, 5]\n    try:\n        slots[::2] = [9, 9, 9]\n    except ValueError:\n        pass\n    else:\n        raise AssertionError(\"扩展切片赋值长度不等必须报错\")\n    print(\"ok\")\n\n\nif __name__ == \"__main__\":\n    main()",
+          "checks": [
+            "能否说清为什么 memoryview 切片不复制而 bytes 切片复制",
+            "分块结果的长度序列是否为 100、100、50，末块不丢",
+            "shallow_trap 是否证明内层列表被两个容器共享",
+            "扩展切片赋值长度不等时是否确实抛 ValueError"
+          ],
+          "hints": [
+            "把「读切片」和「写切片」当成两个不同的方法去看，别用一个直觉覆盖两种语义",
+            "验证零拷贝不要数内存，直接看视图的 obj 属性是不是原始缓冲区"
+          ]
+        }
+      ]
+    }
+  }
+}

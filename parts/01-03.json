@@ -1,0 +1,683 @@
+{
+  "topicId": "01-03",
+  "leaves": {
+    "01-03-01": {
+      "concept": {
+        "oneLine": "整数按需扩容所以不溢出，浮点用 53 位二进制有效数近似十进制小数",
+        "points": [
+          "int 的长度只受内存限制，2**1000 也能精确算出全部数位，不存在定长整数那种静默回绕。",
+          "float 是 64 位 IEEE 754 双精度：1 位符号、11 位指数、52 位尾数，隐含前导 1 后有效位为 53 位。",
+          "0.1、0.2、0.3 这类十进制小数在二进制里是无限循环，写进 float 的那一刻就已经被舍入。",
+          "int 与 float 混合运算先把 int 转成 float，超过 2**53 的整数会丢掉低位，但 int 与 float 的比较本身是精确的。",
+          "金额、累计求和、精确相等判断这三类场景不要用 float，改用整数分、Decimal 或 Fraction。"
+        ],
+        "terms": [
+          { "name": "任意精度整数", "def": "按需扩展数位数组的整数表示，位数只受可用内存限制。" },
+          { "name": "尾数", "def": "浮点数中承载有效数字的位段，双精度固定 53 个二进制位。" },
+          { "name": "ulp", "def": "相邻两个可表示浮点数之间的间距，数值量级越大间距越宽。" },
+          { "name": "最短往返表示", "def": "repr 打印的十进制串能唯一还原原浮点值，是 3.1 起的默认行为。" }
+        ]
+      },
+      "principle": {
+        "body": "CPython 的 int 是变长对象：符号单独存，绝对值拆成若干个 30 位的 digit 组成数组，数组按需扩容。加法从低位 digit 开始逐段相加并向下一段传进位；乘法按 digit 分段乘再累加，段数超过阈值后换成 Karatsuba 分治减少乘法次数。所以 2**1000 能算出完整结果，代价是每次运算都要在数组上循环，比单条指令完成的硬件整数慢得多。\n\nfloat 走硬件路径，对应 IEEE 754 双精度：1 位符号、11 位指数、52 位尾数，规格化数隐含前导 1，有效二进制位是 53 位。任何十进制数进入 float 前都要舍入到最近的二进制分数，默认就近取偶。0.1 的二进制展开是 0.0001100110011… 的循环小数，只能截断保存。于是 0.1 + 0.2 得到 0.30000000000000004：两个操作数一开始就不是精确的 0.1 与 0.2，误差在相加后落到第 17 位有效数字上。\n\n让 int 不溢出，是拿运算速度换正确性：在语言层面消除回绕这类静默错误，代价是数组循环与内存占用。让 float 直接映射硬件格式，是拿十进制精确性换吞吐：FPU 一条指令就能完成一次双精度加法。两种表示并存，等于把精度需求交回给调用方判断。\n\n边界可以实测：float(2**53 + 1) == 2.0**53 为 True，低位被舍掉；而 2**53 + 1 == 2.0**53 为 False，因为 CPython 比较 int 与 float 时做精确比较，不是先转 float。循环把 0.1 累加十次得 0.9999999999999999；但从 3.12 起内置 sum 对浮点改用补偿求和，sum([0.1] * 10) 反而等于 1.0，同一组数换个写法换结果，说明误差取决于运算顺序。浮点加法还不满足结合律，(0.1 + 0.2) + 0.3 与 0.1 + (0.2 + 0.3) 的位模式不同。结论是可验证的：判等用 math.isclose，精确有理数用 Fraction，金额用整数分或 Decimal。",
+        "source": null,
+        "pitfalls": [
+          "用 float 存金额并按分累加，一万笔之后总额变成 100.00000000001425 这类带尾巴的数，对账时两个系统怎么都对不上。",
+          "把 x == 0.3 当作判等条件，0.1 + 0.2 得到的 0.30000000000000004 永远匹配不上，分支会静默走错一边。",
+          "以为 int 与 float 比较会先转 float，于是用 2**53 + 1 == 2.0**53 去证明精度丢失，结论正好反了。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-03-01-o1",
+          "q": "关于 Python 3 的 int 与 float，下面哪一项描述是准确的？",
+          "options": [
+            "int 是 64 位有符号整数，超出范围后会静默回绕成负数",
+            "int 是变长表示、位数只受内存限制；float 是 64 位 IEEE 754 双精度",
+            "两者都用硬件定长寄存器存储，区别只是有效位数不同",
+            "float 能精确表示任意十进制小数，只要有效数字不超过 15 位"
+          ],
+          "answer": 1,
+          "explain": "A 把 Python 的 int 当成 C 的定长整数，回绕只发生在定宽类型上；C 说两者都走定长寄存器，实际 int 是变长数组；D 混淆了「15 位十进制可往返」与「可精确表示」，0.1 本身就不精确。B 才对：int 变长，float 是 53 位有效位的双精度。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-03-01-o2",
+          "q": "0.1 + 0.2 在 Python 里得到 0.30000000000000004，最根本的原因是什么？",
+          "options": [
+            "因为加号对 float 会先 round 到 15 位有效数字再相加",
+            "因为 == 比较两个 float 时启用了容差，打印出来的值才是假象",
+            "因为 0.1 与 0.2 的二进制展开是无限循环，入存时已被舍入，两段误差相加后落在末位",
+            "因为 float 只有 32 位尾数，装不下 0.1 的完整小数"
+          ],
+          "answer": 2,
+          "explain": "A 把舍入说成加法的内建步骤，加号不做任何 round；B 说 == 有容差，实际 == 是精确位比较，容差只在 math.isclose 里；D 把双精度说成 32 位，双精度尾数共 52 位加隐含位。C 对：两个操作数入存即被舍入，误差相加后落到末位。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-03-01-o3",
+          "q": "有人写 total = 0.0，循环 10000 次执行 total += 0.01，最后判断 total == 100.0。这段代码的问题是什么？",
+          "options": [
+            "误差逐次累积，total 实际是 100.00000000001425，相等判断会失败",
+            "循环 10000 次会触发整数溢出，Python 抛出 OverflowError",
+            "float 加法满足结合律，问题只是 += 被误写成了 = +",
+            "total 会被自动提升为 Decimal，与 float 比较时抛 TypeError"
+          ],
+          "answer": 0,
+          "explain": "B 把定宽整数的溢出搬到 Python，任意精度 int 不会溢出；C 说 float 加法满足结合律，恰好相反，浮点加法不满足结合律；D 说会自动提升为 Decimal，Python 从不做这种隐式提升。A 对：误差逐次累积，结果带尾数偏差，== 精确比较必然失败。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-03-01-o4",
+          "q": "下面代码输出什么？\n\nx = 2 ** 53\nprint(x == float(x), float(x + 1) == float(x))",
+          "options": [
+            "False False",
+            "True False",
+            "False True",
+            "True True"
+          ],
+          "answer": 3,
+          "explain": "A 与 C 都认为 x == float(x) 为假，但 2**53 恰好能被双精度精确表示，该式为 True；B 认为 float(2**53 + 1) 能与 float(2**53) 区分开，实际低位被舍入掉，两者相等。D 对：比较 int 与 float 时做的是精确比较，两个 print 都是 True。",
+          "tag": "boundary"
+        },
+        {
+          "id": "01-03-01-o5",
+          "q": "要做一个小型记账功能，累加大量两位小数金额并要求总额精确到分，最合适的方案是？",
+          "options": [
+            "全程用 float 累加，最后对总额调用 round(total, 2)",
+            "用 int 以「分」为单位存储与累加，输出时再格式化成元",
+            "用 float 累加，比较时用 math.isclose 把容差放宽到 0.01",
+            "用字符串拼接金额，靠补齐位数做进位"
+          ],
+          "answer": 1,
+          "explain": "A 的误差在累加阶段已经产生，最后 round 只是盖住误差而非消掉误差；C 放宽容差会让「差一分」也判成相等，账目失去意义；D 用字符串做算术，进位要自己实现且极易错位。B 对：整数域内没有舍入，结果精确且可复现。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-03-01-s1",
+          "task": "写 sum_demo.py：用循环把 0.1 累加十次、用 math.fsum 再算一次、用 Fraction 精确算一次，打印三者的 repr 并断言只有后两者等于 1.0；再用整数分累加 10000 笔 0.01 元，验证总额精确到分。",
+          "scaffold": "import math\nfrom fractions import Fraction\n\n\ndef accumulate(step: float, times: int) -> float:\n    total = 0.0\n    # 在这里补全循环累加\n    return total\n\n\ndef main() -> None:\n    # 在这里比较三种算法并写断言\n    pass\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import math\nfrom fractions import Fraction\n\n\ndef accumulate(step: float, times: int) -> float:\n    total = 0.0\n    for _ in range(times):\n        total += step\n    return total\n\n\ndef main() -> None:\n    naive = accumulate(0.1, 10)\n    fused = math.fsum([0.1] * 10)\n    exact = sum(Fraction(1, 10) for _ in range(10))\n\n    print('逐次累加:', repr(naive))\n    print('fsum    :', repr(fused))\n    print('Fraction:', exact, '->', float(exact))\n\n    assert naive != 1.0\n    assert fused == 1.0\n    assert exact == Fraction(1, 1)\n\n    cents = sum([1] * 10000)\n    assert cents == 10000\n    print('整数分:', cents, '->', f'{cents / 100:.2f} 元')\n    print('float 累加 0.01 一万次:', repr(accumulate(0.01, 10000)))\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 repr 而不是 print 直接观察，看到 0.9999999999999999 的完整位数",
+            "能否说清 naive 与 fsum 结果不同源于求和方式，而 Fraction 是精确推理",
+            "能否解释整数分累加为什么不会出现浮点尾巴",
+            "能否把断言写成 naive != 1.0，而不是靠打印后肉眼比对"
+          ],
+          "hints": [
+            "先把每次累加的中间值打印出来，观察误差从第几步开始出现",
+            "math.fsum 接收一个可迭代对象，先把 0.1 复制成列表再传进去",
+            "Fraction(1, 10) 是精确表示，不要写成 Fraction(0.1)，那会把 float 误差带进来"
+          ]
+        }
+      ]
+    },
+    "01-03-02": {
+      "concept": {
+        "oneLine": "按十进制语义存值与运算，精度和舍入方式由上下文显式控制",
+        "points": [
+          "构造方式决定精度：Decimal('0.1') 是精确的十进制 0.1，Decimal(0.1) 会把 float 的二进制误差整段继承下来。",
+          "每次运算结果都按上下文 prec（默认 28 位有效数字）与 rounding 规则舍入，除法几乎总是要舍入。",
+          "Decimal 与 float 不能混合运算，Decimal('1') + 0.1 直接抛 TypeError，这是刻意的隔离设计。",
+          "== 比较的是数值，Decimal('1.20') 与 Decimal('1.2') 相等；要区分尾随零得用 compare_total 或 as_tuple。",
+          "金额落地用 quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) 明确到分，别依赖上下文默认的 ROUND_HALF_EVEN。"
+        ],
+        "terms": [
+          { "name": "上下文 precision", "def": "有效数字位数上限，默认 28，超出部分按当前 rounding 规则舍入。" },
+          { "name": "quantize", "def": "把 Decimal 舍入到指定指数，例如 Decimal('0.01')，可同时指定舍入方式。" },
+          { "name": "ROUND_HALF_EVEN", "def": "就近取偶的舍入规则，也是 Decimal 上下文的默认值。" },
+          { "name": "trap", "def": "上下文中控制某类异常是否抛出的开关，例如除零与非法运算。" }
+        ]
+      },
+      "principle": {
+        "body": "Decimal 的值由三部分组成：符号、十进制系数、指数，数值等于系数乘以 10 的指数次幂。加减乘都在十进制数字上做软件运算，结果按当前 context 的 prec 舍入到指定位数，默认 prec=28、rounding=ROUND_HALF_EVEN。除法一定可能不精确，所以 Decimal(1) / Decimal(3) 得到 28 个 3，再乘 3 得 0.9999999999999999999999999999，而不是 1。\n\nfloat 转 Decimal 是精确转换，不是「看起来像」：Decimal(0.1) 会展开成 0.1000000000000000055511151231257827021181583404541015625，因为二进制近似值本身就等于这个十进制数。字符串构造只走十进制解析，Decimal('0.1') 就是 0.1。这条差异决定了 Decimal 的可靠性完全取决于入口，先转字符串再构造是最省事的纪律。\n\n浮点用二进制是硬件效率的选择，会计与计费要的是十进制语义：0.1 元就是 0.1。Fraction 能精确表示有理数，但分母会随运算膨胀，也不方便按两位小数舍入；Decimal 用十进制系数加指数，既能精确表示常见小数，又能逐步显式控制舍入，是折中方案。代价是纯软件运算比 float 慢，且每次运算都可能丢精度。\n\n约束有三条容易踩：prec 说的是有效数字而不是小数位，prec=28 时 Decimal('1e30') + Decimal('1') 里的 1 会被直接舍掉；Decimal 与 float 混合运算抛 TypeError，必须先显式转换；上下文是线程与协程局部的，多线程各自设 prec 会得到不同结果。可验证结论：Decimal('0.1') + Decimal('0.2') == Decimal('0.3') 为 True；Decimal('2.675').quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) 得 2.68，而 round(2.675, 2) 得 2.67；Decimal('1.20') == Decimal('1.2') 为 True，但两者 as_tuple() 的指数不同，compare_total 判为不相等。",
+        "source": null,
+        "pitfalls": [
+          "用 Decimal(19.99) 这种 float 字面量构造，二进制误差被完整带进来，后面再 quantize 也回不到干净的 19.99。",
+          "以为 prec 是小数位数，把 prec 设成 2 想保留两位小数，结果整数部分一长就被截断，正确做法是调用 quantize。",
+          "在函数里改 getcontext().prec 却不还原，同进程后续所有 Decimal 运算都跟着变，测试之间互相污染。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-03-02-o1",
+          "q": "Decimal 与 float 最本质的区别是什么？",
+          "options": [
+            "Decimal 是把 float 包了一层，只是打印时补齐小数位",
+            "Decimal 内部保存字符串，因此只能做加减法",
+            "Decimal 用十进制系数与指数存值、按上下文精度与舍入规则运算；float 用二进制分数并由硬件格式定精度",
+            "Decimal 的精度不受任何限制，运算结果永远精确"
+          ],
+          "answer": 2,
+          "explain": "A 把 Decimal 说成 float 的包装，实际它是独立的十进制实现；B 说内部存字符串，实际存的是整数系数与指数，乘除照样可用；D 说精度无上限，默认 prec 只有 28 位有效数字。C 对：十进制存值加显式上下文，才是它与二进制浮点的分界。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-03-02-o2",
+          "q": "Decimal(1) / Decimal(3) * 3 得到 0.9999999999999999999999999999，原因是什么？",
+          "options": [
+            "默认上下文 prec=28，1/3 先被舍入成 28 位有效数字，再乘 3 回不到 1",
+            "先除后乘的顺序被 Decimal 优化掉了，结果与运算顺序无关",
+            "因为 1/3 是无限小数，Decimal 会抛异常并返回上一次的缓存值",
+            "因为乘号会把 Decimal 隐式转成 float 再计算，误差来自二进制"
+          ],
+          "answer": 0,
+          "explain": "B 说运算顺序被优化，Decimal 不会做代数化简；C 说抛异常并返回缓存，除法只会按上下文舍入，不抛异常；D 说隐式转 float，Decimal 与 float 混算直接 TypeError。A 对：28 位有效数字的舍入在除法那一步就发生了。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-03-02-o3",
+          "q": "金额计算里写 price = Decimal(19.99) 为什么不可靠？",
+          "options": [
+            "Decimal 构造函数只接受字符串，传 float 会抛 TypeError",
+            "19.99 会先被转成字符串 '19.99'，末尾的 9 在解析时丢失",
+            "这样构造的 Decimal 精度被固定为两位小数，乘法后会溢出",
+            "float 字面量 19.99 本身已是二进制近似值，Decimal(float) 把这段误差完整继承下来"
+          ],
+          "answer": 3,
+          "explain": "A 说传 float 会抛 TypeError，构造可以接受 float，抛错的只是混合运算；B 说会经字符串解析，float 构造走的是精确转换而非十进制解析；C 说精度被固定成两位，Decimal 不按构造方式定精度。D 对：19.99 的 float 值已是近似值，继承下来就是 19.98999… 那一长串。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-03-02-o4",
+          "q": "下面代码输出什么？\n\nfrom decimal import Decimal, ROUND_HALF_UP\nprint(Decimal('2.675').quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))\nprint(round(2.675, 2))",
+          "options": [
+            "2.68 与 2.68",
+            "2.68 与 2.67",
+            "2.67 与 2.67",
+            "2.67 与 2.68"
+          ],
+          "answer": 1,
+          "explain": "A 认为两者一致，忽略了 float 那条路径先受二进制近似影响；C 把 Decimal 那条也算成 2.67，但十进制 2.675 的 half-up 就该进到 2.68；D 把两者位置对调了。B 对：quantize 在十进制上精确进位，round 看到的是略小于 2.675 的二进制值。",
+          "tag": "boundary"
+        },
+        {
+          "id": "01-03-02-o5",
+          "q": "需要按会计规则把每笔金额四舍五入到分并入库，最合适的做法是？",
+          "options": [
+            "直接 round(amount, 2)，默认行为已经够用",
+            "先转成 float 再 round，最后把结果转成字符串存库",
+            "用 Decimal 配合 quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)，以定点值存储",
+            "用 Fraction 保存金额，舍入时直接截断分子"
+          ],
+          "answer": 2,
+          "explain": "A 的 round 走就近取偶且受二进制近似影响，同一笔金额可能少一分；B 转 float 等于把误差再引进一次；D 截断分子得到的是向下取整，永远少收。C 对：定点指数加显式舍入规则，结果可复现也便于入库。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-03-02-s1",
+          "task": "写 split_bill.py：实现 split_amount(total, weights)，用 Decimal 把一笔金额按权重拆成若干份，每份精确到分且总和必须严格等于原金额，多出的分补给最后一份。至少用 100.00 分三份和 0.10 分三份两组数据验证。",
+          "scaffold": "from decimal import Decimal, ROUND_HALF_UP\n\nCENT = Decimal('0.01')\n\n\ndef split_amount(total: str, weights: list) -> list:\n    \"\"\"按权重拆分金额，返回精确到分的 Decimal 列表，总和等于 total。\"\"\"\n    # 在这里补全拆分逻辑\n    raise NotImplementedError\n\n\ndef main() -> None:\n    # 在这里调用并写断言\n    pass\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "from decimal import Decimal, ROUND_HALF_UP\n\nCENT = Decimal('0.01')\n\n\ndef split_amount(total: str, weights: list) -> list:\n    \"\"\"按权重拆分金额，返回精确到分的 Decimal 列表，总和等于 total。\"\"\"\n    total_d = Decimal(total).quantize(CENT, rounding=ROUND_HALF_UP)\n    weight_d = [Decimal(str(w)) for w in weights]\n    weight_sum = sum(weight_d)\n    if weight_sum <= 0:\n        raise ValueError('权重之和必须为正')\n    parts = []\n    allocated = Decimal('0.00')\n    for w in weight_d[:-1]:\n        share = (total_d * w / weight_sum).quantize(CENT, rounding=ROUND_HALF_UP)\n        parts.append(share)\n        allocated += share\n    parts.append((total_d - allocated).quantize(CENT))\n    return parts\n\n\ndef main() -> None:\n    for total, weights in (('100.00', [1, 1, 1]), ('0.10', [1, 1, 1]), ('99.99', [3, 5, 2])):\n        parts = split_amount(total, weights)\n        print(total, weights, '->', parts, '合计', sum(parts))\n        assert sum(parts) == Decimal(total).quantize(CENT)\n        assert all(p.as_tuple().exponent == -2 for p in parts)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否保证任意 total 与 weights 下，各部分之和严格等于原金额而不是差一分",
+            "能否让每份的指数都是 -2，用 as_tuple() 检查而不是只看打印结果",
+            "能否说出为什么最后一份要用总额减已分配额，而不是同样按权重算",
+            "能否用字符串构造 Decimal，避免 float 字面量把误差带进来"
+          ],
+          "hints": [
+            "先算前面 n-1 份并累加，最后一份用减法兜底，余数自然落到它身上",
+            "quantize 的第二个参数决定小数位，rounding 决定 .5 往哪边走",
+            "检查指数可以直接看 as_tuple().exponent，它为 -2 才说明确实是分"
+          ]
+        }
+      ]
+    },
+    "01-03-03": {
+      "concept": {
+        "oneLine": "str 存 Unicode 码点、bytes 存字节，两者只能在显式编码下互转",
+        "points": [
+          "长度语义不同：len('中文') 是 2 个码点，len('中文'.encode('utf-8')) 是 6 个字节。",
+          "encode 是 str 到 bytes，decode 是 bytes 到 str，方向写反会在运行时抛 AttributeError。",
+          "两侧失败模式不同：编码侧遇到孤立代理项抛 UnicodeEncodeError，解码侧遇到非法字节抛 UnicodeDecodeError。",
+          "open() 不写 encoding 就用平台默认值，中文 Windows 常是 cp936，Linux 常是 UTF-8，同一个文件跨平台读出不同文本。",
+          "bytes 是整数序列：b'abc'[0] 得到 97，只有切片 b'abc'[0:1] 才回到 bytes。"
+        ],
+        "terms": [
+          { "name": "码点", "def": "Unicode 为每个字符分配的整数编号，例如字母 A 是 U+0041。" },
+          { "name": "UTF-8", "def": "把码点编成 1 到 4 个字节的变长编码，ASCII 区间保持单字节。" },
+          { "name": "默认编码", "def": "open 未指定 encoding 时实际采用的编码，取自运行环境的 locale 设置。" },
+          { "name": "errors 策略", "def": "encode 与 decode 遇到非法数据时的处理方式，取值为 strict、ignore、replace 等。" }
+        ]
+      },
+      "principle": {
+        "body": "str 的语义单位是码点：'中' 是 U+4E2D 一个码点，索引、切片、len 全按码点计。bytes 的语义单位是字节，下标得到 0 到 255 的整数。encode 按指定编码把每个码点展开成字节序列，decode 反向把字节序列组装回码点。UTF-8 的展开规则由码点区间决定：U+0000 到 U+007F 占 1 字节，U+0080 到 U+07FF 占 2 字节，U+0800 到 U+FFFF 占 3 字节，更高码点占 4 字节。中文常用字落在三字节区，emoji 落在四字节区，所以同一个字符串按字符数和按字节数算出的长度可以差三倍。\n\n解码要逐段校验起始字节的高位前缀与后续字节的 10 开头格式，任何不合法就抛 UnicodeDecodeError；编码遇到 U+D800 到 U+DFFF 的代理项会抛 UnicodeEncodeError，因为 UTF-8 不允许单独编码代理。errors 参数把异常降级：replace 用 U+FFFD 顶替坏数据，ignore 直接丢弃，两者都会让原始信息不可逆地丢失。\n\nPython 2 的 str 实际是字节串，文本与二进制混在一起，任何隐式解码都在猜编码，中文环境最典型的结果就是乱码。Python 3 把两者拆开，强制每个转换点显式声明编码，代价是所有 I/O 都要写 encoding，换来的是「哪里需要解码」在代码里直接可见。\n\nopen() 的默认编码来自 locale 设置，中文 Windows 上是 cp936，Linux 上常是 UTF-8，同一份 UTF-8 文件在两处读出的文本不同。可验证结论：len('中文') 为 2 而 len('中文'.encode()) 为 6；b'\\xff\\xfe'.decode('utf-8') 抛 UnicodeDecodeError；带 BOM 的文件用 encoding='utf-8' 打开会在开头留一个 U+FEFF 字符，改用 utf-8-sig 才会剥掉；把多字节字符按字节截断后再用 errors='replace' 解码，会得到一个 U+FFFD。",
+        "source": null,
+        "pitfalls": [
+          "open(path) 不写 encoding，在 Windows 上按 cp936 写盘、在 Linux 上按 UTF-8 读，跨平台部署后全文乱码且不报错。",
+          "用 len(s) 当字节数去做长度校验或分页截断，遇到中文与 emoji 直接算错，还会把多字节序列切断。",
+          "用 errors='ignore' 掩盖解码错误，脏数据被静默丢掉，等统计结果对不上时已经无法定位源头。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-03-03-o1",
+          "q": "关于 Python 3 的 str 与 bytes，下面哪一项正确？",
+          "options": [
+            "str 是 UTF-8 字节序列，bytes 是 Latin-1 字节序列",
+            "str 是 Unicode 码点序列，bytes 是不可变的原始字节序列，两者互转必须显式指定编码",
+            "bytes 可以直接和 str 用加号拼接，Python 会按 UTF-8 自动解码",
+            "str 不可变而 bytes 可变，这是两者唯一的区别"
+          ],
+          "answer": 1,
+          "explain": "A 把 str 说成 UTF-8，str 在内存里与具体编码无关；C 说可以加号拼接，bytes 与 str 相加直接抛 TypeError；D 把可变性当成唯一区别，实际根本区别是码点与字节两种语义。B 对：转换必须显式指定编码，这条约束正是 Python 3 的设计核心。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-03-03-o2",
+          "q": "为什么 len('中') 是 1，而 len('中'.encode('utf-8')) 是 3？",
+          "options": [
+            "因为 UTF-8 给所有非 ASCII 字符统一补 3 个字节，与码点大小无关",
+            "因为 len 作用在 str 上统计的是显示宽度，全角字符按 1 计",
+            "因为 encode 会给每个字符附加 3 字节的编码头",
+            "因为 str 长度按码点计，而 UTF-8 把 U+4E2D 这类码点编成 3 个字节，bytes 长度按字节计"
+          ],
+          "answer": 3,
+          "explain": "A 说非 ASCII 一律 3 字节，实际两字节区与四字节区都存在；B 把 len 说成显示宽度统计，len 数的是码点；C 说会加编码头，UTF-8 没有逐字符头。D 对：三字节属于 U+0800 到 U+FFFF 区间，两个 len 量的根本不是同一种单位。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-03-03-o3",
+          "q": "执行 b'\\xff\\xfe'.decode('utf-8') 会发生什么？",
+          "options": [
+            "抛出 UnicodeDecodeError，因为 0xFF 不是 UTF-8 里合法的起始字节",
+            "返回由 U+00FF 与 U+00FE 两个码点组成的字符串，非法字节被原样保留",
+            "返回空字符串，非法字节被自动丢弃",
+            "抛出 AttributeError，因为 bytes 类型没有 decode 方法"
+          ],
+          "answer": 0,
+          "explain": "B 把拉丁字母的映射规则套到 UTF-8 上，UTF-8 不会把 0xFF 解释成字符；C 说自动丢弃，丢弃只在显式传 errors='ignore' 时发生；D 说 bytes 没有 decode，decode 正是 bytes 的方法之一。A 对：UTF-8 的默认策略是严格校验，非法字节直接报错。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-03-03-o4",
+          "q": "下面代码输出什么？\n\ns = 'a中'\nb = s.encode('utf-8')\nprint(len(s), len(b), b[:2].decode('utf-8', errors='replace') == 'a' + chr(0xFFFD))",
+          "options": [
+            "2 4 False，因为 b[:2] 恰好切开了一个完整字符",
+            "2 3 True，因为切片按字符而不是按字节进行",
+            "2 4 True，截断的半个序列被替换成一个替换字符",
+            "1 4 True，str 的长度按显示宽度算"
+          ],
+          "answer": 2,
+          "explain": "A 把切片说成按字符切，bytes 切片按字节切，所以第 2 个字节后剩下的半个序列会触发替换；B 把 bytes 切片当成字符切片，长度也不对，b 实际 4 字节；D 把 len 说成显示宽度。C 对：errors='replace' 把不完整序列换成一个 U+FFFD。",
+          "tag": "boundary"
+        },
+        {
+          "id": "01-03-03-o5",
+          "q": "要读用户上传的 UTF-8 CSV，并保证 Windows 与 Linux 上结果一致，最稳妥的做法是？",
+          "options": [
+            "依赖 open() 的默认编码，让运行时按平台决定",
+            "显式 open(path, encoding='utf-8', newline='')，遇到带 BOM 的文件改用 utf-8-sig",
+            "以二进制模式读入整块 bytes，然后直接对整块调用 str(blob)",
+            "用 latin-1 读入，再逐字符转成 UTF-8"
+          ],
+          "answer": 1,
+          "explain": "A 的平台默认编码不同，正是乱码的来源；C 的 str(blob) 得到的是 b 开头的字节表示，不是解码后的文本；D 用 latin-1 会把每个字节当独立字符，中文全变乱码且不可逆。B 对：显式指定编码与换行策略，BOM 交给 utf-8-sig 处理。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-03-03-s1",
+          "task": "写 safe_truncate.py：实现 safe_truncate(text, max_bytes)，在 UTF-8 编码后不超过 max_bytes 的前提下保留尽量多的完整字符，绝不返回半个字符；再对同一段中文分别用 0、3、9、26、100 五个上限测试并断言结果是原文前缀。",
+          "scaffold": "def safe_truncate(text: str, max_bytes: int) -> str:\n    \"\"\"按 UTF-8 字节数截断，保证不产生不完整的多字节字符。\"\"\"\n    # 在这里补全截断逻辑\n    raise NotImplementedError\n\n\ndef main() -> None:\n    text = '订单已提交，请稍候'\n    # 在这里遍历上限并写断言\n    pass\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "def safe_truncate(text: str, max_bytes: int) -> str:\n    \"\"\"按 UTF-8 字节数截断，保证不产生不完整的多字节字符。\"\"\"\n    if max_bytes < 0:\n        raise ValueError('max_bytes 不能为负')\n    data = text.encode('utf-8')\n    if len(data) <= max_bytes:\n        return text\n    cut = data[:max_bytes]\n    while cut:\n        try:\n            return cut.decode('utf-8')\n        except UnicodeDecodeError:\n            cut = cut[:-1]\n    return ''\n\n\ndef main() -> None:\n    text = '订单已提交，请稍候'\n    print(f'原文 {len(text)} 字符 / {len(text.encode(\"utf-8\"))} 字节')\n    for limit in (0, 3, 9, 26, 100):\n        out = safe_truncate(text, limit)\n        assert text.startswith(out)\n        assert len(out.encode('utf-8')) <= limit\n        print(f'limit={limit:>3} chars={len(out):>2} bytes={len(out.encode(\"utf-8\")):>2} -> {out!r}')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否保证返回值解码后不超过 max_bytes，且不出现替换字符",
+            "能否处理 max_bytes 为 0 与大于整体字节数这两种边界",
+            "能否说清为什么不能先按字符数算长度再截断",
+            "能否用 startswith 验证结果是原文前缀，而不是只看字节数"
+          ],
+          "hints": [
+            "先整体 encode，再在字节层面切，切完尝试 decode",
+            "捕获 UnicodeDecodeError 后每次少切一个字节，直到能解开",
+            "空字节串 decode 得到空字符串，可以直接作为兜底返回值"
+          ]
+        }
+      ]
+    },
+    "01-03-04": {
+      "concept": {
+        "oneLine": "在字符串字面量里直接写表达式，并用格式说明符控制宽度、精度与对齐",
+        "points": [
+          "f-string 在求值时就把表达式算完并生成新的 str，之后原变量再变也不影响已生成的字符串。",
+          "格式说明符从冒号开始，顺序是填充与对齐、符号、宽度、分组、精度、类型，写错顺序会抛 ValueError。",
+          "转换符 !r、!s、!a 先于格式说明符生效，先把值转成 repr、str 或 ascii 形式再套宽度与精度。",
+          "3.12 之前表达式里不能出现与外层相同的引号，也不能含反斜杠，嵌套字典取值最容易撞上这条限制。",
+          "说明符里还能再嵌一层花括号做动态宽度，f'{v:{w}.2f}' 比手工拼接更不容易漏空格。"
+        ],
+        "terms": [
+          { "name": "格式说明符", "def": "冒号后那段迷你语言，控制填充、对齐、宽度、精度与呈现类型。" },
+          { "name": "转换符", "def": "!r、!s、!a，在套用格式之前先把值转成 repr、str 或 ascii 形式。" },
+          { "name": "嵌套替换字段", "def": "说明符内部再出现的花括号，用来动态给出宽度或精度。" },
+          { "name": "调试等号", "def": "f'{x=}' 的写法，会连表达式源码一起输出，3.8 起可用。" }
+        ]
+      },
+      "principle": {
+        "body": "f-string 不是运行时模板引擎，而是语法结构：编译器把字面量切成固定文本段与替换字段，生成一串字节码，每个字段依次求值、按需调用转换函数，再调用 format(value, spec) 得到片段，最后拼成一个新字符串。说明符在编译期就被识别，运行时只需按迷你语言逐段解释填充、对齐、宽度、精度、类型。\n\n迷你语言的分段顺序是固定的：先看前两个字符里有没有对齐符号，有则第一个字符是填充；接着是正负号与 # 前缀；然后是补零标志与宽度；再是千分位分组；最后是精度与类型。顺序一旦写错，解析器会把多余部分当类型，于是抛 ValueError: Unknown format code。例如 format('x', '.2f') 报错，是因为字符串没有定点小数表示。\n\n相比百分号与 str.format，f-string 把表达式放在出现位置，参数不会错位，也不会出现漏写占位符导致的静默错误；相比用加号拼接，它避免了中间对象和漏空格。代价是引入新语法约束：表达式必须能在同一行字面量里写完，3.12 之前还受同种引号与反斜杠限制。\n\n立即求值是最容易被忽略的边界：写 logger.debug(f'x={x}') 时，即使日志级别屏蔽了这条记录，表达式已经算完，重计算与副作用都发生了。可验证结论：f'{3.14159:.2f}' 得 3.14；f'{42:05d}' 得 00042；f'{1234567:,}' 得 1,234,567；f'{0.5:.0%}' 得 50%；f'{7:>08.3f}' 得 0007.000，其中大于号是对齐符、0 是补零标志而不是填充字符；f'{3.14159:.3}' 不写类型时精度指有效数字，得到 3.14，写成 .3f 才是三位小数。",
+        "source": null,
+        "pitfalls": [
+          "用 f-string 拼日志消息，日志级别没开启时表达式照样执行，一次序列化或网络调用白跑。",
+          "在 3.11 及以前用同种引号嵌套字典键，直接 SyntaxError，只能外层单引号内层双引号，或先把值取到变量。",
+          "把精度当成小数位，f'{3.14159:.3}' 少写类型，得到的是 3 位有效数字，和 .3f 的结果不是一回事。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-03-04-o1",
+          "q": "关于 f-string 的行为，下面哪一项正确？",
+          "options": [
+            "f-string 在字符串创建时就完成求值与格式化，得到的是普通 str",
+            "f-string 是延迟求值的模板，每次取用变量时才重新计算",
+            "f-string 返回模板对象，必须再调用 str() 才能变成字符串",
+            "f-string 只能嵌入变量名，不能写函数调用或运算表达式"
+          ],
+          "answer": 0,
+          "explain": "B 把 f-string 当成延迟求值的模板，实际求值发生在字面量执行的那一刻；C 混淆了模板引擎的模板类型，f-string 的结果本身就是 str；D 说只能嵌变量名，花括号里可以写任意表达式，包括函数调用与运算。A 对：求值立即发生，之后变量再变也不会回头改已生成的字符串。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-03-04-o2",
+          "q": "f'{value:>08.3f}' 里的说明符是由谁按什么顺序解释的？",
+          "options": [
+            "由运行时正则逐段匹配，等价于手写 split 再拼接",
+            "由 str.format 再解析一次，一次 f-string 等于两次解析",
+            "由整数字面量解析器处理，开头的 0 被当成八进制前缀",
+            "由格式说明符迷你语言解析：先取对齐符，再取补零标志与宽度，最后是精度与类型"
+          ],
+          "answer": 3,
+          "explain": "A 说用正则切分，说明符由固定规则解析而非正则；B 说会解析两次，f-string 只把片段交给 format，不存在二次解析；C 把补零标志当成八进制前缀，宽度与进制无关。D 对：大于号是对齐符，0 是补零标志，宽度 8，最后 .3f 决定精度与类型。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-03-04-o3",
+          "q": "在 Python 3.10 下，f-string 表达式里出现与外层相同的双引号（例如对字典用双引号取键）会发生什么？",
+          "options": [
+            "正常运行，Python 会从内向外自动配对引号",
+            "报 SyntaxError，3.12 之前 f-string 表达式内部不允许使用与外层相同的引号",
+            "正常运行，但取到的是字符串键名而不是键对应的值",
+            "运行时报 KeyError，因为内层引号被当成空字符串"
+          ],
+          "answer": 1,
+          "explain": "A 说会自动配对，旧版解析器在第一个内层引号处就认为字面量结束；C 说能运行但取到键名，语法阶段就过不去；D 把语法错误说成运行期 KeyError。B 对：3.12 起才允许复用同种引号，旧版只能换引号或先取变量。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-03-04-o4",
+          "q": "下面代码输出什么？\n\nname = 'pi'\nvalue = 3.14159\nprint(f'{name=} {value:.2f} {value:>8.3f}')",
+          "options": [
+            "name='pi' 3.14 3.142，三段之间各一个空格",
+            "pi=name 3.14 3.142，调试等号会把名字和值交换",
+            "name='pi' 3.14 加三个空格再加 3.142，第三段按宽度 8 右对齐",
+            "name=pi 3.14 3.142，调试等号输出的值不带引号"
+          ],
+          "answer": 2,
+          "explain": "A 漏掉了宽度 8 的对齐效果，第三段实际占 8 列；B 把调试等号的输出顺序说反，它输出的是源码加等号加 repr；D 说值不带引号，字符串会以 repr 形式带引号。C 对：3.142 占 5 列，宽度 8 右对齐需补 3 个空格。",
+          "tag": "boundary"
+        },
+        {
+          "id": "01-03-04-o5",
+          "q": "要给日志框架传消息，并希望日志级别不够时完全不做字符串构造，最合适的写法是？",
+          "options": [
+            "用 f-string 先拼好整条消息再传给 logger.debug",
+            "把占位符与参数分开传，如 logger.debug('用户 %s 登录失败', name)，由框架按需格式化",
+            "用 str.format 先算出完整字符串再交给 logger",
+            "在循环里用加号累积消息文本"
+          ],
+          "answer": 1,
+          "explain": "A 的 f-string 在调用前就求值，级别屏蔽也照算不误；C 的 str.format 同样先算出完整字符串，还多一次方法调用；D 在循环里累加会不断生成新字符串。B 对：参数留给框架，级别不满足时连格式化都不发生。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-03-04-s1",
+          "task": "写 render_table.py：给定商品名、Decimal 单价与数量，用 f-string 输出等宽表格，名称左对齐、单价与金额右对齐并带千分位与两位小数，列宽按数据动态计算，再用 unicodedata.east_asian_width 处理中文字符占两列的问题。",
+          "scaffold": "import unicodedata\nfrom decimal import Decimal\n\nITEMS = [\n    ('键盘', Decimal('1299.50'), 2),\n    ('鼠标', Decimal('89.00'), 10),\n    ('显示器支架', Decimal('399.90'), 1),\n]\n\n\ndef display_width(text: str) -> int:\n    # 在这里按东亚字符宽度计算显示列数\n    raise NotImplementedError\n\n\ndef pad(text: str, width: int, align: str = 'left') -> str:\n    # 在这里按显示宽度补空格\n    raise NotImplementedError\n\n\ndef render_table(items) -> str:\n    # 在这里生成表头与数据行\n    raise NotImplementedError\n\n\ndef main() -> None:\n    print(render_table(ITEMS))\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import unicodedata\nfrom decimal import Decimal\n\n\ndef display_width(text: str) -> int:\n    return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)\n\n\ndef pad(text: str, width: int, align: str = 'left') -> str:\n    gap = width - display_width(text)\n    if gap <= 0:\n        return text\n    return ' ' * gap + text if align == 'right' else text + ' ' * gap\n\n\nITEMS = [\n    ('键盘', Decimal('1299.50'), 2),\n    ('鼠标', Decimal('89.00'), 10),\n    ('显示器支架', Decimal('399.90'), 1),\n]\n\n\ndef render_table(items) -> str:\n    header = ('商品', '单价', '数量', '金额')\n    rows = [(n, f'{p:,.2f}', str(q), f'{p * q:,.2f}') for n, p, q in items]\n    widths = [max(display_width(header[i]), *(display_width(r[i]) for r in rows)) for i in range(4)]\n    aligns = ('left', 'right', 'right', 'right')\n    lines = ['| ' + ' | '.join(pad(header[i], widths[i], aligns[i]) for i in range(4)) + ' |']\n    for row in rows:\n        cells = [pad(row[i], widths[i], aligns[i]) for i in range(4)]\n        lines.append('| ' + ' | '.join(cells) + ' |')\n    return '\\n'.join(lines)\n\n\ndef main() -> None:\n    print(render_table(ITEMS))\n    total = sum(p * q for _, p, q in ITEMS)\n    print(f'合计 {total:,.2f}')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否让三行数据在终端里真正对齐，而不只是 len 相等",
+            "能否用 f-string 的宽度与对齐说明符完成补位，而不是自己写 while 循环",
+            "能否让金额列按千分位与两位小数输出，且合计与逐行相加一致",
+            "能否说出为什么中文需要按 east_asian_width 计算占位宽度"
+          ],
+          "hints": [
+            "先用 format 或 f-string 把数值转成字符串，再按字符串宽度补空格",
+            "宽度取表头与所有数据行的最大值，用 max 加星号展开即可",
+            "对齐方向分两种：文本左对齐，数字右对齐，可以放进一个 aligns 元组按列取"
+          ]
+        }
+      ]
+    },
+    "01-03-05": {
+      "concept": {
+        "oneLine": "遇到恰好一半时把结果推向偶数方向，而不是一律进位",
+        "points": [
+          "round 的 .5 行为是就近取偶：round(0.5) 是 0、round(1.5) 是 2、round(2.5) 是 2、round(-0.5) 是 0。",
+          "对 float 舍入看的是二进制实际值而不是十进制写法，所以 round(2.675, 2) 得 2.67。",
+          "ndigits 可以是负数，表示按十位、百位舍入：round(1250, -2) 得 1200，round(1350, -2) 得 1400。",
+          "不带 ndigits 时返回 int，带 ndigits 时返回同类型值；int() 是向零截断，两者不能混用。",
+          "要按四舍五入处理金额，用 Decimal 的 quantize 显式指定 ROUND_HALF_UP，别依赖 round 的默认行为。"
+        ],
+        "terms": [
+          { "name": "银行家舍入", "def": "恰好一半时取使末位为偶数的方向，也称就近取偶。" },
+          { "name": "ndigits", "def": "round 的第二个参数，指定保留的小数位，负数表示舍入到十位百位。" },
+          { "name": "就近取偶", "def": "IEEE 754 的默认舍入模式，两个候选值等距时选尾数为偶的那个。" },
+          { "name": "quantize", "def": "Decimal 的定点舍入方法，可同时指定目标指数与舍入规则。" }
+        ]
+      },
+      "principle": {
+        "body": "round(float) 走 float 的舍入协议，底层按 IEEE 754 的就近取偶模式作用于二进制值：先找到最近的两个可表示值，等距时选尾数最低位为 0 的那个，再转成十进制输出。传了 ndigits 时，先按 10 的幂缩放、舍入、再还原；round(int, ndigits) 完全走整数运算，按十的幂做整除与修正，因此 round(1250, -2) 得 1200。\n\n严格四舍五入在大量数据上会引入系统偏差：末位 5 一律进位会让求和结果持续偏大。就近取偶让进位与舍去在统计上互相抵消，因此 IEEE 754 把它定为默认舍入模式，Python 的 round 直接继承这套语义。代价是与日常「四舍五入」的直觉不一致，叠加二进制近似之后，行为看起来更像随机。\n\n最容易误判的是「十进制写得像 .5」而二进制不是：2.675 的双精度值略小于 2.675，舍入看到的是 2.67499999…，于是 round(2.675, 2) 得 2.67；10.005 的双精度值略大于 10.005，round(10.005, 2) 得 10.01。同一个函数给出两种方向，取决于该十进制值落在二进制格点的哪一侧，这就是它不适合做金额规则的根本原因。\n\n可验证结论：round(0.5) 为 0、round(1.5) 为 2、round(2.5) 为 2、round(-0.5) 为 0；round(1250, -2) 为 1200 而 round(1350, -2) 为 1400；int(-2.7) 为 -2 而 round(-2.7) 为 -3；round(Decimal('2.5')) 返回 int 2，走的是 Decimal 的舍入而不是 float 的；Decimal('2.675').quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) 得 2.68，与 round 的结果不同。要按分四舍五入，就显式写出 quantize 与舍入规则。",
+        "source": null,
+        "pitfalls": [
+          "用 round 做金额进位，2.675 元按分舍入得 2.67，每笔都可能少一分，累积后差额可观且难追。",
+          "以为 round 默认就是四舍五入，把 round(0.5) 与 round(2.5) 的偶数结果当 bug，补一层加 0.5 的偏方反而更不稳定。",
+          "用 int(x) 代替 round(x) 处理负数：int(-2.7) 得 -2，round(-2.7) 得 -3，方向差出整整一个单位。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-03-05-o1",
+          "q": "round(2.5) 在 Python 3 里返回什么，体现了哪种规则？",
+          "options": [
+            "3，体现了四舍五入",
+            "2，体现了就近取偶，即银行家舍入",
+            "2.5，因为不传 ndigits 时 round 不做任何处理",
+            "2，因为 2.5 被向零截断"
+          ],
+          "answer": 1,
+          "explain": "A 是日常四舍五入的直觉，Python 不采用；C 说 round 不做事，不传 ndigits 时它返回 int；D 混淆了结果与 int() 的截断，2.5 向零截断得 2 只是巧合，round(2.7) 得 3 而 int(2.7) 得 2。B 对：尾数取偶，2 是偶数。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-03-05-o2",
+          "q": "round(2.675, 2) 得到 2.67 而不是 2.68，最准确的原因是什么？",
+          "options": [
+            "round 的十进制实现有舍入错误，遇到 5 会向前借位",
+            "Python 默认使用向下取整，所有舍入都是截断",
+            "2.675 的双精度值略小于 2.675，舍入时看到的是 2.67499999…，落在 2.67 一侧",
+            "因为 2.675 超过两位小数的表示能力，Python 先转成整数再除以 100"
+          ],
+          "answer": 2,
+          "explain": "A 把浮点表示问题当成实现缺陷，换成 10.005 立刻得到进位结果；B 说默认向下取整，round(2.7) 会得 3，明显不符；D 说先转整数再除，这条路径并不存在。C 对：误差来自入存时的二进制近似，不是舍入规则本身。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-03-05-o3",
+          "q": "代码 amount = round(10.005, 2) 被用来把金额四舍五入到分，问题是什么？",
+          "options": [
+            "round 依据二进制值就近取偶，10.005 恰好偏大所以得 10.01，换成 2.675 就会得 2.67，结果随数值漂移",
+            "round 只能处理整数，传入两位小数会抛 TypeError",
+            "round 的第二个参数必须大于 0，这行会抛 ValueError",
+            "round 返回字符串，与 10.01 比较时永远不相等"
+          ],
+          "answer": 0,
+          "explain": "B 说 round 只收整数，它接受 float 与 Decimal；C 说 ndigits 必须为正，负数完全合法，round(1250, -2) 就靠它；D 说返回字符串，round 返回数值类型。A 对：看似同一规则，实际结果由二进制近似落在哪一侧决定，无法稳定复现。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-03-05-o4",
+          "q": "下面代码输出什么？\n\nprint(round(0.5), round(1.5), round(2.5), round(1250, -2))",
+          "options": [
+            "1 2 3 1300",
+            "0 2 2 1300",
+            "1 1 2 1200",
+            "0 2 2 1200"
+          ],
+          "answer": 3,
+          "explain": "A 按四舍五入推演三个 .5，全错了；B 前三个对，但 1250 按百位舍入时 12 与 13 等距，取偶得 12 而不是 13；C 把 0.5 与 1.5 都当成进位。D 对：.5 一律取偶，1250 舍到 1200。",
+          "tag": "boundary"
+        },
+        {
+          "id": "01-03-05-o5",
+          "q": "需要按「四舍五入到分」处理金额，并保证每笔结果可复现，应该怎么做？",
+          "options": [
+            "直接用 round(x, 2)，默认行为就是四舍五入",
+            "先加 0.005 再取整，写成 int(x * 100 + 0.005) / 100",
+            "用 Decimal(str(x)) 转成十进制值，再 quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)",
+            "用 math.floor(x * 100) / 100，向下取整最稳妥"
+          ],
+          "answer": 2,
+          "explain": "A 的 round 是就近取偶且受二进制近似影响；B 加 0.005 又引入新的浮点误差，边界值照样翻车；D 向下取整会把每笔都少算，不是四舍五入。C 对：先进十进制语义，再显式指定舍入规则，同一笔金额每次都得到同一个结果。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-03-05-s1",
+          "task": "写 rounding_demo.py：用 Decimal(str(x)) 实现到分的 HALF_UP 与 HALF_EVEN 两种舍入，对 2.5、2.675、0.125、10.005 四个值分别与 round 的结果对照打印，并断言 HALF_UP(2.675) 为 2.68、round(2.675, 2) 为 2.67。",
+          "scaffold": "from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP\n\nCENT = Decimal('0.01')\nCASES = ['2.5', '2.675', '0.125', '10.005']\n\n\ndef quantize_half_up(value: str) -> Decimal:\n    # 在这里补全 HALF_UP 舍入\n    raise NotImplementedError\n\n\ndef quantize_half_even(value: str) -> Decimal:\n    # 在这里补全 HALF_EVEN 舍入\n    raise NotImplementedError\n\n\ndef main() -> None:\n    # 在这里打印对照表并写断言\n    pass\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP\n\nCENT = Decimal('0.01')\nCASES = ['2.5', '2.675', '0.125', '10.005']\n\n\ndef quantize_half_up(value: str) -> Decimal:\n    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)\n\n\ndef quantize_half_even(value: str) -> Decimal:\n    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_EVEN)\n\n\ndef main() -> None:\n    print(f'{\"值\":>8} {\"float版\":>10} {\"HALF_UP\":>10} {\"HALF_EVEN\":>10}')\n    for case in CASES:\n        print(f'{case:>8} {round(float(case), 2):>10} {quantize_half_up(case):>10} {quantize_half_even(case):>10}')\n\n    assert quantize_half_up('2.675') == Decimal('2.68')\n    assert quantize_half_even('0.125') == Decimal('0.12')\n    assert quantize_half_up('0.125') == Decimal('0.13')\n    assert round(2.675, 2) == 2.67\n    assert round(1250, -2) == 1200\n    print('断言全部通过')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 float 版与 HALF_UP 列在 2.675 与 10.005 上方向相反的原因",
+            "能否保证 HALF_EVEN 在 0.125 上给出 0.12 而不是 0.13",
+            "能否用 Decimal(str(x)) 构造，避免把 float 误差带进对照表",
+            "能否解释为什么金额场景应固定舍入规则而不是沿用默认值"
+          ],
+          "hints": [
+            "先把每个用例的字符串放进列表遍历，别为每个值手写一遍",
+            "quantize 的第一个参数是目标指数，Decimal('0.01') 表示保留到分",
+            "对照 round 时先 float(case) 再 round，才能看到二进制近似的影响"
+          ]
+        }
+      ]
+    },
+    "01-03-06": {
+      "concept": {
+        "oneLine": "同一字形的字符可能有多种码点写法，先归一化到同一形式才能可靠比较",
+        "points": [
+          "带重音的字符既可以是单码点，也可以是基字母加组合符两个码点，字形一样但直接比较不相等。",
+          "NFC 先分解再合成，NFD 只分解，NFKC 与 NFKD 还会把连字、全角、带圈数字折叠成基字符。",
+          "casefold 比 lower 更彻底：德文 sharp s 折叠成两个 s，而 lower 保持原样，忽略大小写比较要用 casefold。",
+          "归一化返回新字符串，原对象不变；但哈希、字典键、索引全按码点算，所以要在入库前先归一化。",
+          "NFKC 有损：连字变两个字母、全角变半角，用于展示与查重可以，用于保存原始文本会丢信息。"
+        ],
+        "terms": [
+          { "name": "NFC", "def": "规范等价的合成形式，把基字符与组合符合成尽量少的码点。" },
+          { "name": "NFKC", "def": "在规范分解基础上再折叠兼容字符，例如连字、全角与上标。" },
+          { "name": "组合字符", "def": "附加在前一个字符上的修饰码点，例如 U+0301 组合锐音符。" },
+          { "name": "casefold", "def": "面向无大小写匹配的折叠操作，覆盖比 lower 更多的映射。" }
+        ]
+      },
+      "principle": {
+        "body": "Unicode 为了兼容既有编码，允许同一个字形有多套码点表示：预组合的带音符是单个码点，分解形式是基字母加组合符。Unicode 定义规范分解映射与组合类，NFC 的流程是逐字符查表分解、按组合类做规范排序、再对可组合序列做合成；NFD 只做前两步；NFKC 与 NFKD 在分解阶段额外应用兼容映射，把连字、全角字母、带圈数字还原成基字符。整段处理是线性查表加排序，结果长度可能变短，也可能不变。\n\n允许旧编码无损映射到 Unicode，就必须保留「看起来一样、码点不同」的写法，否则历史文本无法往返转换。语言层不自动归一化字符串，因为自动归一化会改掉用户输入的码点、破坏往返保真，还会让索引位置漂移。Python 因此把归一化做成显式调用，把选择权交给应用。\n\n归一化形式不可混用：用 NFC 存的键去匹配 NFD 的输入，永远不相等。相等在多个层面都受影响，哈希值与字典键同样按码点算，所以基字母加组合符与预组合字符是两个不同的字典键，取不到彼此的值。casefold 也不是简单小写：它会把某些字符映射成多个字符，长度随之变化；土耳其语大写带点字母小写后是基字母加点两个码点。\n\n可验证结论：基字母加 U+0301 的 len 为 2，NFC 之后为 1，归一化前相等判断为 False、之后为 True；对连字做 NFC 仍是连字，做 NFKC 才得到两个普通字母，说明兼容折叠只在 K 系列生效；大写 sharp s 用 upper 得到两个 s，长度变 2。归一化后排序仍按码点，分解形式因为首码点是基字母而排在预组合形式之前，所以「相等」与「有序」是两件事，需要语言相关排序时要另换方案。",
+        "source": null,
+        "pitfalls": [
+          "直接比较用户输入里带重音的字符，NFC 与 NFD 两种写法被判为不同，注册时提示用户名已存在却查不出冲突。",
+          "把 NFKC 当成通用清洗步骤，连字、全角、上标都被折叠成普通字符，原始文本再也还原不回去。",
+          "用 lower 做忽略大小写比较，德文 sharp s 与土耳其语带点大写字母这类映射漏掉，去重逻辑留下漏网项。"
+        ]
+      },
+      "objective": [
+        {
+          "id": "01-03-06-o1",
+          "q": "预组合的带重音字母，与基字母加组合符 U+0301，在 Python 里是什么关系？",
+          "options": [
+            "相等，Unicode 规定显示相同即视为同一字符",
+            "不相等，它们是长度不同的两段码点序列，归一化后才等价",
+            "相等，Python 在比较字符串前会自动做 NFC 归一化",
+            "不相等，且没有任何标准库调用能让它们变成相等"
+          ],
+          "answer": 1,
+          "explain": "A 把「看起来一样」当成「码点一样」，显示相同不代表码点相同；C 说比较前会自动归一化，Python 比较字符串时不做任何归一化；D 说没有办法，unicodedata.normalize 正是干这个的。B 对：长度不同，必须先归一化。",
+          "tag": "concept"
+        },
+        {
+          "id": "01-03-06-o2",
+          "q": "对基字母加 U+0301 的字符串调用 normalize('NFC', s) 做了什么？",
+          "options": [
+            "先按规范分解并重排组合类，再在可组合处合成，得到单码点的带音字母",
+            "删掉组合字符，只留基字母",
+            "把字符串转成 UTF-8 字节再转回来，长度保持不变",
+            "把单码点的带音字母拆成基字母与 U+0301 两个码点"
+          ],
+          "answer": 0,
+          "explain": "B 把归一化当成清洗，NFC 不删除任何字符；C 把归一化当成编码转换，两者是不同层次的操作；D 描述的是 NFD 的方向，正好相反。A 对：分解、排序、合成三步，长度从 2 变 1。",
+          "tag": "principle"
+        },
+        {
+          "id": "01-03-06-o3",
+          "q": "用户输入的标题里用了全角字母，与半角字母比较总是不相等，正确处理是？",
+          "options": [
+            "调用 lower()，全角字母会被转成半角",
+            "用 encode('ascii', 'ignore') 丢掉所有非 ASCII 字符",
+            "用 normalize('NFKC', s) 做兼容归一化，全角字母会折叠成半角",
+            "按 len(s) 判断宽度后逐字符替换"
+          ],
+          "answer": 2,
+          "explain": "A 的 lower 只改大小写，全角仍是全角；B 会把中文等字符一并去掉，信息损失更大；D 靠长度猜宽度，与字符映射无关。C 对：全角与半角属于兼容等价，只有 K 系列归一化才会折叠。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "01-03-06-o4",
+          "q": "下面代码输出什么？\n\nimport unicodedata\n\na = 'e' + chr(0x0301)\nb = unicodedata.normalize('NFC', a)\nprint(len(a), len(b), a == b, b == chr(0xE9))",
+          "options": [
+            "2 2 False True",
+            "1 1 True True",
+            "2 1 True True",
+            "2 1 False True"
+          ],
+          "answer": 3,
+          "explain": "A 认为 NFC 不改变长度，实际合成后少一个码点；B 把 a 当成已经合成好的单码点；C 认为归一化前后相等，但归一化返回新对象，a 本身没变。D 对：长度 2 变 1，原串与新串不等，新串等于预组合码点。",
+          "tag": "boundary"
+        },
+        {
+          "id": "01-03-06-o5",
+          "q": "要做「忽略大小写且忽略重音差异」的用户名查重，最稳妥的流程是？",
+          "options": [
+            "直接对原字符串调用 lower 再比较",
+            "存储时保留原值，另存一个 NFC 归一化后 casefold 的查重键，比较走这个键",
+            "先 casefold 再 encode('ascii', 'ignore')，只留 ASCII 部分比较",
+            "比较时改用 startswith，放宽匹配范围"
+          ],
+          "answer": 1,
+          "explain": "A 的 lower 不处理组合符差异，也不覆盖全部大小写映射；C 丢掉非 ASCII 会把不同名字压成同一个空壳，误判冲突；D 的 startswith 是前缀匹配，方向完全不对。B 对：原值保真，查重键统一归一化与折叠，冲突判断才稳定。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "01-03-06-s1",
+          "task": "写 normalize_key.py：实现查重键函数，先做 NFC 归一化再 casefold，用它对五条含带音字符、连字与全角的输入分组，打印每组命中的原始写法与是否冲突，并断言两种带音写法归一化后相等、归一化前长度不同。",
+          "scaffold": "import unicodedata\n\n\ndef normalize_key(text: str) -> str:\n    \"\"\"返回用于查重的规范化键。\"\"\"\n    # 在这里补全归一化与折叠\n    raise NotImplementedError\n\n\ndef main() -> None:\n    raw = ['CAFÉ', 'cafe' + chr(0x0301), 'Café', ' \\ufb01le ', '\\uff21dmin']\n    # 在这里分组打印并写断言\n    pass\n\n\nif __name__ == '__main__':\n    main()",
+          "solution": "import unicodedata\n\n\ndef normalize_key(text: str) -> str:\n    \"\"\"返回用于查重的规范化键。\"\"\"\n    return unicodedata.normalize('NFC', text).casefold()\n\n\ndef main() -> None:\n    raw = ['CAFÉ', 'cafe' + chr(0x0301), 'Café', ' \\ufb01le ', '\\uff21dmin']\n    seen = {}\n    for item in raw:\n        seen.setdefault(normalize_key(item.strip()), []).append(item)\n\n    for key, group in seen.items():\n        flag = '冲突' if len(group) > 1 else '唯一'\n        print(f'{key!r:>10} <- {group}  {flag}')\n\n    assert normalize_key('CAFÉ') == normalize_key('cafe' + chr(0x0301))\n    assert len('cafe' + chr(0x0301)) != len(unicodedata.normalize('NFC', 'cafe' + chr(0x0301)))\n    assert normalize_key(' \\ufb01le ') != normalize_key('file')\n    assert normalize_key('\\uff21dmin') != 'admin'\n    print('断言通过')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否让两种带音写法在查重键上相等，同时原始输入仍可追溯",
+            "能否说清为什么连字与全角在 NFC 后仍不与普通字母相等",
+            "能否解释 casefold 与 lower 的差别，并举出长度会变的例子",
+            "能否把归一化放在入库前做，而不是每次比较时临时处理"
+          ],
+          "hints": [
+            "先 strip 去掉首尾空白，再归一化，顺序反了会留下不同的空白形态",
+            "用 dict 的 setdefault 把相同键的原始写法收集到同一个列表",
+            "想知道某个字符会不会折叠，可以对比 NFC 与 NFKC 在同一串上的结果"
+          ]
+        }
+      ]
+    }
+  }
+}

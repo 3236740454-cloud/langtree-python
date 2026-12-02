@@ -1,0 +1,749 @@
+{
+  "topicId": "03-02",
+  "leaves": {
+    "03-02-01": {
+      "concept": {
+        "oneLine": "内层函数把外层变量封进 cell 续命，重新绑定需 nonlocal 声明",
+        "points": [
+          "闭包的判据是函数对象上有 __closure__，里面装的是外层变量对应的 cell，不是变量当时的值",
+          "外层函数一返回局部栈帧就销毁，被 cell 引用的对象因此活得比栈帧更久，这是闭包能延长对象生命周期的真实原因",
+          "只读引用不需要任何声明，一旦函数体里对该名字出现赋值语句，解释器就把它判成本地名，除非显式写 nonlocal 或 global",
+          "nonlocal 只能指向外层函数作用域，跳不到模块级；模块级重绑定要用 global，类体也不构成闭包作用域"
+        ],
+        "terms": [
+          {
+            "name": "cell 变量",
+            "def": "被闭包引用的外层局部变量，值放在独立单元格里而不是留在栈帧上"
+          },
+          {
+            "name": "自由变量",
+            "def": "函数体内被引用、却不在本函数绑定的名字，登记在 co_freevars 里"
+          },
+          {
+            "name": "nonlocal",
+            "def": "声明该名字的赋值目标是最近一层外层函数作用域，而不是新建一个局部名"
+          },
+          {
+            "name": "晚绑定",
+            "def": "闭包捕获的是变量本身，取到哪个值取决于调用那一刻变量指向什么"
+          }
+        ]
+      },
+      "principle": {
+        "body": "名字归属在编译期一次定死。函数体里只要出现一次对某名字的赋值语句，这个名字在整个函数体内都被登记成本地名，解释器不看它在第几行。内层函数引用的名字本地找不到、却在外层函数的局部名表里时，编译器把外层那个局部变量从普通栈槽提升成 cell，名字写进内层的 co_freevars。外层帧销毁后 cell 仍被内层函数对象持有，值就这样活过了栈帧。\n\n读写由此分岔。读自由变量不需要声明，LEGB 向外找到闭包层的 cell 取出对象。写则不同，内层里写 x = 1 会让编译器把 x 判成本地名，前一行再读它就抛 UnboundLocalError；要改外层那一份必须写 nonlocal x，编译器才会生成写 cell 的指令。\n\n这样设计是因为 Python 只有函数作用域，没有块作用域，名字归属必须在编译期固定才能给每个函数分配定长栈槽。若允许隐式对外层赋值，「这个 x 属于谁」就无法静态判定，语言选择「有赋值即本地」，把跨层写入降级为显式声明的例外。代价是 UnboundLocalError 几乎都出自这一条。\n\n边界有三处。nonlocal 只沿嵌套函数链向外找，找不到就 SyntaxError，跳不到模块级；类体不构成闭包作用域，类体里写的 lambda 看不到类属性；闭包存变量而非快照，循环里建的多个闭包共享同一个 cell，循环结束后全读到终值。可验证判据：f.__code__.co_freevars 给出自由变量名，f.__closure__ 给出等长 cell 元组，cell_contents 取值；把循环变量写成 lambda i=i: i 的默认值就绕开共享。",
+        "source": null,
+        "pitfalls": [
+          "循环里用 lambda 建回调、函数体直接引用循环变量，循环结束后所有回调都吐最后一个值，排查时最容易被误判成随机现象",
+          "内层函数里写 x += 1，这一步隐式包含赋值，x 于是被判成本地名，第一次读它就抛 UnboundLocalError",
+          "把闭包塞进长生命周期容器当缓存，cell 持有对象引用，被缓存的大对象既不能回收也查不到泄漏源",
+          "以为对可变对象做 append 也需要 nonlocal，于是给一个根本没重新绑定的名字加声明，真正的赋值漏了声明"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-02-01-o1",
+          "q": "判断一个内层函数是否真正构成闭包，下列哪一项是解释器给出的直接依据？",
+          "options": [
+            "函数对象的 __closure__ 不为空，co_freevars 里列出被引用的外层名字",
+            "函数定义写在了另一个函数的缩进块里，嵌套层数大于一层",
+            "函数内部读取了外层函数的形参，不需要任何额外条件",
+            "函数对象上带有 __name__ 与 __doc__ 这些元数据属性"
+          ],
+          "answer": 0,
+          "explain": "B 只看缩进位置，嵌套函数若完全不用外层变量，__closure__ 就是 None，构不成闭包；C 把「用到外层形参」当充分条件，用到的若是全局名或已在本层绑定，同样没有 cell；D 这组属性所有函数都有，与闭包无关。A 才是编译器与函数对象共同留下的判据。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-02-01-o2",
+          "q": "外层函数返回之后，内层函数为什么仍然能读到已经离开栈帧的那个变量？",
+          "options": [
+            "解释器把外层函数的整个栈帧复制了一份挂在内层函数上",
+            "外层局部变量被提升为 cell，cell 由内层函数持有，帧销毁不影响它",
+            "该变量被自动提升成模块级全局变量，所以随时都能访问",
+            "内层函数在第一次调用时重新执行一遍外层函数来还原变量"
+          ],
+          "answer": 1,
+          "explain": "A 把整个帧复制当机制，实际只有被闭包引用的那部分变量进入 cell，帧本体照常回收；C 混淆闭包层与全局层，nonlocal 找的正是闭包这一层而非模块；D 描述的重新执行并不存在，闭包不依赖二次调用外层函数。B 才是引用计数把 cell 留下的实情。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-02-01-o3",
+          "q": "下面这个函数被调用时抛 UnboundLocalError，最准确的原因是哪一条？\ncount = 0\n\ndef bump():\n    count = count + 1\n    return count",
+          "options": [
+            "count 定义在模块层，函数内部根本不具备读取它的权限",
+            "整数不可变，函数内对它自增必须先用 list 包一层",
+            "函数体里出现给 count 的赋值，编译器把整个函数体里的 count 判成本地名",
+            "缺少 global 只是一部分，真正的错在没有导入 nonlocal 这个名字"
+          ],
+          "answer": 2,
+          "explain": "A 说反了，模块级名字完全可以被读取，只是不能隐式重绑定；B 把问题归到 int 不可变，换成 list 之后照样因为赋值被判成本地名而报错；D 编造了可导入的 nonlocal，它是关键字不是模块成员。C 才是编译期归属判定的直接后果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-02-01-o4",
+          "q": "下面代码两次打印分别是什么？\nfuncs = [lambda: i for i in range(3)]\nprint([f() for f in funcs])\n\ndef make():\n    out = []\n    for i in range(3):\n        out.append(lambda i=i: i)\n    return out\nprint([f() for f in make()])",
+          "options": [
+            "[0, 1, 2] 与 [0, 1, 2]",
+            "[0, 0, 0] 与 [2, 2, 2]",
+            "[2, 2, 2] 与 [2, 2, 2]",
+            "[2, 2, 2] 与 [0, 1, 2]"
+          ],
+          "answer": 3,
+          "explain": "A 以为推导式里每个 lambda 各绑一个独立变量，实际三个闭包共享同一个 cell；B 把第二组的默认参数当成无效写法，i=i 恰恰在定义时把当前值拷进默认值；C 认为两种写法等价，忽略了默认参数在创建时就求值。D 才是实际输出，也是区分晚绑定与早绑定的最小实验。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-02-01-o5",
+          "q": "循环里要给 5 个按钮分别注册回调，每个回调必须记住自己按钮的序号，下列做法最稳妥的是哪一项？",
+          "options": [
+            "把序号作为默认参数写进回调签名，定义时立即把该值固化下来",
+            "把循环变量保存在模块级全局变量里，回调统一读取全局变量",
+            "先把所有回调放进列表，循环结束后再统一遍历补上序号参数",
+            "用 nonlocal 在回调里声明循环变量，让所有闭包共享同一份状态"
+          ],
+          "answer": 0,
+          "explain": "B 让模块级名字继续被所有回调共享，循环结束后仍是同一个终值；C 只是把问题推后，补参数时读到的还是结束后的变量；D 用 nonlocal 明确写着共享，正好是晚绑定要避开的那个方向。A 在定义时固化取值，是这类回调最可靠的写法。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-02-01-s1",
+          "task": "写一个 make_counter 工厂，返回 tick、reset、peek 三个函数，它们共享同一份计数：tick 加一并返回新值，reset 归零并返回零，peek 只读不改。再写 make_multipliers，一次生成 1 到 3 倍的乘法函数列表，用断言验证三个函数的倍率互不影响。",
+          "scaffold": "from collections.abc import Callable, Iterable\n\n\ndef make_counter(start: int = 0) -> dict[str, Callable[[], int]]:\n    '''返回 tick / reset / peek 三个共享同一份状态的函数。'''\n    pass\n\n\ndef make_multipliers(factors: Iterable[int]) -> list[Callable[[int], int]]:\n    '''返回与 factors 等长的函数列表，第 k 个函数把入参乘以 factors[k]。'''\n    pass\n\n\nif __name__ == '__main__':\n    counter = make_counter()\n    print(counter['tick'](), counter['tick'](), counter['peek']())",
+          "solution": "from __future__ import annotations\n\nfrom collections.abc import Callable, Iterable\n\n\ndef make_counter(start: int = 0) -> dict[str, Callable[[], int]]:\n    '''三个函数共享同一个 cell，因此看到的是同一份计数。'''\n    value = start\n\n    def tick() -> int:\n        nonlocal value\n        value += 1\n        return value\n\n    def reset() -> int:\n        nonlocal value\n        value = 0\n        return value\n\n    def peek() -> int:\n        return value\n\n    return {'tick': tick, 'reset': reset, 'peek': peek}\n\n\ndef make_multipliers(factors: Iterable[int]) -> list[Callable[[int], int]]:\n    '''每个函数用默认参数在创建时固化自己的倍率，彼此不共享变量。'''\n    return [(lambda x, k=k: x * k) for k in factors]\n\n\ndef main() -> None:\n    counter = make_counter()\n    assert counter['tick']() == 1\n    assert counter['tick']() == 2\n    assert counter['peek']() == 2, 'peek 不应该改动计数'\n    assert counter['reset']() == 0\n    assert counter['peek']() == 0\n\n    table = make_multipliers([1, 2, 3])\n    assert [fn(10) for fn in table] == [10, 20, 30]\n    assert table[0](5) == 5 and table[2](5) == 15\n    assert table[0].__defaults__ == (1,), '倍率必须固化在默认值里'\n    assert table[2].__defaults__ == (3,), '倍率固在默认值里'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否用 f.__code__.co_freevars 与 f.__closure__ 说明 tick 和 peek 看的是同一份状态",
+            "连续两次 tick 后 peek 是否返回 2，reset 之后 peek 是否回到 0",
+            "make_multipliers 生成的三个函数是否各乘各的倍率，而不是统一乘最后一个",
+            "是否没有把循环变量直接写进 lambda 函数体而依赖晚绑定"
+          ],
+          "hints": [
+            "先确定哪些名字需要重新绑定，只有它们的函数体里需要 nonlocal",
+            "想要在创建时就把值定下来，可以把值放到默认参数上，而不是留给闭包去捕获变量"
+          ]
+        }
+      ]
+    },
+    "03-02-02": {
+      "concept": {
+        "oneLine": "@dec 等价于 f = dec(f)，替换发生在 def 执行的那一刻",
+        "points": [
+          "装饰在定义时执行一次，包装函数在每次调用时执行，两者停在同一个函数名上互不干扰",
+          "包装层要接收 *args 与 **kwargs 原样转发，签名写死时多传一个关键字就会在包装层抛 TypeError",
+          "functools.wraps 复制 __name__、__doc__、__module__ 等元数据并挂 __wrapped__，反射工具靠它穿透到原函数",
+          "@ 与手写 f = dec(f) 完全等价，把装饰器摊成一句赋值语句就能看清返回值被谁接住"
+        ],
+        "terms": [
+          {
+            "name": "高阶函数",
+            "def": "接收函数作为参数或返回函数的函数，装饰器只是它的一个具体用法"
+          },
+          {
+            "name": "包装函数",
+            "def": "装饰器内部定义、顶着原函数名字对外暴露的那层壳，负责前后处理与转发"
+          },
+          {
+            "name": "__wrapped__",
+            "def": "wraps 挂在包装函数上的反向指针，指向被包装的原函数，inspect 靠它还原签名"
+          },
+          {
+            "name": "元数据",
+            "def": "函数对象上的 __name__、__doc__、__module__ 等描述信息，包装会默认把它们换掉"
+          }
+        ]
+      },
+      "principle": {
+        "body": "@ 是纯语法调整：@dec 加在 def f() 前，等价于定义完再写一句 f = dec(f)。执行时机是那条 def 被执行的时刻，模块导入跑到这里跑一次，函数体内的嵌套 def 每调用外层函数跑一次。装饰器顶层（不是包装函数内部）的代码只在定义时执行一次。\n\n装饰器返回什么，名字就绑什么。返回新建的包装函数最常见；返回原函数等于什么都不做；返回非可调用对象，之后调用得到 TypeError。包装层的契约是接住调用方原本会传的一切参数，所以签名通常写成 wrapper(*args, **kwargs) 再原样转发；写死形参时多传一个关键字就报错，报错位置却在包装层。\n\n动因是统一插入横切逻辑：日志、计时、重试、缓存、权限检查都要在调用前后做事，逐个函数改写会把业务代码淹掉。代价是每层包装多一次函数调用，真正的函数被藏进闭包，调试器、traceback、签名内省都多一层。\n\n不带 wraps 的后果可验证：__name__ 变成 wrapper，__doc__ 变 None，inspect.signature 显示 (*args, **kwargs)，文档工具全部失准。wraps 把 __name__、__doc__、__module__、__dict__ 从原函数拷到包装函数并挂 __wrapped__，inspect.unwrap 顺着它剥回原函数。它拷不动 __code__：包装函数的字节码不会因为戴了 wraps 就变成原函数的，co_argcount 仍按 *args 计算。写错层会让 def 直接失败或得到 None。",
+        "source": null,
+        "pitfalls": [
+          "包装函数丢了 *args 与 **kwargs，调用方一传关键字就抛 TypeError，报错位置指向装饰层而不是业务代码",
+          "不写 functools.wraps，日志与文档里的函数名全变成 wrapper，用 inspect.signature 取参数得到清一色 *args",
+          "把耗时统计写在装饰器顶层而不是包装函数内部，量出来的是一次定义耗时，与每次调用无关",
+          "以为装饰器会在每次调用时重新执行，于是在装饰器顶层做初始化，实际只跑过一次"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-02-02-o1",
+          "q": "关于 @ 这种写法，下列描述与解释器的实际行为一致的是哪一项？",
+          "options": [
+            "@ 会在函数每次被调用时重新执行一遍装饰器，属于运行时开销",
+            "@ 只能装饰模块顶层定义的函数，不能用在类的方法上",
+            "@ 把原函数体直接改写成包装函数的函数体，两者合成一个函数对象",
+            "@ 只是 f = dec(f) 的语法糖，替换在 def 执行时完成，此后名字已指向包装函数"
+          ],
+          "answer": 3,
+          "explain": "A 把装饰时机错当成调用时机，装饰器顶层每次定义只跑一次；B 与事实相反，类体内的方法完全能被装饰，只是 self 到调用时才绑定；C 以为函数体被就地改写，实际是新建包装函数并重新绑定名字，原函数对象仍被闭包持有。D 才是语法糖的真实含义。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-02-02-o2",
+          "q": "装饰器不写 functools.wraps 时，下列哪一项是必然发生的后果？",
+          "options": [
+            "原函数的字节码被包装函数覆盖，行为与原来不再一致",
+            "原函数被立即垃圾回收，闭包里只剩包装函数可用",
+            "包装函数的 __name__ 与 __doc__ 来自它自己，反射工具读到的是 wrapper",
+            "装饰后的函数无法再被调用，必须补上 wraps 才能运行"
+          ],
+          "answer": 2,
+          "explain": "A 说反了，原函数对象保持完整，只是不再被那个名字指向；B 忽略了包装函数闭包持有原函数引用，回收不会发生；D 把元数据缺失夸大成不可调用，不写 wraps 照样能跑。C 才是装饰后最直接可见的变化，也是文档工具失准的根源。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-02-02-o3",
+          "q": "下面这个计时装饰器在调用 slow() 时会表现成什么样？\nimport time\n\ndef timer(func):\n    start = time.perf_counter()\n    def wrapper():\n        func()\n        print(time.perf_counter() - start)\n    return wrapper\n\n@timer\ndef slow():\n    time.sleep(0.2)",
+          "options": [
+            "正常打印接近 0.2 秒的耗时，装饰器写法没有问题",
+            "打印的耗时接近 0，start 在装饰时就取值，量的是定义到调用之间的间隔",
+            "抛 NameError，wrapper 内部访问不到外层的 start",
+            "抛 TypeError，因为 wrapper 没有接收 func 这个参数"
+          ],
+          "answer": 1,
+          "explain": "A 只看输出数字没看语义，start 早在装饰时就取好了；C 判断错作用域规则，start 属于闭包层，wrapper 读它合法；D 也没发生，func 同样来自闭包而不是形参。B 描述的才是真实行为，计时点被错放到了装饰期。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-02-02-o4",
+          "q": "执行下面代码，两次 print 分别输出什么？\nimport functools\n\ndef deco(func):\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        return func(*args, **kwargs) * 2\n    wrapper.tag = 'wrapped'\n    return wrapper\n\n@deco\ndef base(x):\n    '''base doc'''\n    return x + 1\n\nprint(base(3), base.__name__, base.__doc__)\nprint(hasattr(base, 'tag'), base.__wrapped__(3))",
+          "options": [
+            "8 base base doc / True 4",
+            "4 wrapper None / True 4",
+            "8 wrapper None / False 4",
+            "8 base base doc / False 3"
+          ],
+          "answer": 0,
+          "explain": "B 把返回值漏算，装饰器已经乘了 2，同时忘了 wraps 会带回 __name__ 与 __doc__；C 两处都判断错，wraps 复制元数据，tag 是显式挂在包装函数上的会保留；D 算错 __wrapped__ 的指向，它拿到的是未包装的原函数，返回 x + 1 即 4。A 才是全部正确的一组。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-02-02-o5",
+          "q": "要给一批查询函数统一加上重试与耗时日志，同时要求报错堆栈直接指到业务函数、签名也能被文档工具正确读取，最合适的做法是哪一个？",
+          "options": [
+            "在每个查询函数体开头手写计时与 try/except 重试逻辑，逐函数复制",
+            "写一个带 wraps 的装饰器统一包装，重试与计时都放在包装层里",
+            "用元类在类创建时遍历方法并逐条替换成包装后的函数",
+            "在调用方统一套一层 while 循环重试，函数本身保持不动"
+          ],
+          "answer": 1,
+          "explain": "A 把横切逻辑复制进每个函数，改一处要动全部副本；C 用元类解决了同等问题却引入更重的机制，类外函数还管不到；D 只处理调用侧的重试，耗时统计与日志仍无处安放。B 用 wraps 保住元数据与签名，正好同时满足堆栈与文档两个要求。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-02-02-s1",
+          "task": "写一个 trace 装饰器，在每次调用前后各打印一行：进入时打印函数名与参数，退出时打印函数名与耗时；再写 double 装饰器把返回值乘 2，把两者叠加在 add 上，最后用断言验证返回值、__name__ 与 __doc__ 都保住了。",
+          "scaffold": "import functools\nimport time\n\n\ndef trace(func):\n    '''打印进出日志，保留原函数元数据。'''\n    pass\n\n\ndef double(func):\n    '''把被装饰函数的返回值乘 2。'''\n    pass\n\n\n@trace\n@double\ndef add(a, b=0):\n    '''返回两数之和。'''\n    return a + b\n\n\nif __name__ == '__main__':\n    print(add(1, 2), add.__name__, add.__doc__)",
+          "solution": "import functools\nimport time\n\n\ndef trace(func):\n    '''打印进出日志，保留原函数元数据。'''\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        print(f'call {func.__name__} args={args} kwargs={kwargs}')\n        start = time.perf_counter()\n        result = func(*args, **kwargs)\n        print(f'done {func.__name__} in {time.perf_counter() - start:.6f}s')\n        return result\n\n    return wrapper\n\n\ndef double(func):\n    '''把被装饰函数的返回值乘 2。'''\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        return func(*args, **kwargs) * 2\n\n    return wrapper\n\n\n@trace\n@double\ndef add(a, b=0):\n    '''返回两数之和。'''\n    return a + b\n\n\ndef main() -> None:\n    assert add(1, 2) == 6, 'double 在内层，结果应当是 (1+2)*2'\n    assert add(1) == 2, '默认参数 b=0 必须照常生效'\n    assert add.__name__ == 'add'\n    assert add.__doc__ == '返回两数之和。'\n    assert hasattr(add, '__wrapped__')\n    assert functools.WRAPPER_ASSIGNMENTS, '确认用的是标准属性清单'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "add(1, 2) 是否返回 6，并能说清 6 来自哪一层装饰的乘法",
+            "add.__name__ 是否仍是 add、__doc__ 是否仍是原函数的文档",
+            "包装层签名是否写成 *args 与 **kwargs，带关键字调用时不会抛 TypeError",
+            "日志的 enter 与 exit 是否成对出现，且退出行打印的是真实耗时"
+          ],
+          "hints": [
+            "先写不含任何装饰的最小版本，确认 f = dec(f) 这一句回来了什么",
+            "想保住元数据，就在包装函数上加 functools.wraps(func)，不要手写属性赋值"
+          ]
+        }
+      ]
+    },
+    "03-02-03": {
+      "concept": {
+        "oneLine": "最外层先收装饰器参数并返回真正的装饰器，中间收函数，最内层收调用参数",
+        "points": [
+          "retry(3) 先被求值成装饰器，再拿它调用被装饰函数，三步分别落在定义期与调用期",
+          "最外层少写一层 return，被装饰函数的名字会被绑成 None，调用时报不可调用",
+          "装饰器参数被闭包捕获，同一个装饰器作用在不同函数上时各持一份独立配置",
+          "@retry 与 @retry() 不是同一件事，前者把函数本身塞进第一个参数位置，后者才走完整三层"
+        ],
+        "terms": [
+          {
+            "name": "装饰器工厂",
+            "def": "接收配置参数并返回装饰器的函数，是三层结构的最外层"
+          },
+          {
+            "name": "定义期",
+            "def": "模块导入或外层函数执行到 def 的那一刻，装饰在这里完成，不在调用时"
+          },
+          {
+            "name": "调用期",
+            "def": "包装函数真正执行、拿到调用参数的阶段，最内层在这一阶段运行"
+          },
+          {
+            "name": "闭包捕获",
+            "def": "装饰器参数被最内层函数引用，于是每份装饰各留一份独立配置"
+          }
+        ]
+      },
+      "principle": {
+        "body": "三层结构可以逐步展开。@retry(3) 出现在 def 前时，解释器先求值 retry(3) 得到一个函数，再把它作用在刚定义的 f 上，执行 decorator(f)，得到包装函数并绑定给 f。retry 收配置，decorator 收函数，wrapper 收调用参数。最外层与中间层在定义期跑完，最内层每次调用才跑。\n\n少写一层 return 的后果很具体。retry 忘记 return decorator 就返回 None，名字 f 直接绑成 None，导入能成功，第一次调用才抛 TypeError。另一种错配是定义了三层却按无参方式使用：写成 @retry 而不是 @retry(3)，此时 f 被当成 retries 传进最外层，返回的是还没被调用过的 decorator，行为整体跑偏。\n\n为什么参数要放最外层：函数签名只有一种用途。若让 dec(func, n) 同时承担装配与配置，@ 语法里就分不清哪个位置是函数，@dec 与 @dec(3) 会互相污染。分层把配置和装配拆开，代价是多一层嵌套，读代码时容易数错层，审阅时先数 return 有几层。\n\n边界：参数在定义期求值一次，之后所有调用复用同一份，把可变对象当参数并在包装层里改它，会影响该装饰器下的每一次调用；装饰器参数与被装饰函数的形参同名时，闭包层先被读到。可验证判据：type(retry(3)) 是可调用对象，retry(3)(f) 才是包装后的函数；把 @retry(3) 改成 @retry，f 会从函数变成装饰器内部的 decorator。",
+        "source": null,
+        "pitfalls": [
+          "只写两层却按 @retry(3) 调用，3 被当成 func 传进去，最外层返回的装饰器再被当函数用，第一次调用就报 int 不可调用",
+          "最外层忘了 return 内层装饰器，导入阶段不报错，调用阶段才抛 NoneType 不可调用，排查方向常被带偏",
+          "把可变列表当装饰器参数并在包装层里 append，同一装饰器下的所有函数共享这份可变状态",
+          "装饰器参数与被装饰函数的形参同名，包装层里一改就把配置改掉了，后续调用全部用错值"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-02-03-o1",
+          "q": "对于 @retry(3) 这种带参数的写法，下列描述正确的是哪一项？",
+          "options": [
+            "把 retry 加括号只是风格选择，与 @retry 的执行结果完全相同",
+            "先求值 retry(3) 得到一个装饰器，再用它去包装被装饰函数",
+            "3 会作为调用参数传给被装饰函数，每次调用时一并进入包装层",
+            "括号里的参数必须写成关键字形式，否则解释器无法定位装饰目标"
+          ],
+          "answer": 1,
+          "explain": "A 把两种写法当等价，@retry 会把函数本身塞进 retries 位置，结果完全不同；C 混了装饰器配置与调用参数，3 在定义期就被闭包掉了；D 编出一条不存在的语法限制，位置参数完全可用。B 才是这三层的展开顺序。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-02-03-o2",
+          "q": "带参数的装饰器写成三层嵌套，这三层分别在什么时候执行？",
+          "options": [
+            "三层都在每次函数被调用时依次执行，全部属于调用期开销",
+            "最外层在调用期执行，中间层与最内层在定义期执行",
+            "最外层与中间层在装饰发生时执行，最内层在每次调用时执行",
+            "最内层在定义期执行一次，把结果缓起来给后续调用复用"
+          ],
+          "answer": 2,
+          "explain": "A 把整个结构推到调用期，而装饰在定义期就完成了；B 把顺序倒置，配置与装配都发生在定义期；D 说最内层在定义期跑，它恰恰是每次调用真正执行的那一层。C 才正确对应三个时机。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-02-03-o3",
+          "q": "有人写了 def retry(times) 并在内部定义 decorator 与 wrapper，最后却忘记写 return decorator。模块导入成功，第一次调用被装饰函数时会出现什么？",
+          "options": [
+            "第一次调用正常执行，只是重试次数恒定为一",
+            "导入阶段就抛 SyntaxError，因为装饰器缺少返回值",
+            "函数会不断重试，直到触发 RecursionError",
+            "抛 TypeError，提示 NoneType 不可调用，因为函数名已经被绑成 None"
+          ],
+          "answer": 3,
+          "explain": "A 以为缺返回值只是降级，实际名字已被覆盖成 None，一次都进不去；B 判断错阶段，缺 return 不是语法错误，导入不会失败；C 描述的现象不会出现，没有可调用的包装层就谈不上重试。D 才是真实异常与成因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-02-03-o4",
+          "q": "执行下面代码，输出是什么？\ndef tag(prefix):\n    def deco(func):\n        def wrapper(*args):\n            return prefix + func(*args)\n        return wrapper\n    return deco\n\n@tag('[a]')\ndef f1(x):\n    return str(x)\n\n@tag('[b]')\ndef f2(x):\n    return str(x)\n\nprint(f1(1), f2(2), f1.__name__)",
+          "options": [
+            "[a]1 [b]2 wrapper",
+            "[a]1 [a]2 wrapper",
+            "[a]1 [b]2 f1",
+            "[b]1 [b]2 wrapper"
+          ],
+          "answer": 0,
+          "explain": "B 以为两次装饰共享同一份 prefix，实际每次 tag(...) 调用都产生新的闭包；C 忽略了没有 wraps 时名字会变成 wrapper；D 把后一次装饰的配置污染到前一次，闭包之间并不共享。A 才是三处正确结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-02-03-o5",
+          "q": "需要给若干函数统一加上「失败重试 N 次、间隔 0.5 秒」的能力，不同函数要用不同的 N，下列方案最合适的是哪一个？",
+          "options": [
+            "写一个不带参数的装饰器把 N 写死成 3，需要别的值时复制一份",
+            "不用装饰器，在每个函数末尾包一层 for 循环手动重试",
+            "写成 retry(times, delay) 的三层装饰器，各函数按需传入自己的参数",
+            "用全局变量保存当前的 N，在装饰器里读取，调用前改一下全局值"
+          ],
+          "answer": 2,
+          "explain": "A 固定常量逼出复制粘贴，改策略要动所有副本；B 把重试逻辑塞进每个函数，横切关注点散落各处；D 靠全局变量传配置，调用顺序一变行为就不可预测，并发下更糟。C 让参数在装饰时固化进闭包，各函数互不干扰。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-02-03-s1",
+          "task": "实现 retry(times, delay) 装饰器：被装饰函数抛 ValueError 时最多重试 times 次，每次间隔 delay 秒，全部失败则抛出最后一次异常；再实现 prefix(tag) 装饰器给返回值加标签，把两者叠起来验证各自的配置互不串味。",
+          "scaffold": "import functools\nimport time\n\n\ndef retry(times, delay=0.0, exceptions=(ValueError,)):\n    '''返回装饰器：被装饰函数抛指定异常时最多重试 times 次。'''\n    pass\n\n\ndef prefix(tag):\n    '''返回装饰器：在返回值前面加上 tag。'''\n    pass\n\n\nif __name__ == '__main__':\n    calls = {'n': 0}\n\n    @retry(2)\n    @prefix('[ok]')\n    def flaky():\n        calls['n'] += 1\n        if calls['n'] < 3:\n            raise ValueError('boom')\n        return 'done'\n\n    print(flaky(), calls['n'])",
+          "solution": "import functools\nimport time\n\n\ndef retry(times, delay=0.0, exceptions=(ValueError,)):\n    '''返回装饰器：被装饰函数抛指定异常时最多重试 times 次。'''\n\n    def decorator(func):\n        @functools.wraps(func)\n        def wrapper(*args, **kwargs):\n            last = None\n            for attempt in range(times + 1):\n                try:\n                    return func(*args, **kwargs)\n                except exceptions as exc:\n                    last = exc\n                    if attempt < times and delay:\n                        time.sleep(delay)\n            raise last\n\n        return wrapper\n\n    return decorator\n\n\ndef prefix(tag):\n    '''返回装饰器：在返回值前面加上 tag。'''\n\n    def decorator(func):\n        @functools.wraps(func)\n        def wrapper(*args, **kwargs):\n            return tag + func(*args, **kwargs)\n\n        return wrapper\n\n    return decorator\n\n\ndef main() -> None:\n    calls = {'n': 0, 'fail': 0}\n\n    @retry(2, delay=0.0)\n    @prefix('[ok]')\n    def flaky():\n        calls['n'] += 1\n        if calls['n'] < 3:\n            raise ValueError('boom')\n        return 'done'\n\n    assert flaky() == '[ok]done', '前缀在内层，重试只包住 prefix 之后的调用'\n    assert calls['n'] == 3, '两次重试加一次成功'\n\n    @retry(1, delay=0.0)\n    def always_fail():\n        calls['fail'] += 1\n        raise ValueError('nope')\n\n    try:\n        always_fail()\n    except ValueError as exc:\n        assert str(exc) == 'nope'\n    else:\n        raise AssertionError('应当抛出 ValueError')\n    assert calls['fail'] == 2, '一次原始调用加一次重试'\n\n    assert prefix('[x]')(lambda: 'v')() == '[x]v'\n    assert type(retry(1)) is type(prefix(''))\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否说清 retry(2) 与 retry 两种写法分别把什么传给了最外层",
+            "always_fail 被调用了几次，是否等于 times 加一",
+            "两次重试都失败时抛出的是最后一次的原始异常，而不是自定义的笼统错误",
+            "两个装饰器叠加后，prefix 的标签是否只出现在最终返回值上而不影响重试判断"
+          ],
+          "hints": [
+            "先把三层写成显式调用的形式 retry(2)(decorator_target)，确认每一层收的是什么",
+            "重试循环里要保留最后一次异常对象，循环结束后把它抛出，而不是在循环内立即 raise"
+          ]
+        }
+      ]
+    },
+    "03-02-04": {
+      "concept": {
+        "oneLine": "三个工具分别补元数据、记调用结果、预绑参数，都在改造函数对象",
+        "points": [
+          "wraps 把原函数的 __name__、__doc__、__module__ 等拷到包装函数上，并挂 __wrapped__ 供 inspect 回溯",
+          "lru_cache 用参数构造缓存键，参数必须可哈希；用在实例方法上时 self 会进键，实例因此被长期留住",
+          "partial 只做参数预绑定，调用时传入的同名关键字会覆盖预绑值，而且它本身没有 __name__",
+          "三者都不修改原函数对象，只产出新的可调用对象或补上属性，原函数依旧能被直接调用"
+        ],
+        "terms": [
+          {
+            "name": "记忆化",
+            "def": "把参数到结果的映射存下来，命中就直接返回，省掉重复计算"
+          },
+          {
+            "name": "缓存键",
+            "def": "由调用参数连同类型标记拼出的可哈希标识，决定两次调用是否算同一次"
+          },
+          {
+            "name": "预绑定",
+            "def": "partial 把一部分参数固定在对象里，调用时只需补上剩下的部分"
+          },
+          {
+            "name": "__wrapped__",
+            "def": "wraps 挂在包装函数上的反向指针，指向被包装的原函数"
+          }
+        ]
+      },
+      "principle": {
+        "body": "wraps 做的是属性拷贝：把 __module__、__name__、__qualname__、__annotations__、__doc__ 逐个赋给包装函数，再把原函数的 __dict__ 更新进去，最后设 __wrapped__。它不碰 __code__，字节码与参数个数仍属于包装函数；inspect.signature 能报出原签名，是因为它发现 __wrapped__ 后跟进去读，包装函数并不真的拥有那些参数。\n\nlru_cache 的核心是一张字典：命中返回旧值，未命中调用原函数并存结果。键是带类型标记的元组，f(1) 与 f(1.0) 是两个键；带关键字调用还会在键里插入一段标记，f(1, 2) 与 f(1, b=2) 同样不共键。参数因此必须可哈希，传 list 或 dict 会在构造键时抛 TypeError。maxsize 有限时按最近最少使用淘汰，设 None 则只增不减；cache_info() 与 cache_clear() 分别读计数、清空。\n\npartial 保存 func、args、keywords 三样，调用时把新参数拼在已绑参数之后、新关键字合并覆盖到已绑关键字之上。它不复制函数体、不做签名校验，预绑错位置要等到真正调用才暴露；partial 也没有 __name__，需要 update_wrapper 补。\n\n边界有两条。其一，lru_cache 用在实例方法上，键里含 self，缓存条目持有实例引用，实例永不回收，长跑进程里就是内存泄漏。其二，缓存返回可变对象后调用方就地修改，下次命中拿到被改过的对象。可验证判据：同参数连续调用两次后 cache_info().misses 只增加一次，换个参数才第二次增加。",
+        "source": null,
+        "pitfalls": [
+          "给带 list 参数的函数加 lru_cache，第一次调用就在构造缓存键时抛 TypeError: unhashable type",
+          "在实例方法上直接用 lru_cache，self 进入缓存键，实例被缓存条目长期持有，内存只涨不降",
+          "以为 f(1, 2) 与 f(1, b=2) 会命中同一条缓存，实际带关键字调用在键里多一段标记，两次都算未命中",
+          "缓存返回的 list 被调用方就地修改，之后同参数命中拿到脏数据，表现为结果时对时错"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-02-04-o1",
+          "q": "functools.wraps 到底做了什么，下列描述最准确的是哪一项？",
+          "options": [
+            "把原函数的字节码整体复制给包装函数，两者从此行为一致",
+            "让包装函数在调用时自动跳过，直接执行被包装的原函数",
+            "把名称、文档、模块等元数据拷到包装函数上，并挂一个指回原函数的 __wrapped__",
+            "把包装函数注册进模块命名空间，替代原函数的模块级绑定"
+          ],
+          "answer": 2,
+          "explain": "A 混淆属性拷贝与代码拷贝，wraps 不碰 __code__，参数个数仍按包装函数算；B 描述的是恒等装饰器，与元数据无关；D 说的是 def 之后本来就会发生的绑定，wraps 不参与其中。C 才准确概括它完成的两件事。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-02-04-o2",
+          "q": "lru_cache 判断「这次调用是否命中」的依据是什么？",
+          "options": [
+            "由本次调用参数连同类型标记拼出的可哈希键是否已在缓存字典里",
+            "被装饰函数的 __name__ 与当前调用栈深度是否与上次一致",
+            "参数对象的 id() 是否与上一次调用完全相同",
+            "缓存条目数是否还没达到 maxsize 指定的上限"
+          ],
+          "answer": 0,
+          "explain": "B 把函数身份当键，而同一函数的不同参数是不同条目；C 用 id 判等会把等值但不同对象当成两次调用，与记忆化语义相反；D 只决定要不要淘汰，不决定命中。A 才是查表的依据，也解释了为什么参数必须可哈希。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-02-04-o3",
+          "q": "把 lru_cache 直接加在一个接收 list 参数的函数上，第一次调用会发生什么？",
+          "options": [
+            "正常返回结果，只是这次调用不会被缓存",
+            "正常返回结果，缓存以那个 list 的 id 作为键",
+            "抛 ValueError，提示参数长度超出缓存键的限制",
+            "抛 TypeError: unhashable type，因为构造缓存键时要求参数可哈希"
+          ],
+          "answer": 3,
+          "explain": "A 以为不可哈希只是跳过缓存，实际在构造键这一步就失败，函数体根本没执行；B 说拿 id 当键，实现并不这么做，否则等值对象会重复计算；C 报的异常类型与长度无关。D 才是真实报错与成因。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-02-04-o4",
+          "q": "执行下面代码，两行打印分别是什么？\nimport functools\n\ncalls = []\n\n@functools.lru_cache(maxsize=None)\ndef add(a, b=0):\n    calls.append((a, b))\n    return a + b\n\nprint(add(1, 2), add(2, 1), add(1, 2))\nprint(len(calls), add.cache_info().hits, add.cache_info().misses)",
+          "options": [
+            "3 3 3 / 2 2 1",
+            "3 3 3 / 2 1 2",
+            "3 3 3 / 3 0 3",
+            "3 3 3 / 3 1 2"
+          ],
+          "answer": 1,
+          "explain": "A 把命中数算成 2，第三次与第一次同键只算一次命中，前两次各算一次未命中；C 认为三次调用互不相同，忽略了重复参数会命中缓存；D 把原函数执行次数也当成 3，命中时不会进入函数体，calls 只追加两次。B 才是正确结果。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-02-04-o5",
+          "q": "有一个纯函数反复收到相同参数、单次计算耗时明显，但它会接收 list 参数；另一处需要把日志函数的级别参数固定成 INFO 后到处复用。下列组合最合适的是哪一项？",
+          "options": [
+            "把 list 参数先转成 tuple 再交给 lru_cache 包装，日志用 partial 预绑 level",
+            "直接用 lru_cache 包住那个函数，日志改用 lambda 每次现写完整参数",
+            "放弃缓存只靠 partial 预绑参数，日志用字符串拼接手动补上级别",
+            "用 wraps 同时解决缓存与预绑，日志改由装饰器里的字符串拼接生成"
+          ],
+          "answer": 0,
+          "explain": "B 忽略了 list 不可哈希，第一次调用就抛 TypeError；C 用 partial 解决不了重复计算，缓存需求落空；D 把 wraps 当成万能工具，它只补元数据，既不缓存也不预绑。A 用 tuple 换取可哈希，再用 partial 固化常量参数，两件事各归其位。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-02-04-s1",
+          "task": "实现 memoize 装饰器：用 functools.wraps 保住元数据，内部按参数缓存结果，命中时打印 hit，并通过 stats() 返回命中与未命中的次数；再用 partial 把 round 的 ndigits 预绑成 2，验证调用时传入的 ndigits 会覆盖预绑值。",
+          "scaffold": "import functools\n\n\ndef memoize(func):\n    '''带 wraps 的结果缓存，暴露 stats() 返回 (hits, misses)。'''\n    pass\n\n\nif __name__ == '__main__':\n    @memoize\n    def slow_square(n):\n        '''返回 n 的平方。'''\n        return n * n\n\n    print(slow_square(3), slow_square(3), slow_square.stats())",
+          "solution": "import functools\n\n\ndef memoize(func):\n    '''带 wraps 的结果缓存，暴露 stats() 返回 (hits, misses)。'''\n    cache = {}\n    counters = {'hits': 0, 'misses': 0}\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        key = (args, tuple(sorted(kwargs.items())))\n        if key in cache:\n            counters['hits'] += 1\n            print('hit')\n            return cache[key]\n        counters['misses'] += 1\n        cache[key] = func(*args, **kwargs)\n        return cache[key]\n\n    def stats():\n        return counters['hits'], counters['misses']\n\n    wrapper.stats = stats\n    wrapper.cache = cache\n    return wrapper\n\n\ndef main() -> None:\n    @memoize\n    def slow_square(n):\n        '''返回 n 的平方。'''\n        return n * n\n\n    assert slow_square(3) == 9\n    assert slow_square(3) == 9\n    assert slow_square.stats() == (1, 1)\n    assert slow_square.__name__ == 'slow_square'\n    assert slow_square.__doc__ == '返回 n 的平方。'\n    assert slow_square.cache == {((3,), ()): 9}\n\n    round_to_2 = functools.partial(round, ndigits=2)\n    assert round_to_2(3.14159) == 3.14\n    assert round_to_2(3.14159, ndigits=4) == 3.1416, '调用时的关键字覆盖预绑值'\n    assert not hasattr(round_to_2, '__name__')\n    functools.update_wrapper(round_to_2, round)\n    assert round_to_2.__name__ == 'round'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "同参数第二次调用是否只打印 hit 而不重新计算，stats 的命中数是否加一",
+            "slow_square 的 __name__ 与 __doc__ 是否被 wraps 完整保留",
+            "partial 预绑的 ndigits 是否能被调用时的同名关键字覆盖",
+            "能否说清为什么接收 list 的函数不能直接套 lru_cache"
+          ],
+          "hints": [
+            "缓存的键要能区分不同参数组合，先想清楚 kwargs 怎么参与拼键",
+            "stats 需要在包装函数内部读到同一份计数，把它定义成闭包再挂到包装函数属性上"
+          ]
+        }
+      ]
+    },
+    "03-02-05": {
+      "concept": {
+        "oneLine": "离 def 最近的装饰器先应用，调用时最外层先进、逐层向下穿过",
+        "points": [
+          "a 与 b 叠加时等价于 a(b(f))，紧贴 def 的 b 先执行，外层 a 拿到的是 b 包装后的结果",
+          "调用顺序与装饰顺序相反：最外层包装先进入，逐层剥到原函数，返回时再逐层穿出",
+          "缓存放在外层时命中直接返回、内层日志看不到；缓存放内层则日志能记录每一次调用，含命中",
+          "叠加多层会加厚调用栈，traceback 与性能剖析里都要多剥几层才能看到业务函数"
+        ],
+        "terms": [
+          {
+            "name": "应用顺序",
+            "def": "装饰器依次被调用的次序，从最靠近 def 的那一行开始，与书写顺序相反"
+          },
+          {
+            "name": "包裹嵌套",
+            "def": "叠加的结果是一层层向内套的包装函数，最外层是最后被应用的那个"
+          },
+          {
+            "name": "穿透",
+            "def": "调用时控制权由外层包装交给内层包装直至原函数的流动方向"
+          },
+          {
+            "name": "调用栈深度",
+            "def": "每层包装都增加一个栈帧，叠加数量直接抬高排障与性能开销"
+          }
+        ]
+      },
+      "principle": {
+        "body": "把两行装饰器摊平就能定序。@a 在上、@b 在下，作用在 f 上是 a(b(f))。括号从里往外算，b 先运行、a 后运行；b 处理原始 f，a 处理 b 返回的包装函数。于是有两条互逆的顺序：应用从下往上，调用从上往下。\n\n运行时的形态是一串壳。最外层包装先收到调用参数，做自己的前置动作，把参数转发给下一层；最后一层才真正执行原函数，返回值沿原路逐层加工回去。前置逻辑的顺序与调用顺序一致，后置逻辑的顺序与之相反。日志里常见的现象是 enter A、enter B、执行、exit B、exit A，方向一读就清楚。\n\n顺序为什么重要，缓存最直白。缓存在上层、日志在下层时，命中直接返回，根本不进日志那层，日志里看不到「有一次逻辑调用被省掉」；日志在上层、缓存在下层，每次调用都先记一行再进缓存，日志包含全部调用。两种排法都不算错，取决于要回答「真实计算了几次」还是「业务调用了几次」。缓存键同理：先归一化再缓存，与先缓存再归一化，算出的键不同，命中率明显偏移。\n\n边界：装饰器返回非可调用对象时，叠加会让错误提前到定义期暴露，后面的装饰器收到 None；叠了三层而某层少写 return，只在调用期崩一次，报错位置却在最外层；每层都保留 __wrapped__ 时 inspect.unwrap 能一路剥回原函数，中间某层忘了 wraps，链就在那里断掉。可验证判据：在每层包装里各打印一行标记，按出现次序直接读出两种顺序；对比 f.__wrapped__.__name__ 与 inspect.unwrap(f).__name__，能看出中间层是否漏了 wraps。",
+        "source": null,
+        "pitfalls": [
+          "以为装饰器按书写顺序从上往下应用，把参数归一化放到了缓存外层，缓存键按未归一化参数算，命中率大幅下降",
+          "日志放在缓存外层还是内层不加区分，统计到的调用次数与实际计算次数对不上，热点判断直接跑偏",
+          "叠加多层后 traceback 里全是包装函数的帧，看错真正抛错的业务位置，把排查引向无辜的调用方",
+          "中间某层忘了 wraps，inspect.unwrap 在这里断链，只拿到该层的包装函数而非业务函数"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-02-05-o1",
+          "q": "关于装饰器的应用顺序，下列说法正确的是哪一项？",
+          "options": [
+            "按书写顺序从上往下应用，上面那一行先作用到函数上",
+            "应用顺序取决于装饰器名字的长度，短的名字先执行",
+            "应用顺序与调用顺序一致，都是最外层先进入",
+            "按书写顺序从下往上应用，紧贴 def 的那一行最先作用"
+          ],
+          "answer": 3,
+          "explain": "A 把书写顺序当成应用顺序，而展开式 a(b(f)) 里 b 在内层先算；B 凭名字长度排顺序毫无依据，解释器不做这种判断；C 混淆应用与调用，调用确实从最外层开始，应用恰好相反。D 才是展开后的真实次序。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-02-05-o2",
+          "q": "给 f 叠了两个装饰器 @outer 与 @inner，其中 inner 紧贴 def，调用 f() 时控制权的流动顺序是什么？",
+          "options": [
+            "原函数 f 先执行，之后再依次经过 inner 与 outer 的包装",
+            "outer 层先进、inner 层再进，原函数执行完按相反方向逐层返回",
+            "两个包装层并行执行，先后顺序由解释器的调度决定",
+            "只有最外层包装会执行，内层包装在装饰阶段已经被合并掉"
+          ],
+          "answer": 1,
+          "explain": "A 把执行方向倒置，包装是包在外层执行的；C 引入不存在的并行语义，装饰只是普通的嵌套函数调用；D 忽略了每层都是独立的包装函数，不会被合并。B 才描述了进入与返回两个相反方向的流动。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-02-05-o3",
+          "q": "有人把参数归一化做成装饰器 normal 放在内层，把缓存装饰器 cache 放在外层，写成了 @cache 在 @normal 之上。结果缓存键按什么算？",
+          "options": [
+            "按归一化之前的原始参数算，因为 cache 在最外层先拿到调用参数",
+            "按归一化之后的参数算，因为内层装饰器总会被优先执行",
+            "两层各存一份键，先查归一化后的，未命中再查原始的",
+            "缓存装饰器不允许作用在已装饰函数上，运行时直接报错"
+          ],
+          "answer": 0,
+          "explain": "B 把应用顺序当成运行时顺序，调用时最外层先收到参数；C 编造了双键回退机制，缓存只有一张表；D 与事实相反，装饰器可以任意层叠加。A 才是这层顺序带来的实际后果，也是命中率下降的根源。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-02-05-o4",
+          "q": "执行下面代码，输出是什么？\ndef a(func):\n    def w(*args):\n        print('a-in')\n        r = func(*args)\n        print('a-out')\n        return r\n    return w\n\ndef b(func):\n    def w(*args):\n        print('b-in')\n        r = func(*args)\n        print('b-out')\n        return r\n    return w\n\n@a\n@b\ndef f():\n    print('body')\n\nf()",
+          "options": [
+            "a-in / body / a-out / b-in / b-out",
+            "b-in / a-in / body / a-out / b-out",
+            "a-in / b-in / body / b-out / a-out",
+            "b-in / body / b-out / a-in / a-out"
+          ],
+          "answer": 2,
+          "explain": "A 只走了最外层，漏掉内层包装的存在；B 把应用顺序当成调用顺序，enter 的方向写反；D 把 b 当成最外层，而 b 紧贴 def 属于内层。C 正确体现了外层先进入、内层先退出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-02-05-o5",
+          "q": "需要测量某个函数被业务代码调用了多少次，同时统计真正执行了几次昂贵计算，只用缓存装饰器与计数装饰器各一个该怎么叠？",
+          "options": [
+            "把计数放在缓存外层，这样统计到的是缓存未命中的次数",
+            "把一个计数放在缓存外层统计业务调用，另一个计数放在缓存内层统计真实计算",
+            "把两个计数都放在缓存外层，缓存命中时也会各加一次",
+            "把计数放在缓存内层，就能同时得到业务调用次数与真实计算次数"
+          ],
+          "answer": 1,
+          "explain": "A 只统计未命中，把业务调用与真实计算混成一个数；C 两个都放外层时两者完全同步，分不出差异；D 内层计数只看得到真实计算，业务调用次数会偏小。B 用层序把两种口径分开，才可控。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-02-05-s1",
+          "task": "写 log_calls 与 double 两个装饰器，把它们按两种顺序叠在同一组函数上，打印每种顺序下的调用轨迹与返回值，用断言说明返回值为何不同，并指出哪一层先进入。",
+          "scaffold": "import functools\n\n\ndef log_calls(func):\n    '''打印进入与退出的标记，保留原函数元数据。'''\n    pass\n\n\ndef double(func):\n    '''把返回值乘 2。'''\n    pass\n\n\n@log_calls\n@double\ndef add(a, b):\n    return a + b\n\n\n@double\n@log_calls\ndef sub(a, b):\n    return a - b\n\n\nif __name__ == '__main__':\n    print('add:', add(3, 1))\n    print('sub:', sub(3, 1))",
+          "solution": "import functools\nimport inspect\n\n\ndef log_calls(func):\n    '''打印进入与退出的标记，保留原函数元数据。'''\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        print(f'enter {func.__name__}{args}')\n        result = func(*args, **kwargs)\n        print(f'exit {func.__name__} -> {result}')\n        return result\n\n    return wrapper\n\n\ndef double(func):\n    '''把返回值乘 2。'''\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        return func(*args, **kwargs) * 2\n\n    return wrapper\n\n\n@log_calls\n@double\ndef add(a, b):\n    return a + b\n\n\n@double\n@log_calls\ndef sub(a, b):\n    return a - b\n\n\ndef main() -> None:\n    assert add(3, 1) == 8, 'log 在外层：先进入 log，double 在内层先算再乘 2'\n    assert sub(3, 1) == 4, 'double 在外层：log 先打印退出行，随后才乘 2'\n    assert add.__name__ == 'add'\n    assert sub.__name__ == 'sub'\n    assert inspect.unwrap(add).__name__ == 'add'\n    print('ok')\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "能否从 enter 与 exit 的打印次序读出「外层先进、内层先退」",
+            "两个函数返回值 8 与 4 的差异，能否归因到 double 位于哪一层",
+            "每一层包装是否都用 functools.wraps 保住了函数名",
+            "能否说清把 log_calls 换到内层后，add 的打印次数会不会变"
+          ],
+          "hints": [
+            "把叠加式先写成一串括号，从最里面往外读，顺序自然就出来了",
+            "注意后置逻辑与前置逻辑的方向相反：先进行的那层最后打印退出"
+          ]
+        }
+      ]
+    },
+    "03-02-06": {
+      "concept": {
+        "oneLine": "类实例实现 __call__ 就能当装饰器，调用次数这类状态直接存在实例属性上",
+        "points": [
+          "类实现 __call__ 后其实例即可被调用，装饰时执行的是 __call__，返回什么就绑定什么",
+          "与函数式闭包相比，类装饰器的状态挂在实例属性上，能直接读、能断言、也能写进日志",
+          "类装饰器作用在实例方法上时必须实现 __get__ 才能完成绑定，否则 self 不会被自动补上",
+          "一个装饰器实例可以同时装饰多个函数，共享实例时计数会混在一起，需要区分就改成实例当工厂"
+        ],
+        "terms": [
+          {
+            "name": "__call__",
+            "def": "让实例像函数一样被调用的特殊方法，参数与返回值都由它决定"
+          },
+          {
+            "name": "描述符协议",
+            "def": "__get__ 让对象作为类属性被访问时介入绑定过程，方法绑定靠它实现"
+          },
+          {
+            "name": "状态容器",
+            "def": "类装饰器把计数、缓存、配置放进实例属性，生命周期与实例一致"
+          },
+          {
+            "name": "绑定方法",
+            "def": "通过实例访问函数时自动补上 self 的对象，__get__ 负责生成它"
+          }
+        ]
+      },
+      "principle": {
+        "body": "类能当装饰器，靠两条现有规则叠加。@dec 等价于 f = dec(f)，dec 只要可调用就行；类本身可调用，实例定义了 __call__ 后也可调用。两种写法由此分岔：类直接放在 @ 后，被装饰函数成为构造参数，f 绑成该类的实例；类实例放在 @ 后，走 __call__，绑定的是它的返回值。\n\n类直接做装饰器时，__init__(self, func) 把原函数存成属性，状态放实例属性上；f(3) 触发 __call__(self, 3)，内部再调 self.func(3)。好处是状态公开：能直接读、能断言、能写日志，而闭包的状态藏在 cell 里只能靠 __closure__ 反查。代价是每个被装饰函数多一个实例，且 inspect.isfunction(f) 返回 False。\n\n容易翻车的地方在方法上。把实例当方法装饰器时，obj.method 取值先查类属性，发现它不是函数就原样返回；于是 obj.method(3) 里的 3 落到 self 之外的位置，报错是参数个数不对。修法是实现 __get__(self, instance, owner)，instance 不为 None 时返回把 self.func 绑定到 instance 的可调用对象。\n\n另一条边界是共享。装饰器实例只创建一次，被装饰的每个函数都指向同一实例，计数与缓存被所有函数共用；要让每个函数各自计数，就把实例当工厂，在 __call__(self, func) 里返回新包装对象。可验证判据：inspect.isfunction(dec) 对类装饰器为 False、对闭包为 True；obj.method(3) 是否报参数缺失，直接暴露 __get__ 有没有实现。",
+        "source": null,
+        "pitfalls": [
+          "用类实例装饰实例方法却不实现 __get__，obj.method(3) 把 3 当成第一个位置参数，报缺少参数或参数错位",
+          "实例的 __init__ 里只存了 func 却忘记 update_wrapper，日志与文档里的函数名变成类名或对象地址",
+          "一个装饰器实例同时装饰多个函数，计数属性被共用，统计结果全部混在一起无法拆分",
+          "把类直接放在 @ 后面却按函数取 __name__，拿到的是类名；按函数取 __doc__ 得到的是类的文档"
+        ]
+      },
+      "objective": [
+        {
+          "id": "03-02-06-o1",
+          "q": "把类名直接写在 @ 后面（@MyDec），与把类的实例写在 @ 后面（@MyDec()），差别在哪？",
+          "options": [
+            "前者把被装饰函数作为构造参数传给类并返回实例，后者调用实例的 __call__ 并采用其返回值",
+            "两者完全等价，因为类与实例都可调用，解释器不区分这两条路径",
+            "前者只能装饰函数，后者只能装饰类，作用对象完全不同",
+            "前者在调用期才创建实例，后者在定义期就完成全部装饰动作"
+          ],
+          "answer": 0,
+          "explain": "B 把两条调用路径混为一谈，传参位置与返回值来源都不同；C 编出作用对象限制，两者都能装饰函数；D 把时机说反了，装饰一律发生在定义期。A 准确分开了构造与 __call__ 这两条路。",
+          "tag": "concept"
+        },
+        {
+          "id": "03-02-06-o2",
+          "q": "类装饰器作用在实例方法上时，如果没有实现 __get__，obj.method(3) 会出什么问题？",
+          "options": [
+            "装饰器实例被当成普通函数，3 会被正常转发给原来的方法",
+            "解释器会自动为装饰器实例补上绑定，行为与普通方法一致",
+            "原方法不会被调用，装饰器实例的 __call__ 也不会执行",
+            "3 被当成第一个位置参数，self 没有被补上，报缺少参数或参数错位"
+          ],
+          "answer": 3,
+          "explain": "A 忽略了绑定不会自动发生，实例不是函数，解释器不会替它补 self；B 与事实相反，只有实现 __get__ 才能介入绑定过程；C 说两处都不执行，实际 __call__ 会执行，只是参数错位。D 才是缺失 __get__ 的直接后果。",
+          "tag": "principle"
+        },
+        {
+          "id": "03-02-06-o3",
+          "q": "下面代码里 counter 只构造了一次，f 与 g 各被调用一次后 counter.n 是多少？\nclass Count:\n    def __init__(self):\n        self.n = 0\n    def __call__(self, func):\n        def wrapper(*a):\n            self.n += 1\n            return func(*a)\n        return wrapper\n\ncounter = Count()\n\n@counter\ndef f():\n    return 1\n\n@counter\ndef g():\n    return 2",
+          "options": [
+            "counter.n 为 1，因为第二次装饰把实例属性 n 覆盖掉了",
+            "f 与 g 各自持有独立计数，counter.n 只反映最后装饰的那个函数",
+            "counter.n 为 2，两个函数共用同一个实例属性 n，无法区分各自被调用了多少次",
+            "每次 __call__ 都新建包装函数，n 存在包装函数上，counter.n 保持 0"
+          ],
+          "answer": 2,
+          "explain": "A 错看了覆盖范围，__call__ 只重写局部变量，n 是累加的；B 以为每次装饰会新建实例，而这里 counter 只构造了一次；D 把 n 挪到了包装函数上，代码里它明确写在实例上。C 才是这段代码的真实结果。",
+          "tag": "pitfall"
+        },
+        {
+          "id": "03-02-06-o4",
+          "q": "执行下面代码，两行打印分别是什么？\nclass Trace:\n    def __init__(self, func):\n        self.func = func\n        self.calls = 0\n    def __call__(self, *args):\n        self.calls += 1\n        return self.func(*args)\n\n@Trace\ndef inc(x):\n    return x + 1\n\nprint(inc(1), inc(1), inc.calls)\nprint(type(inc).__name__, callable(inc))",
+          "options": [
+            "2 2 1 / function True",
+            "2 2 2 / Trace True",
+            "2 2 2 / Trace False",
+            "2 2 1 / Trace True"
+          ],
+          "answer": 1,
+          "explain": "A 两处都错，calls 每次调用都加一，且 inc 已不是函数而是 Trace 实例；C 低估了实例的可调用性，实现了 __call__ 之后 callable 为 True；D 把调用次数算成 1，漏掉第二次自增。B 才是完整输出。",
+          "tag": "practice"
+        },
+        {
+          "id": "03-02-06-o5",
+          "q": "需要一个能记录「最近 5 次调用入参」的装饰器，记录要能被测试直接读取、调试时也能查看，下列实现方式最合适的是哪一个？",
+          "options": [
+            "用闭包加一个列表，把记录存在 cell 里，测试时靠 __closure__ 反查",
+            "用闭包加一个全局列表，装饰器内部直接往全局列表里追加记录",
+            "用模块级字典以函数名作键存记录，不同模块的同名函数会互相覆盖",
+            "写成类装饰器，把记录列表放在实例属性上，测试直接访问该属性"
+          ],
+          "answer": 3,
+          "explain": "A 把状态藏进 cell，读取要绕 co_freevars 与 cell 反查，可调试性差；B 用全局列表让多个装饰目标互相污染，测试之间也无法隔离；C 只靠函数名作键，不同模块的同名函数会写进同一条记录。D 把记录放在实例属性上，读取、断言与清理都有明确边界。",
+          "tag": "tradeoff"
+        }
+      ],
+      "subjective": [
+        {
+          "id": "03-02-06-s1",
+          "task": "把「统计调用次数并能随时读取」的装饰器分别用闭包与类各写一遍，类版本还要补上 __get__ 以便装饰实例方法，最后打印两种实现对同一函数的计数并说明差异。",
+          "scaffold": "import functools\n\n\ndef count_closures(func):\n    '''闭包版：返回 (包装函数, 读取计数的函数)。'''\n    pass\n\n\nclass CountCalls:\n    '''类版：实例属性 calls 记录调用次数，支持装饰普通函数与实例方法。'''\n    pass\n\n\nif __name__ == '__main__':\n    @CountCalls\n    def ping():\n        return 'pong'\n\n    print(ping(), ping.calls)",
+          "solution": "import functools\n\n\ndef count_closures(func):\n    '''闭包版：返回 (包装函数, 读取计数的函数)。'''\n    counters = {'calls': 0}\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        counters['calls'] += 1\n        return func(*args, **kwargs)\n\n    def read():\n        return counters['calls']\n\n    return wrapper, read\n\n\nclass CountCalls:\n    '''类版：实例属性 calls 记录调用次数，支持装饰普通函数与实例方法。'''\n\n    def __init__(self, func):\n        self.func = func\n        self.calls = 0\n        functools.update_wrapper(self, func)\n\n    def __call__(self, *args, **kwargs):\n        self.calls += 1\n        return self.func(*args, **kwargs)\n\n    def __get__(self, instance, owner=None):\n        if instance is None:\n            return self\n        return functools.partial(self.__call__, instance)\n\n\nclass Demo:\n    @CountCalls\n    def ping(self, times):\n        return 'pong' * times\n\n\ndef main() -> None:\n    wrapped, read = count_closures(lambda x: x + 1)\n    assert wrapped(1) == 2 and wrapped(2) == 3\n    assert read() == 2\n    assert wrapped.__name__ == '<lambda>'\n\n    @CountCalls\n    def echo(text):\n        return text\n\n    assert echo('a') == 'a'\n    assert echo('b') == 'b'\n    assert echo.calls == 2\n    assert echo.__name__ == 'echo'\n\n    demo = Demo()\n    assert demo.ping(2) == 'pongpong', '没有 __get__ 时这里会报参数缺失'\n    assert Demo.ping.calls == 1\n    assert inspect_isfunction(echo) is False\n    print('ok')\n\n\ndef inspect_isfunction(obj):\n    import inspect\n\n    return inspect.isfunction(obj)\n\n\nif __name__ == '__main__':\n    main()",
+          "checks": [
+            "闭包版与类版能否都统计到同样的调用次数，读取方式有什么不同",
+            "类版是否实现了 __get__，Demo().ping(2) 是否成功返回 'pongpong'",
+            "echo.__name__ 是否被 update_wrapper 保住，而不是变成类名",
+            "能否说清为什么一个实例装饰多个函数时计数会混在一起"
+          ],
+          "hints": [
+            "先做只在类上记录一次调用的最小版本，再补 __get__ 处理绑定",
+            "__get__ 在 instance 为 None 时要返回 self，否则通过类访问就拿不到描述符本身"
+          ]
+        }
+      ]
+    }
+  }
+}
